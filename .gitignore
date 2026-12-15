@@ -1,0 +1,12 @@
+# Build outputs
+/target/
+/apps/client/build/
+/apps/client/.dart_tool/
+/apps/client/windows/flutter/ephemeral/
+/apps/client/.flutter-plugins-dependencies
+
+# Local runtime & test scratch
+*.part
+*.log
+.DS_Store
+Thumbs.db

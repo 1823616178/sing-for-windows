@@ -1,0 +1,74 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'desktop/desktop_host.dart';
+import 'state/client_controller.dart';
+import 'theme/orbit_theme.dart';
+import 'widgets/workbench_shell.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const ProviderScope(child: ChengliuApp()));
+}
+
+class ChengliuApp extends ConsumerStatefulWidget {
+  const ChengliuApp({super.key, this.enableDesktopHost = true});
+
+  final bool enableDesktopHost;
+
+  @override
+  ConsumerState<ChengliuApp> createState() => _ChengliuAppState();
+}
+
+class _ChengliuAppState extends ConsumerState<ChengliuApp> {
+  final _navigatorKey = GlobalKey<NavigatorState>();
+  DesktopHost? _host;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final ctrl = ref.read(clientControllerProvider.notifier);
+      if (widget.enableDesktopHost && Platform.isWindows) {
+        _host = DesktopHost(controller: ctrl, navigatorKey: _navigatorKey);
+        await _host!.initWindowAndTray();
+      }
+      await ctrl.initialize();
+    });
+  }
+
+  @override
+  void dispose() {
+    _host?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final highContrast = ref.watch(
+      clientControllerProvider.select(
+        (s) => s.snapshot.preferences.highContrast,
+      ),
+    );
+    ref.listen<ClientUiState>(clientControllerProvider, (prev, next) {
+      if (prev?.snapshot.phase != next.snapshot.phase ||
+          prev?.snapshot.profiles != next.snapshot.profiles ||
+          prev?.snapshot.displayNodeName != next.snapshot.displayNodeName) {
+        _host?.syncTrayMenu(next.snapshot);
+      }
+    });
+
+    return MaterialApp(
+      navigatorKey: _navigatorKey,
+      debugShowCheckedModeBanner: false,
+      title: '澄流 · sing-box 客户端',
+      theme: buildOrbitTheme(highContrast: highContrast),
+      home: WorkbenchShell(
+        enableWindowChrome: widget.enableDesktopHost && Platform.isWindows,
+        onWindowCloseRequested: () => _host?.handleCloseButton(),
+      ),
+    );
+  }
+}

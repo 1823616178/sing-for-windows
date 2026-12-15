@@ -1,0 +1,805 @@
+import 'dart:convert';
+
+enum ConnectionPhase {
+  missingCore,
+  missingProfile,
+  profileNeedsReview,
+  disconnected,
+  preparing,
+  awaitingElevation,
+  starting,
+  connected,
+  controlApiLost,
+  disconnecting,
+  failed,
+  recoveryPending;
+
+  static ConnectionPhase fromWire(String value) => switch (value) {
+    'missing_core' => missingCore,
+    'missing_profile' => missingProfile,
+    'profile_needs_review' => profileNeedsReview,
+    'disconnected' => disconnected,
+    'preparing' => preparing,
+    'awaiting_elevation' => awaitingElevation,
+    'starting' => starting,
+    'connected' => connected,
+    'control_api_lost' => controlApiLost,
+    'disconnecting' => disconnecting,
+    'failed' => failed,
+    'recovery_pending' => recoveryPending,
+    _ => disconnected,
+  };
+
+  String get label => switch (this) {
+    missingCore => '缺少内核',
+    missingProfile => '缺少配置',
+    profileNeedsReview => '配置待确认',
+    disconnected => '已断开',
+    preparing => '准备中',
+    awaitingElevation => '等待授权',
+    starting => '启动中',
+    connected => '已连接',
+    controlApiLost => '控制接口失联',
+    disconnecting => '正在断开',
+    failed => '启动失败',
+    recoveryPending => '恢复待确认',
+  };
+
+  bool get isBusyStarting =>
+      this == preparing || this == awaitingElevation || this == starting;
+
+  bool get isConnectedOrDegraded => this == connected || this == controlApiLost;
+}
+
+enum ReachabilityState {
+  unchecked,
+  available,
+  unreachable;
+
+  static ReachabilityState fromWire(String value) => switch (value) {
+    'available' => available,
+    'unreachable' => unreachable,
+    _ => unchecked,
+  };
+
+  String get label => switch (this) {
+    unchecked => '外网未检测',
+    available => '外网可用',
+    unreachable => '外网不可达',
+  };
+}
+
+enum LogLevel {
+  info,
+  warn,
+  error;
+
+  static LogLevel fromWire(String value) => switch (value) {
+    'warn' => warn,
+    'error' => error,
+    _ => info,
+  };
+
+  String get code => switch (this) {
+    info => 'INFO',
+    warn => 'WARN',
+    error => 'ERROR',
+  };
+}
+
+class ClientError implements Exception {
+  const ClientError({
+    required this.code,
+    required this.stage,
+    this.fieldPath,
+    required this.retryable,
+    required this.userMessage,
+  });
+
+  final String code;
+  final String stage;
+  final String? fieldPath;
+  final bool retryable;
+  final String userMessage;
+
+  factory ClientError.fromJson(Map<String, dynamic> j) => ClientError(
+    code: (j['code'] as String?) ?? 'internal',
+    stage: (j['stage'] as String?) ?? 'internal',
+    fieldPath: j['field_path'] as String?,
+    retryable: (j['retryable'] as bool?) ?? false,
+    userMessage: (j['user_message'] as String?) ?? '操作未完成',
+  );
+
+  static ClientError parseFromBridge(Object err) {
+    final text = err.toString();
+    final jsonStart = text.indexOf('{');
+    final jsonEnd = text.lastIndexOf('}');
+    if (jsonStart >= 0 && jsonEnd > jsonStart) {
+      try {
+        final decoded = jsonDecode(text.substring(jsonStart, jsonEnd + 1));
+        if (decoded is Map<String, dynamic>) {
+          return ClientError.fromJson(decoded);
+        }
+      } catch (_) {}
+    }
+    return ClientError(
+      code: 'internal',
+      stage: 'internal',
+      retryable: true,
+      userMessage: '操作未能完成，请查看运行日志',
+    );
+  }
+
+  @override
+  String toString() => userMessage;
+}
+
+class LogEntry {
+  const LogEntry({
+    required this.seq,
+    required this.timestampMs,
+    required this.level,
+    required this.message,
+  });
+
+  final int seq;
+  final int timestampMs;
+  final LogLevel level;
+  final String message;
+
+  factory LogEntry.fromJson(Map<String, dynamic> j) => LogEntry(
+    seq: (j['seq'] as num?)?.toInt() ?? 0,
+    timestampMs: (j['timestamp_ms'] as num?)?.toInt() ?? 0,
+    level: LogLevel.fromWire((j['level'] as String?) ?? 'info'),
+    message: (j['message'] as String?) ?? '',
+  );
+
+  String get formattedTime {
+    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+  }
+}
+
+class TrafficPoint {
+  const TrafficPoint({
+    required this.timestampMs,
+    required this.downloadBps,
+    required this.uploadBps,
+  });
+
+  final int timestampMs;
+  final int downloadBps;
+  final int uploadBps;
+
+  factory TrafficPoint.fromJson(Map<String, dynamic> j) => TrafficPoint(
+    timestampMs: (j['timestamp_ms'] as num?)?.toInt() ?? 0,
+    downloadBps: (j['download_bps'] as num?)?.toInt() ?? 0,
+    uploadBps: (j['upload_bps'] as num?)?.toInt() ?? 0,
+  );
+}
+
+class CoreInfo {
+  const CoreInfo({
+    required this.targetVersion,
+    required this.targetArch,
+    required this.installed,
+    required this.verified,
+    this.installedVersion,
+    this.installedArch,
+    required this.exeSha256,
+    required this.zipSha256,
+    required this.sourceUrl,
+    required this.downloadSizeBytes,
+    required this.buildTags,
+  });
+
+  final String targetVersion;
+  final String targetArch;
+  final bool installed;
+  final bool verified;
+  final String? installedVersion;
+  final String? installedArch;
+  final String exeSha256;
+  final String zipSha256;
+  final String sourceUrl;
+  final int downloadSizeBytes;
+  final List<String> buildTags;
+
+  factory CoreInfo.fromJson(Map<String, dynamic> j) => CoreInfo(
+    targetVersion: (j['target_version'] as String?) ?? '1.14.9',
+    targetArch: (j['target_arch'] as String?) ?? 'windows/amd64',
+    installed: (j['installed'] as bool?) ?? false,
+    verified: (j['verified'] as bool?) ?? false,
+    installedVersion: j['installed_version'] as String?,
+    installedArch: j['installed_arch'] as String?,
+    exeSha256: (j['exe_sha256'] as String?) ?? '',
+    zipSha256: (j['zip_sha256'] as String?) ?? '',
+    sourceUrl: (j['source_url'] as String?) ?? '',
+    downloadSizeBytes: (j['download_size_bytes'] as num?)?.toInt() ?? 0,
+    buildTags: ((j['build_tags'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList(growable: false),
+  );
+}
+
+class NodeSummary {
+  const NodeSummary({
+    required this.tag,
+    required this.protocol,
+    required this.transportSummary,
+    required this.isDefault,
+    required this.isSelected,
+    required this.isActive,
+  });
+
+  final String tag;
+  final String protocol;
+  final String transportSummary;
+  final bool isDefault;
+  final bool isSelected;
+  final bool isActive;
+
+  factory NodeSummary.fromJson(Map<String, dynamic> j) => NodeSummary(
+    tag: (j['tag'] as String?) ?? '',
+    protocol: (j['protocol'] as String?) ?? '',
+    transportSummary: (j['transport_summary'] as String?) ?? '',
+    isDefault: (j['is_default'] as bool?) ?? false,
+    isSelected: (j['is_selected'] as bool?) ?? false,
+    isActive: (j['is_active'] as bool?) ?? false,
+  );
+}
+
+class RuleSourceSummary {
+  const RuleSourceSummary({
+    required this.tag,
+    required this.format,
+    required this.isRemote,
+    required this.isHttp,
+    this.host,
+    this.urlRedacted,
+    this.httpClient,
+    required this.canStageEquivalently,
+    this.sha256,
+    this.sizeBytes,
+    required this.status,
+  });
+
+  final String tag;
+  final String format;
+  final bool isRemote;
+  final bool isHttp;
+  final String? host;
+  final String? urlRedacted;
+  final String? httpClient;
+  final bool canStageEquivalently;
+  final String? sha256;
+  final int? sizeBytes;
+  final String status;
+
+  factory RuleSourceSummary.fromJson(Map<String, dynamic> j) =>
+      RuleSourceSummary(
+        tag: (j['tag'] as String?) ?? '',
+        format: (j['format'] as String?) ?? 'binary',
+        isRemote: (j['is_remote'] as bool?) ?? true,
+        isHttp: (j['is_http'] as bool?) ?? false,
+        host: j['host'] as String?,
+        urlRedacted: j['url_redacted'] as String?,
+        httpClient: j['http_client'] as String?,
+        canStageEquivalently: (j['can_stage_equivalently'] as bool?) ?? false,
+        sha256: j['sha256'] as String?,
+        sizeBytes: (j['size_bytes'] as num?)?.toInt(),
+        status: (j['status'] as String?) ?? 'pending',
+      );
+}
+
+class ValidationIssue {
+  const ValidationIssue({
+    required this.fieldPath,
+    required this.blocking,
+    required this.message,
+  });
+
+  final String fieldPath;
+  final bool blocking;
+  final String message;
+
+  factory ValidationIssue.fromJson(Map<String, dynamic> j) => ValidationIssue(
+    fieldPath: (j['field_path'] as String?) ?? '',
+    blocking: (j['blocking'] as bool?) ?? true,
+    message: (j['message'] as String?) ?? '',
+  );
+}
+
+class ProfileSummary {
+  const ProfileSummary({
+    required this.id,
+    required this.name,
+    required this.sourceKind,
+    this.sourceHost,
+    required this.sourceIsHttp,
+    required this.revision,
+    this.lastGoodRevision,
+    required this.hasRollback,
+    required this.isActive,
+    required this.rawSha256,
+    required this.rulesReady,
+    required this.checkPassed,
+    required this.canActivate,
+    required this.hasHttpRules,
+    required this.nodeCount,
+    required this.ruleSetCount,
+    required this.routeRuleCount,
+    required this.dnsServerCount,
+    required this.httpClientCount,
+    this.tunInterfaceName,
+    required this.autoRoute,
+    required this.strictRoute,
+    this.selectorTag,
+    required this.interruptExistConnections,
+    this.defaultNode,
+    this.preferredNode,
+    required this.nodes,
+    required this.ruleSources,
+    required this.strippedFields,
+    required this.warnings,
+    required this.blockingIssues,
+    required this.updatedAtMs,
+  });
+
+  final String id;
+  final String name;
+  final String sourceKind;
+  final String? sourceHost;
+  final bool sourceIsHttp;
+  final int revision;
+  final int? lastGoodRevision;
+  final bool hasRollback;
+  final bool isActive;
+  final String rawSha256;
+  final bool rulesReady;
+  final bool checkPassed;
+  final bool canActivate;
+  final bool hasHttpRules;
+  final int nodeCount;
+  final int ruleSetCount;
+  final int routeRuleCount;
+  final int dnsServerCount;
+  final int httpClientCount;
+  final String? tunInterfaceName;
+  final bool autoRoute;
+  final bool strictRoute;
+  final String? selectorTag;
+  final bool interruptExistConnections;
+  final String? defaultNode;
+  final String? preferredNode;
+  final List<NodeSummary> nodes;
+  final List<RuleSourceSummary> ruleSources;
+  final List<String> strippedFields;
+  final List<String> warnings;
+  final List<ValidationIssue> blockingIssues;
+  final int updatedAtMs;
+
+  int get stagedRuleCount =>
+      ruleSources.where((r) => r.status == 'staged').length;
+
+  factory ProfileSummary.fromJson(Map<String, dynamic> j) => ProfileSummary(
+    id: (j['id'] as String?) ?? '',
+    name: (j['name'] as String?) ?? '',
+    sourceKind: (j['source_kind'] as String?) ?? 'local_file',
+    sourceHost: j['source_host'] as String?,
+    sourceIsHttp: (j['source_is_http'] as bool?) ?? false,
+    revision: (j['revision'] as num?)?.toInt() ?? 0,
+    lastGoodRevision: (j['last_good_revision'] as num?)?.toInt(),
+    hasRollback: (j['has_rollback'] as bool?) ?? false,
+    isActive: (j['is_active'] as bool?) ?? false,
+    rawSha256: (j['raw_sha256'] as String?) ?? '',
+    rulesReady: (j['rules_ready'] as bool?) ?? false,
+    checkPassed: (j['check_passed'] as bool?) ?? false,
+    canActivate: (j['can_activate'] as bool?) ?? false,
+    hasHttpRules: (j['has_http_rules'] as bool?) ?? false,
+    nodeCount: (j['node_count'] as num?)?.toInt() ?? 0,
+    ruleSetCount: (j['rule_set_count'] as num?)?.toInt() ?? 0,
+    routeRuleCount: (j['route_rule_count'] as num?)?.toInt() ?? 0,
+    dnsServerCount: (j['dns_server_count'] as num?)?.toInt() ?? 0,
+    httpClientCount: (j['http_client_count'] as num?)?.toInt() ?? 0,
+    tunInterfaceName: j['tun_interface_name'] as String?,
+    autoRoute: (j['auto_route'] as bool?) ?? false,
+    strictRoute: (j['strict_route'] as bool?) ?? false,
+    selectorTag: j['selector_tag'] as String?,
+    interruptExistConnections:
+        (j['interrupt_exist_connections'] as bool?) ?? false,
+    defaultNode: j['default_node'] as String?,
+    preferredNode: j['preferred_node'] as String?,
+    nodes: ((j['nodes'] as List?) ?? const [])
+        .map((e) => NodeSummary.fromJson(e as Map<String, dynamic>))
+        .toList(growable: false),
+    ruleSources: ((j['rule_sources'] as List?) ?? const [])
+        .map((e) => RuleSourceSummary.fromJson(e as Map<String, dynamic>))
+        .toList(growable: false),
+    strippedFields: ((j['stripped_fields'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList(growable: false),
+    warnings: ((j['warnings'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList(growable: false),
+    blockingIssues: ((j['blocking_issues'] as List?) ?? const [])
+        .map((e) => ValidationIssue.fromJson(e as Map<String, dynamic>))
+        .toList(growable: false),
+    updatedAtMs: (j['updated_at_ms'] as num?)?.toInt() ?? 0,
+  );
+}
+
+class ImportPreview {
+  const ImportPreview({
+    required this.previewId,
+    required this.suggestedName,
+    required this.sourceKind,
+    required this.sourceIsHttp,
+    required this.rawSha256,
+    required this.summary,
+    required this.risks,
+    required this.canStageRules,
+  });
+
+  final String previewId;
+  final String suggestedName;
+  final String sourceKind;
+  final bool sourceIsHttp;
+  final String rawSha256;
+  final ProfileSummary summary;
+  final List<String> risks;
+  final bool canStageRules;
+
+  factory ImportPreview.fromJson(Map<String, dynamic> j) => ImportPreview(
+    previewId: (j['preview_id'] as String?) ?? '',
+    suggestedName: (j['suggested_name'] as String?) ?? '新配置',
+    sourceKind: (j['source_kind'] as String?) ?? 'local_file',
+    sourceIsHttp: (j['source_is_http'] as bool?) ?? false,
+    rawSha256: (j['raw_sha256'] as String?) ?? '',
+    summary: ProfileSummary.fromJson(j['summary'] as Map<String, dynamic>),
+    risks: ((j['risks'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList(growable: false),
+    canStageRules: (j['can_stage_rules'] as bool?) ?? false,
+  );
+}
+
+class StageResult {
+  const StageResult({
+    required this.stagedId,
+    required this.previewId,
+    required this.rawSha256,
+    required this.stagedCount,
+    required this.totalCount,
+    required this.changedRules,
+    required this.kernelCheckPassed,
+    required this.kernelCheckMessage,
+    required this.diffSummary,
+  });
+
+  final String stagedId;
+  final String previewId;
+  final String rawSha256;
+  final int stagedCount;
+  final int totalCount;
+  final List<String> changedRules;
+  final bool kernelCheckPassed;
+  final String kernelCheckMessage;
+  final List<String> diffSummary;
+
+  factory StageResult.fromJson(Map<String, dynamic> j) => StageResult(
+    stagedId: (j['staged_id'] as String?) ?? '',
+    previewId: (j['preview_id'] as String?) ?? '',
+    rawSha256: (j['raw_sha256'] as String?) ?? '',
+    stagedCount: (j['staged_count'] as num?)?.toInt() ?? 0,
+    totalCount: (j['total_count'] as num?)?.toInt() ?? 0,
+    changedRules: ((j['changed_rules'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList(growable: false),
+    kernelCheckPassed: (j['kernel_check_passed'] as bool?) ?? false,
+    kernelCheckMessage: (j['kernel_check_message'] as String?) ?? '',
+    diffSummary: ((j['diff_summary'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .toList(growable: false),
+  );
+}
+
+class RecoveryItem {
+  const RecoveryItem({
+    required this.category,
+    required this.identifier,
+    required this.description,
+    required this.ownedBySession,
+    required this.modifiedExternally,
+  });
+
+  final String category;
+  final String identifier;
+  final String description;
+  final bool ownedBySession;
+  final bool modifiedExternally;
+
+  factory RecoveryItem.fromJson(Map<String, dynamic> j) => RecoveryItem(
+    category: (j['category'] as String?) ?? '',
+    identifier: (j['identifier'] as String?) ?? '',
+    description: (j['description'] as String?) ?? '',
+    ownedBySession: (j['owned_by_session'] as bool?) ?? false,
+    modifiedExternally: (j['modified_externally'] as bool?) ?? false,
+  );
+}
+
+class UserPreferences {
+  const UserPreferences({
+    this.highContrast = false,
+    this.sidebarWidth = 244.0,
+    this.sidebarCollapsed = false,
+    this.closeToTray = true,
+    this.closeNoticeShown = false,
+    this.portalAutoSave = false,
+    this.autoReconnect = false,
+  });
+
+  final bool highContrast;
+  final double sidebarWidth;
+  final bool sidebarCollapsed;
+  final bool closeToTray;
+  final bool closeNoticeShown;
+  final bool portalAutoSave;
+  final bool autoReconnect;
+
+  UserPreferences copyWith({
+    bool? highContrast,
+    double? sidebarWidth,
+    bool? sidebarCollapsed,
+    bool? closeToTray,
+    bool? closeNoticeShown,
+    bool? portalAutoSave,
+    bool? autoReconnect,
+  }) => UserPreferences(
+    highContrast: highContrast ?? this.highContrast,
+    sidebarWidth: sidebarWidth ?? this.sidebarWidth,
+    sidebarCollapsed: sidebarCollapsed ?? this.sidebarCollapsed,
+    closeToTray: closeToTray ?? this.closeToTray,
+    closeNoticeShown: closeNoticeShown ?? this.closeNoticeShown,
+    portalAutoSave: portalAutoSave ?? this.portalAutoSave,
+    autoReconnect: autoReconnect ?? this.autoReconnect,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'high_contrast': highContrast,
+    'sidebar_width': sidebarWidth,
+    'sidebar_collapsed': sidebarCollapsed,
+    'close_to_tray': closeToTray,
+    'close_notice_shown': closeNoticeShown,
+    'portal_auto_save': portalAutoSave,
+    'auto_reconnect': autoReconnect,
+  };
+
+  factory UserPreferences.fromJson(Map<String, dynamic> j) => UserPreferences(
+    highContrast: (j['high_contrast'] as bool?) ?? false,
+    sidebarWidth: (j['sidebar_width'] as num?)?.toDouble() ?? 244.0,
+    sidebarCollapsed: (j['sidebar_collapsed'] as bool?) ?? false,
+    closeToTray: (j['close_to_tray'] as bool?) ?? true,
+    closeNoticeShown: (j['close_notice_shown'] as bool?) ?? false,
+    portalAutoSave: (j['portal_auto_save'] as bool?) ?? false,
+    autoReconnect: (j['auto_reconnect'] as bool?) ?? false,
+  );
+}
+
+class PlatformCapabilities {
+  const PlatformCapabilities({
+    this.supportsTun = true,
+    this.supportsLiveSelect = true,
+    this.supportsTraffic = true,
+    this.canInstallCore = true,
+    this.supportsTray = true,
+  });
+
+  final bool supportsTun;
+  final bool supportsLiveSelect;
+  final bool supportsTraffic;
+  final bool canInstallCore;
+  final bool supportsTray;
+
+  factory PlatformCapabilities.fromJson(Map<String, dynamic> j) =>
+      PlatformCapabilities(
+        supportsTun: (j['supports_tun'] as bool?) ?? true,
+        supportsLiveSelect: (j['supports_live_select'] as bool?) ?? true,
+        supportsTraffic: (j['supports_traffic'] as bool?) ?? true,
+        canInstallCore: (j['can_install_core'] as bool?) ?? true,
+        supportsTray: (j['supports_tray'] as bool?) ?? true,
+      );
+}
+
+class AppSnapshot {
+  const AppSnapshot({
+    required this.seq,
+    this.operationId,
+    this.sessionId,
+    required this.phase,
+    required this.reachability,
+    required this.core,
+    this.activeProfileId,
+    this.runningProfile,
+    required this.profiles,
+    this.activeGroup,
+    this.activeNode,
+    this.preferredNode,
+    required this.controlApiHealthy,
+    this.connectedSinceMs,
+    required this.elapsedSecs,
+    this.downloadBps,
+    this.uploadBps,
+    required this.trafficHistory,
+    required this.logs,
+    this.lastError,
+    required this.recoveryItems,
+    this.recoveryCheckedAtMs,
+    required this.preferences,
+    required this.capabilities,
+  });
+
+  final int seq;
+  final String? operationId;
+  final String? sessionId;
+  final ConnectionPhase phase;
+  final ReachabilityState reachability;
+  final CoreInfo core;
+  final String? activeProfileId;
+  final ProfileSummary? runningProfile;
+  final List<ProfileSummary> profiles;
+  final String? activeGroup;
+  final String? activeNode;
+  final String? preferredNode;
+  final bool controlApiHealthy;
+  final int? connectedSinceMs;
+  final int elapsedSecs;
+  final int? downloadBps;
+  final int? uploadBps;
+  final List<TrafficPoint> trafficHistory;
+  final List<LogEntry> logs;
+  final ClientError? lastError;
+  final List<RecoveryItem> recoveryItems;
+  final int? recoveryCheckedAtMs;
+  final UserPreferences preferences;
+  final PlatformCapabilities capabilities;
+
+  ProfileSummary? get portalProfile {
+    final profile = savedProfile;
+    if (profile != null) return profile.sourceKind == 'sbm_portal' ? profile : null;
+    // First import can be saved before the core has been installed.
+    return profiles.where((p) => p.sourceKind == 'sbm_portal').lastOrNull;
+  }
+
+  ProfileSummary? get activeProfile => runningProfile ?? savedProfile;
+
+  ProfileSummary? get savedProfile {
+    if (activeProfileId == null) return null;
+    for (final p in profiles) {
+      if (p.id == activeProfileId) return p;
+    }
+    return null;
+  }
+
+  String get displayNodeName =>
+      activeNode ?? preferredNode ?? activeProfile?.defaultNode ?? '—';
+
+  String get formattedElapsed {
+    if (!phase.isConnectedOrDegraded) return '—';
+    final h = elapsedSecs ~/ 3600;
+    final m = (elapsedSecs % 3600) ~/ 60;
+    final s = elapsedSecs % 60;
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(h)}:${two(m)}:${two(s)}';
+  }
+
+  AppSnapshot copyWith({
+    int? seq,
+    int? elapsedSecs,
+    int? downloadBps,
+    int? uploadBps,
+    List<TrafficPoint>? trafficHistory,
+    List<LogEntry>? logs,
+    UserPreferences? preferences,
+  }) => AppSnapshot(
+    seq: seq ?? this.seq,
+    operationId: operationId,
+    sessionId: sessionId,
+    phase: phase,
+    reachability: reachability,
+    core: core,
+    activeProfileId: activeProfileId,
+    runningProfile: runningProfile,
+    profiles: profiles,
+    activeGroup: activeGroup,
+    activeNode: activeNode,
+    preferredNode: preferredNode,
+    controlApiHealthy: controlApiHealthy,
+    connectedSinceMs: connectedSinceMs,
+    elapsedSecs: elapsedSecs ?? this.elapsedSecs,
+    downloadBps: downloadBps ?? this.downloadBps,
+    uploadBps: uploadBps ?? this.uploadBps,
+    trafficHistory: trafficHistory ?? this.trafficHistory,
+    logs: logs ?? this.logs,
+    lastError: lastError,
+    recoveryItems: recoveryItems,
+    recoveryCheckedAtMs: recoveryCheckedAtMs,
+    preferences: preferences ?? this.preferences,
+    capabilities: capabilities,
+  );
+
+  factory AppSnapshot.fromJson(Map<String, dynamic> j) => AppSnapshot(
+    seq: (j['seq'] as num?)?.toInt() ?? 0,
+    operationId: j['operation_id'] as String?,
+    sessionId: j['session_id'] as String?,
+    phase: ConnectionPhase.fromWire((j['phase'] as String?) ?? 'disconnected'),
+    reachability: ReachabilityState.fromWire(
+      (j['reachability'] as String?) ?? 'unchecked',
+    ),
+    core: CoreInfo.fromJson(j['core'] as Map<String, dynamic>),
+    activeProfileId: j['active_profile_id'] as String?,
+    runningProfile: j['running_profile'] is Map<String, dynamic>
+        ? ProfileSummary.fromJson(j['running_profile'] as Map<String, dynamic>)
+        : null,
+    profiles: ((j['profiles'] as List?) ?? const [])
+        .map((e) => ProfileSummary.fromJson(e as Map<String, dynamic>))
+        .toList(growable: false),
+    activeGroup: j['active_group'] as String?,
+    activeNode: j['active_node'] as String?,
+    preferredNode: j['preferred_node'] as String?,
+    controlApiHealthy: (j['control_api_healthy'] as bool?) ?? false,
+    connectedSinceMs: (j['connected_since_ms'] as num?)?.toInt(),
+    elapsedSecs: (j['elapsed_secs'] as num?)?.toInt() ?? 0,
+    downloadBps: (j['download_bps'] as num?)?.toInt(),
+    uploadBps: (j['upload_bps'] as num?)?.toInt(),
+    trafficHistory: ((j['traffic_history'] as List?) ?? const [])
+        .map((e) => TrafficPoint.fromJson(e as Map<String, dynamic>))
+        .toList(growable: false),
+    logs: ((j['logs'] as List?) ?? const [])
+        .map((e) => LogEntry.fromJson(e as Map<String, dynamic>))
+        .toList(growable: false),
+    lastError: j['last_error'] is Map<String, dynamic>
+        ? ClientError.fromJson(j['last_error'] as Map<String, dynamic>)
+        : null,
+    recoveryItems: ((j['recovery_items'] as List?) ?? const [])
+        .map((e) => RecoveryItem.fromJson(e as Map<String, dynamic>))
+        .toList(growable: false),
+    recoveryCheckedAtMs: (j['recovery_checked_at_ms'] as num?)?.toInt(),
+    preferences: j['preferences'] is Map<String, dynamic>
+        ? UserPreferences.fromJson(j['preferences'] as Map<String, dynamic>)
+        : const UserPreferences(),
+    capabilities: j['capabilities'] is Map<String, dynamic>
+        ? PlatformCapabilities.fromJson(
+            j['capabilities'] as Map<String, dynamic>,
+          )
+        : const PlatformCapabilities(),
+  );
+
+  factory AppSnapshot.empty() => const AppSnapshot(
+    seq: 0,
+    phase: ConnectionPhase.missingCore,
+    reachability: ReachabilityState.unchecked,
+    core: CoreInfo(
+      targetVersion: '1.14.9',
+      targetArch: 'windows/amd64',
+      installed: false,
+      verified: false,
+      exeSha256: '',
+      zipSha256:
+          '51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1',
+      sourceUrl:
+          'https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-windows-amd64.zip',
+      downloadSizeBytes: 33253213,
+      buildTags: [],
+    ),
+    profiles: [],
+    controlApiHealthy: false,
+    elapsedSecs: 0,
+    trafficHistory: [],
+    logs: [],
+    recoveryItems: [],
+    preferences: UserPreferences(),
+    capabilities: PlatformCapabilities(),
+  );
+}

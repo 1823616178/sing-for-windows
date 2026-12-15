@@ -1,0 +1,405 @@
+import 'fake_client_backend.dart';
+import 'package:chengliu/main.dart';
+import 'package:chengliu/models/client_models.dart';
+import 'package:chengliu/models/portal.dart';
+import 'package:chengliu/state/client_controller.dart';
+import 'package:chengliu/theme/orbit_theme.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Widget _buildTestApp(FakeClientBackend backend) {
+  return ProviderScope(
+    overrides: [clientBackendProvider.overrideWithValue(backend)],
+    child: const ChengliuApp(enableDesktopHost: false),
+  );
+}
+
+void main() {
+  testWidgets(
+    'Real session delay UI keeps manual choice and selects the fastest successful result on request',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final backend = FakeClientBackend();
+      await tester.pumpWidget(_buildTestApp(backend));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('节点'));
+      await tester.pumpAndSettle();
+      expect(backend.probeCount, 0);
+      await tester.tap(find.text('测试延迟'));
+      await tester.pumpAndSettle();
+      expect(find.text('50 ms'), findsOneWidget);
+      expect((await backend.getSnapshot()).activeNode, '香港 01');
+      await tester.tap(find.text('测速并优选'));
+      await tester.pumpAndSettle();
+      expect((await backend.getSnapshot()).activeNode, '香港 02');
+      backend.delays.clear();
+      await tester.tap(find.text('测速并优选'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('没有节点返回延迟'), findsOneWidget);
+      expect((await backend.getSnapshot()).activeNode, '香港 02');
+    },
+  );
+
+  testWidgets('SBM registration accepts invitation and explains review', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final backend = FakeClientBackend();
+    await tester.pumpWidget(_buildTestApp(backend));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('添加配置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('登录 SBM 获取配置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('注册账号'));
+    await tester.pumpAndSettle();
+    final fields = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(TextField),
+    );
+    expect(fields, findsNWidgets(6));
+    for (final pair in [
+      'https://panel.example.test',
+      'alice',
+      '中文昵称',
+      ' test-invite ',
+      ' test1234 ',
+      ' test1234 ',
+    ].indexed) {
+      await tester.enterText(fields.at(pair.$1), pair.$2);
+    }
+    await tester.ensureVisible(find.text('提交注册'));
+    await tester.tap(find.text('提交注册'));
+    await tester.pumpAndSettle();
+    expect(backend.invitation, 'test-invite');
+    expect(backend.loginCount, 0);
+    expect(find.textContaining('等待管理员审核'), findsOneWidget);
+    expect(fields, findsNWidgets(3));
+    expect(tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
+  });
+
+  testWidgets('SBM notice, usage, devices and logout', (tester) async {
+    tester.view.physicalSize = const Size(1080, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final backend = FakeClientBackend(
+      initial: FakeClientBackend.createSampleConnectedSnapshot(portal: true),
+    );
+    await tester.pumpWidget(_buildTestApp(backend));
+    await tester.pumpAndSettle();
+    Future<void> press(String text) async {
+      await tester.ensureVisible(find.text(text));
+      await tester.tap(find.text(text));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> close() async {
+      await tester.tap(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byTooltip('关闭'),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('今晚维护窗口'), findsOneWidget);
+    await press('查看公告');
+    expect(find.text('中心公告'), findsOneWidget);
+    await close();
+    await press('流量历史');
+    expect(find.text('合计 4 KiB'), findsOneWidget);
+    expect(backend.historyDays, 7);
+    await press('近 30 天');
+    expect(backend.historyDays, 30);
+    expect(find.text('测试服务器'), findsOneWidget);
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    await close();
+    await press('登录设备');
+    expect(find.text('当前会话'), findsOneWidget);
+    expect(find.text('撤销'), findsOneWidget);
+    await press('撤销');
+    await press('确认撤销');
+    expect(backend.revoked, isTrue);
+    expect(find.text('测试浏览器'), findsNothing);
+    await close();
+    await press('退出登录');
+    await press('确认退出');
+    expect(backend.loggedOut, isTrue);
+    expect(find.text('重新登录'), findsOneWidget);
+    expect(find.text('今晚维护窗口'), findsNothing);
+    final before = backend.syncCount;
+    await tester.pump(const Duration(minutes: 16));
+    expect(backend.syncCount, before);
+  });
+
+  test(
+    'Portal preserves large byte counts and distinguishes unlimited traffic',
+    () {
+      final account = PortalOverview.fromJson({
+        'account': {
+          'user_name': 'alice',
+          'display_name': '',
+          'groups': [],
+          'limit_bytes': '0',
+          'used_bytes': '18446744073709551616',
+          'remaining_bytes': null,
+        },
+        'nodes': [],
+      });
+      expect(account.usage, isNull);
+      expect(account.unlimited, isTrue);
+      expect(account.used, BigInt.one << 64);
+      expect(PortalOverview.bytes(account.used), '16 EiB');
+      expect(PortalOverview.bytes(BigInt.from(10240)), '10 KiB');
+      expect(
+        const UserPreferences(
+          portalAutoSave: true,
+        ).copyWith(highContrast: true).toJson()['portal_auto_save'],
+        isTrue,
+      );
+      expect(UserPreferences.fromJson({}).portalAutoSave, isFalse);
+    },
+  );
+
+  testWidgets(
+    'SBM quota, timer, node status, expired session and narrow layout',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final backend = FakeClientBackend(
+        initial: FakeClientBackend.createSampleConnectedSnapshot(portal: true),
+      );
+      await tester.pumpWidget(_buildTestApp(backend));
+      await tester.pumpAndSettle();
+      expect(find.text('SBM · 测试用户 · alice'), findsOneWidget);
+      expect(find.text('剩余 8 GiB'), findsOneWidget);
+      expect(find.text('本期已用 2 GiB / 10 GiB'), findsOneWidget);
+      expect(find.text('长期有效'), findsOneWidget);
+      expect(find.text('用户组 研发组'), findsOneWidget);
+      expect(find.text('配置有更新'), findsOneWidget);
+      expect(backend.syncCount, 1);
+      await tester.tap(find.text('授权节点 1/2'));
+      await tester.pumpAndSettle();
+      expect(find.text('香港中心'), findsOneWidget);
+      expect(find.text('回执过期'), findsOneWidget);
+      await tester.pump(const Duration(minutes: 15));
+      await tester.pumpAndSettle();
+      expect(backend.syncCount, 2);
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(find.text('SBM 授权节点'), findsOneWidget);
+      backend.sessionExpired = true;
+      await tester.tap(find.text('同步'));
+      await tester.pumpAndSettle();
+      expect(find.text('重新登录'), findsOneWidget);
+      expect(find.text('香港中心'), findsNothing);
+      await tester.tap(find.text('重新登录'));
+      await tester.pumpAndSettle();
+      expect(find.text('重新登录 SBM'), findsOneWidget);
+    },
+  );
+
+  testWidgets('SBM login validates HTTPS, retries and previews before saving', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final backend = FakeClientBackend();
+    await tester.pumpWidget(_buildTestApp(backend));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('添加配置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('登录 SBM 获取配置'));
+    await tester.pumpAndSettle();
+    final fields = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(TextField),
+    );
+    expect(fields, findsNWidgets(3));
+    expect(tester.widget<TextField>(fields.at(2)).obscureText, isTrue);
+    await tester.enterText(fields.first, 'http://panel.example.test');
+    await tester.enterText(fields.at(1), ' alice ');
+    await tester.enterText(fields.at(2), 'wrong');
+    await tester.tap(find.text('登录并获取配置'));
+    await tester.pumpAndSettle();
+    expect(backend.loginCount, 0);
+    expect(find.textContaining('请输入 HTTPS'), findsOneWidget);
+    await tester.enterText(fields.first, 'https://panel.example.test');
+    await tester.tap(find.text('登录并获取配置'));
+    await tester.pumpAndSettle();
+    expect(backend.loginCount, 1);
+    expect(find.text('用户名或密码错误'), findsOneWidget);
+    expect(tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
+    await tester.enterText(fields.at(2), ' test ');
+    await tester.tap(find.text('登录并获取配置'));
+    await tester.pumpAndSettle();
+    expect(backend.loginCount, 2);
+    expect(find.text('导入预览'), findsOneWidget);
+    expect(find.text('SBM · panel.example.test'), findsOneWidget);
+    await tester.ensureVisible(find.byType(CheckboxListTile));
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认并检查'));
+    await tester.pumpAndSettle();
+    expect(find.text('检查完成'), findsOneWidget);
+    await tester.tap(find.text('保存配置'));
+    await tester.pumpAndSettle();
+    expect(find.text('已连接'), findsOneWidget);
+    final snapshot = await backend.getSnapshot();
+    expect(
+      snapshot.profiles.any((p) => p.name == 'SBM · panel.example.test'),
+      isTrue,
+    );
+  });
+
+  testWidgets(
+    'U01 & U02: Desktop 1080x740 five pages, search, filter, and high contrast',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final backend = FakeClientBackend();
+      await tester.pumpWidget(_buildTestApp(backend));
+      await tester.pumpAndSettle();
+
+      // Overview renders core status, nodes, traffic, and recent logs
+      expect(find.text('连接概览'), findsOneWidget);
+      expect(find.text('已连接'), findsOneWidget);
+      expect(find.text('实时流量'), findsOneWidget);
+      expect(find.text('最近事件'), findsOneWidget);
+      expect(find.text('节点列表'), findsOneWidget);
+
+      // Search & protocol filter in sidebar
+      await tester.enterText(find.byType(TextField), '03');
+      await tester.pumpAndSettle();
+      expect(find.text('香港 03'), findsOneWidget);
+      expect(find.text('香港 02'), findsNothing);
+
+      // Clear search and navigate to Nodes page
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('节点'));
+      await tester.pumpAndSettle();
+      expect(find.text('节点选择'), findsOneWidget);
+
+      // Navigate to Profiles page
+      await tester.tap(find.byTooltip('配置'));
+      await tester.pumpAndSettle();
+      expect(find.text('配置管理'), findsOneWidget);
+      expect(find.text('当前配置包含 HTTP 来源'), findsOneWidget);
+
+      // Navigate to Logs page
+      await tester.tap(find.byTooltip('日志'));
+      await tester.pumpAndSettle();
+      expect(find.text('运行日志'), findsAtLeastNWidgets(1));
+      expect(find.text('复制脱敏摘要'), findsOneWidget);
+
+      // Navigate to Settings page and toggle High Contrast (U02)
+      await tester.tap(find.byTooltip('设置'));
+      await tester.pumpAndSettle();
+      expect(find.text('黑曜金高对比度'), findsOneWidget);
+      expect(find.text('sing-box 官方内核'), findsOneWidget);
+
+      await tester.tap(find.text('高对比度'));
+      await tester.pumpAndSettle();
+      final ctx = tester.element(find.text('黑曜金高对比度'));
+      expect(ctx.orbit.appBg, OrbitColorTokens.highContrast.appBg);
+    },
+  );
+
+  testWidgets(
+    'W02: Live node switch confirmation modal and disconnect rate placeholder',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final backend = FakeClientBackend();
+      await tester.pumpWidget(_buildTestApp(backend));
+      await tester.pumpAndSettle();
+
+      // Click another node in sidebar -> shows interrupt confirmation modal
+      await tester.tap(find.text('香港 02'));
+      await tester.pumpAndSettle();
+      expect(find.text('切换到「香港 02」？'), findsOneWidget);
+
+      // Confirm switch -> updates to 香港 02
+      await tester.tap(find.text('确认切换'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('香港 02'), findsAtLeastNWidgets(2));
+
+      // Disconnect -> traffic metrics display '—' (never 0.00)
+      await tester.tap(find.text('断开连接'));
+      await tester.pumpAndSettle();
+      expect(find.text('已断开'), findsOneWidget);
+      expect(find.text('—'), findsAtLeastNWidgets(2));
+    },
+  );
+
+  testWidgets(
+    'U01 & U02: Responsive 759/760 switch and 390x844 mobile hides desktop settings',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final mobileSnap = FakeClientBackend.createSampleConnectedSnapshot(
+        capabilities: const PlatformCapabilities(
+          supportsTun: true,
+          supportsLiveSelect: true,
+          supportsTraffic: true,
+          canInstallCore: false,
+          supportsTray: false,
+        ),
+      );
+      final backend = FakeClientBackend(initial: mobileSnap);
+      await tester.pumpWidget(_buildTestApp(backend));
+      await tester.pumpAndSettle();
+
+      // Compact bottom nav visible
+      expect(find.text('概览'), findsOneWidget);
+      expect(find.text('节点'), findsOneWidget);
+      expect(find.text('设置'), findsOneWidget);
+
+      // Open mobile node drawer
+      await tester.tap(find.byTooltip('打开节点列表'));
+      await tester.pumpAndSettle();
+      expect(find.text('节点列表'), findsOneWidget);
+
+      // Close drawer
+      await tester.tap(find.byTooltip('关闭节点列表'));
+      await tester.pumpAndSettle();
+
+      // Mobile settings must NOT show desktop-only EXE install or tray close settings (U01)
+      await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+      expect(find.text('sing-box 官方内核'), findsNothing);
+      expect(find.text('关闭窗口时'), findsNothing);
+      expect(find.textContaining('移动端模式'), findsOneWidget);
+
+      // Resize across 759 -> 760 breakpoint without losing state (U02)
+      tester.view.physicalSize = const Size(760, 620);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('概览'), findsOneWidget);
+      expect(find.text('节点列表'), findsOneWidget);
+    },
+  );
+}

@@ -1,0 +1,705 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../bridge/client_backend.dart';
+import '../models/client_models.dart';
+
+enum NavPage { overview, nodes, profiles, logs, settings }
+
+class ProgressBannerState {
+  const ProgressBannerState({required this.label, this.progress});
+
+  final String label;
+  final double? progress;
+}
+
+class ClientUiState {
+  const ClientUiState({
+    required this.snapshot,
+    this.initialized = false,
+    this.page = NavPage.overview,
+    this.searchQuery = '',
+    this.protocolFilter = '全部',
+    this.logLevelFilter,
+    this.pauseLogScroll = false,
+    this.mobileDrawerOpen = false,
+    this.toastMessage,
+    this.coreProgress,
+    this.ruleStageProgress,
+    this.busyAction = false,
+    this.reconnectPending = false,
+  });
+
+  final AppSnapshot snapshot;
+  final bool initialized;
+  final NavPage page;
+  final String searchQuery;
+  final String protocolFilter;
+  final LogLevel? logLevelFilter;
+  final bool pauseLogScroll;
+  final bool mobileDrawerOpen;
+  final String? toastMessage;
+  final ProgressBannerState? coreProgress;
+  final ProgressBannerState? ruleStageProgress;
+  final bool busyAction;
+  final bool reconnectPending;
+
+  ClientUiState copyWith({
+    AppSnapshot? snapshot,
+    bool? initialized,
+    NavPage? page,
+    String? searchQuery,
+    String? protocolFilter,
+    LogLevel? Function()? logLevelFilter,
+    bool? pauseLogScroll,
+    bool? mobileDrawerOpen,
+    String? Function()? toastMessage,
+    ProgressBannerState? Function()? coreProgress,
+    ProgressBannerState? Function()? ruleStageProgress,
+    bool? busyAction,
+    bool? reconnectPending,
+  }) => ClientUiState(
+    snapshot: snapshot ?? this.snapshot,
+    initialized: initialized ?? this.initialized,
+    page: page ?? this.page,
+    searchQuery: searchQuery ?? this.searchQuery,
+    protocolFilter: protocolFilter ?? this.protocolFilter,
+    logLevelFilter: logLevelFilter != null
+        ? logLevelFilter()
+        : this.logLevelFilter,
+    pauseLogScroll: pauseLogScroll ?? this.pauseLogScroll,
+    mobileDrawerOpen: mobileDrawerOpen ?? this.mobileDrawerOpen,
+    toastMessage: toastMessage != null ? toastMessage() : this.toastMessage,
+    coreProgress: coreProgress != null ? coreProgress() : this.coreProgress,
+    ruleStageProgress: ruleStageProgress != null
+        ? ruleStageProgress()
+        : this.ruleStageProgress,
+    busyAction: busyAction ?? this.busyAction,
+    reconnectPending: reconnectPending ?? this.reconnectPending,
+  );
+}
+
+final clientBackendProvider = Provider<ClientBackend>((ref) {
+  return RustClientBackend();
+});
+
+final clientControllerProvider =
+    StateNotifierProvider<ClientController, ClientUiState>((ref) {
+      final backend = ref.watch(clientBackendProvider);
+      return ClientController(backend);
+    });
+
+class ClientController extends StateNotifier<ClientUiState> {
+  ClientController(this._backend)
+    : super(ClientUiState(snapshot: AppSnapshot.empty()));
+
+  final ClientBackend _backend;
+  StreamSubscription<Map<String, dynamic>>? _eventSub;
+  Timer? _streamRetry;
+  int _failures = 0;
+  List<LogEntry>? pausedLogs;
+  Timer? _toastTimer;
+  Timer? _reconnect;
+  Timer? _cooldown;
+  bool _stopping = false;
+
+  Future<List<int?>> probeNodes(String sessionId, List<String> members) =>
+      _backend.probeNodes(sessionId, members);
+
+  void cancelReconnect() {
+    _reconnect?.cancel();
+    _reconnect = null;
+    if (mounted && state.reconnectPending) {
+      state = state.copyWith(reconnectPending: false);
+    }
+  }
+
+  void resumeAfterExitCancelled() => _stopping = false;
+
+  void stopForExit() {
+    _stopping = true;
+    cancelReconnect();
+  }
+
+  void _considerReconnect(AppSnapshot before, AppSnapshot after) {
+    final profile = after.savedProfile;
+    if (_stopping ||
+        !after.preferences.autoReconnect ||
+        after.phase != ConnectionPhase.failed ||
+        after.lastError?.code != 'kernel_exited' ||
+        after.recoveryItems.isNotEmpty ||
+        after.sessionId != null ||
+        after.operationId != null ||
+        profile == null ||
+        !profile.canActivate ||
+        before.activeProfile?.id != profile.id ||
+        before.activeProfile?.revision != profile.revision ||
+        !after.core.verified) {
+      cancelReconnect();
+      return;
+    }
+    if (!before.phase.isConnectedOrDegraded ||
+        _cooldown != null ||
+        _reconnect != null) {
+      return;
+    }
+    state = state.copyWith(reconnectPending: true);
+    _reconnect = Timer(const Duration(seconds: 5), () {
+      cancelReconnect();
+      if (!mounted || _stopping) return;
+      final now = state.snapshot;
+      if (now.phase != ConnectionPhase.failed ||
+          now.lastError?.code != 'kernel_exited' ||
+          now.savedProfile?.id != profile.id ||
+          now.savedProfile?.revision != profile.revision ||
+          now.recoveryItems.isNotEmpty ||
+          !now.preferences.autoReconnect) {
+        return;
+      }
+      _cooldown = Timer(const Duration(minutes: 5), () {
+        _cooldown = null;
+      });
+      unawaited(connectActive());
+    });
+  }
+
+  AppSnapshot get currentSnapshot => state.snapshot;
+
+  Future<void> initialize({String? dataDir}) async {
+    try {
+      final snap = await _backend.initApp(dataDir: dataDir);
+      state = state.copyWith(snapshot: snap, initialized: true);
+      _listenEvents();
+    } catch (e) {
+      state = state.copyWith(initialized: true);
+      showToast(e.toString());
+    }
+  }
+
+  // Commands and stream events can complete in either order.
+  void _acceptSnapshot(AppSnapshot snap) {
+    if (mounted && snap.seq >= state.snapshot.seq) {
+      final before = state.snapshot;
+      state = state.copyWith(snapshot: snap);
+      _considerReconnect(before, snap);
+    }
+  }
+
+  void _retryEvents() {
+    if (!mounted || _streamRetry != null) return;
+    _failures++;
+    if (_failures == 2) showToast('实时状态中断，正在重新同步');
+    _streamRetry = Timer(
+      Duration(seconds: 1 << (_failures - 1).clamp(0, 5)),
+      () async {
+        _streamRetry = null;
+        if (!mounted) return;
+        _listenEvents();
+        try {
+          _acceptSnapshot(await _backend.getSnapshot());
+        } catch (_) {
+          _retryEvents();
+        }
+      },
+    );
+  }
+
+  void _listenEvents() {
+    _eventSub?.cancel();
+    try {
+      _eventSub = _backend.subscribeEvents().listen(
+        _onEvent,
+        onError: (_) => _retryEvents(),
+        onDone: _retryEvents,
+        cancelOnError: true,
+      );
+    } catch (_) {
+      _retryEvents();
+    }
+  }
+
+  void _onEvent(Map<String, dynamic> event) {
+    if (!mounted) return;
+    try {
+      final kind = event['kind'] as String?;
+      final seq = (event['seq'] as num?)?.toInt();
+      if (seq != null && seq <= state.snapshot.seq) return;
+      _failures = 0;
+      switch (kind) {
+        case 'snapshot':
+          final rawSnap = event['snapshot'];
+          if (rawSnap is Map<String, dynamic>) {
+            final next = AppSnapshot.fromJson(rawSnap);
+            if (next.seq >= state.snapshot.seq) {
+              _acceptSnapshot(next);
+            }
+          }
+        case 'traffic_tick':
+          final sid = event['session_id'] as String?;
+          if (sid != null && sid == state.snapshot.sessionId) {
+            final dl = (event['download_bps'] as num?)?.toInt() ?? 0;
+            final ul = (event['upload_bps'] as num?)?.toInt() ?? 0;
+            final elapsed =
+                (event['elapsed_secs'] as num?)?.toInt() ??
+                state.snapshot.elapsedSecs;
+            final ts =
+                (event['observed_at_ms'] as num?)?.toInt() ??
+                DateTime.now().millisecondsSinceEpoch;
+            final history = [
+              ...state.snapshot.trafficHistory,
+              TrafficPoint(timestampMs: ts, downloadBps: dl, uploadBps: ul),
+            ];
+            final trimmed = history.length > 60
+                ? history.sublist(history.length - 60)
+                : history;
+            state = state.copyWith(
+              snapshot: state.snapshot.copyWith(
+                seq: seq,
+                downloadBps: dl,
+                uploadBps: ul,
+                elapsedSecs: elapsed,
+                trafficHistory: trimmed,
+              ),
+            );
+          }
+        case 'log_appended':
+          final rawEntry = event['entry'];
+          if (rawEntry is Map<String, dynamic>) {
+            final entry = LogEntry.fromJson(rawEntry);
+            final nextLogs = [entry, ...state.snapshot.logs];
+            final trimmed = nextLogs.length > 500
+                ? nextLogs.sublist(0, 500)
+                : nextLogs;
+            state = state.copyWith(
+              snapshot: state.snapshot.copyWith(seq: seq, logs: trimmed),
+            );
+          }
+        case 'core_progress':
+          final done = (event['bytes_done'] as num?)?.toDouble() ?? 0;
+          final total = (event['bytes_total'] as num?)?.toDouble();
+          final pct = (total != null && total > 0)
+              ? (done / total).clamp(0.0, 1.0)
+              : null;
+          final mb = (done / (1024 * 1024)).toStringAsFixed(1);
+          final totalMb = total != null
+              ? (total / (1024 * 1024)).toStringAsFixed(1)
+              : '?';
+          state = state.copyWith(
+            coreProgress: () => ProgressBannerState(
+              label: '正在下载官方内核 $mb / $totalMb MB…',
+              progress: pct,
+            ),
+          );
+        case 'rule_stage_progress':
+          final completed = (event['completed'] as num?)?.toInt() ?? 0;
+          final total = (event['total'] as num?)?.toInt() ?? 0;
+          final pct = total > 0 ? (completed / total).clamp(0.0, 1.0) : null;
+          state = state.copyWith(
+            ruleStageProgress: () => ProgressBannerState(
+              label: '已准备 $completed / $total 个规则集。现有连接不受影响。',
+              progress: pct,
+            ),
+          );
+      }
+    } catch (_) {
+      _retryEvents();
+    }
+  }
+
+  void setPage(NavPage page) {
+    state = state.copyWith(page: page, mobileDrawerOpen: false);
+  }
+
+  void setSearchQuery(String query) {
+    state = state.copyWith(searchQuery: query);
+  }
+
+  void setProtocolFilter(String filter) {
+    state = state.copyWith(protocolFilter: filter);
+  }
+
+  void setLogLevelFilter(LogLevel? level) {
+    state = state.copyWith(logLevelFilter: () => level);
+  }
+
+  void togglePauseLogScroll() {
+    pausedLogs = state.pauseLogScroll ? null : state.snapshot.logs;
+    state = state.copyWith(pauseLogScroll: pausedLogs != null);
+  }
+
+  void setMobileDrawer(bool open) {
+    state = state.copyWith(mobileDrawerOpen: open);
+  }
+
+  void showToast(String message) {
+    _toastTimer?.cancel();
+    state = state.copyWith(toastMessage: () => message);
+    _toastTimer = Timer(const Duration(milliseconds: 2800), () {
+      if (mounted) {
+        state = state.copyWith(toastMessage: () => null);
+      }
+    });
+  }
+
+  Future<void> updatePreferences(UserPreferences prefs) async {
+    if (!prefs.autoReconnect) cancelReconnect();
+    final previous = state.snapshot.preferences;
+    // Optimistically update UI immediately, then persist in Rust.
+    state = state.copyWith(
+      snapshot: state.snapshot.copyWith(preferences: prefs),
+    );
+    try {
+      final saved = await _backend.updatePreferences(prefs);
+      state = state.copyWith(
+        snapshot: state.snapshot.copyWith(preferences: saved),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      if (identical(state.snapshot.preferences, prefs)) {
+        state = state.copyWith(
+          snapshot: state.snapshot.copyWith(preferences: previous),
+        );
+      }
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> toggleHighContrast() => updatePreferences(
+    state.snapshot.preferences.copyWith(
+      highContrast: !state.snapshot.preferences.highContrast,
+    ),
+  );
+
+  Future<void> toggleSidebarCollapsed() => updatePreferences(
+    state.snapshot.preferences.copyWith(
+      sidebarCollapsed: !state.snapshot.preferences.sidebarCollapsed,
+    ),
+  );
+
+  Future<void> setSidebarWidth(double width) => updatePreferences(
+    state.snapshot.preferences.copyWith(
+      sidebarWidth: width.clamp(180.0, 480.0),
+    ),
+  );
+
+  Future<void> toggleCloseToTray() => updatePreferences(
+    state.snapshot.preferences.copyWith(
+      closeToTray: !state.snapshot.preferences.closeToTray,
+    ),
+  );
+
+  Future<void> markCloseNoticeShown() => updatePreferences(
+    state.snapshot.preferences.copyWith(closeNoticeShown: true),
+  );
+
+  Future<void> downloadOfficialCore() async {
+    if (state.busyAction) return;
+    state = state.copyWith(
+      busyAction: true,
+      coreProgress: () =>
+          const ProgressBannerState(label: '正在连接官方发布源下载 sing-box v1.14.9…'),
+    );
+    try {
+      await _backend.prepareCoreOnline();
+      final snap = await _backend.getSnapshot();
+      _acceptSnapshot(snap);
+      showToast('官方 sing-box v1.14.9 内核校验通过');
+    } catch (e) {
+      showToast(e.toString());
+    } finally {
+      state = state.copyWith(busyAction: false, coreProgress: () => null);
+    }
+  }
+
+  Future<void> importCoreZip(String zipPath) async {
+    if (state.busyAction) return;
+    state = state.copyWith(
+      busyAction: true,
+      coreProgress: () => const ProgressBannerState(label: '正在校验本地官方内核 ZIP…'),
+    );
+    try {
+      await _backend.prepareCoreOffline(zipPath);
+      final snap = await _backend.getSnapshot();
+      _acceptSnapshot(snap);
+      showToast('离线官方内核包校验通过并已安装');
+    } catch (e) {
+      showToast(e.toString());
+    } finally {
+      state = state.copyWith(busyAction: false, coreProgress: () => null);
+    }
+  }
+
+  Future<void> connectActive() async {
+    cancelReconnect();
+    final profile = state.snapshot.activeProfile;
+    if (profile == null) {
+      showToast('请先添加并启用配置');
+      return;
+    }
+    try {
+      await _backend.connect(profile.id, profile.revision);
+      final snap = await _backend.getSnapshot();
+      _acceptSnapshot(snap);
+    } catch (e) {
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> disconnectActive() async {
+    cancelReconnect();
+    try {
+      final snap = await _backend.disconnect(
+        sessionId: state.snapshot.sessionId,
+      );
+      _acceptSnapshot(snap);
+    } catch (e) {
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> cancelCurrentOperation() async {
+    cancelReconnect();
+    final op = state.snapshot.operationId;
+    if (op == null) return;
+    try {
+      final snap = await _backend.cancelOperation(op);
+      _acceptSnapshot(snap);
+      showToast(
+        snap.phase == ConnectionPhase.recoveryPending
+            ? '已取消启动，请核查网络恢复'
+            : '已取消启动',
+      );
+    } catch (e) {
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> resyncSession() async {
+    try {
+      final snap = await _backend.resyncSession();
+      _acceptSnapshot(snap);
+      showToast('已重新同步控制接口状态');
+    } catch (e) {
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> recheckRecovery() async {
+    try {
+      final snap = await _backend.recheckRecovery();
+      _acceptSnapshot(snap);
+      showToast(
+        snap.phase == ConnectionPhase.recoveryPending
+            ? '仍检测到未清理项，请查看详情'
+            : '恢复检查通过，网络状态正常',
+      );
+    } catch (e) {
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> selectNode(String memberTag) async {
+    final profile = state.snapshot.activeProfile;
+    final group = state.snapshot.activeGroup ?? profile?.selectorTag ?? 'pick';
+    try {
+      final snap = await _backend.selectNode(
+        sessionId: state.snapshot.sessionId,
+        groupTag: group,
+        memberTag: memberTag,
+      );
+      _acceptSnapshot(snap);
+      showToast(
+        snap.phase == ConnectionPhase.connected
+            ? '当前节点　$memberTag'
+            : '首选已保存，下次连接时生效',
+      );
+    } catch (e) {
+      final snap = await _backend.getSnapshot();
+      _acceptSnapshot(snap);
+      showToast(e.toString());
+    }
+  }
+
+  Future<ImportPreview> previewImportFile(
+    String filePath, {
+    String? suggestedName,
+  }) => _backend.previewImportFile(filePath, suggestedName: suggestedName);
+
+  Future<String> portalHealth(String base) => _backend.portalHealth(base);
+
+  Future<bool> portalRegister({
+    required String baseUrl,
+    required String userName,
+    required String password,
+    required String displayName,
+    required String invite,
+  }) => _backend.portalRegister(
+    baseUrl: baseUrl,
+    userName: userName,
+    password: password,
+    displayName: displayName,
+    invite: invite,
+  );
+
+  Future<ImportPreview> previewPortalLogin({
+    required String baseUrl,
+    required String userName,
+    required String password,
+    String? profileId,
+    String? server,
+  }) => _backend.previewPortalLogin(
+    baseUrl: baseUrl,
+    userName: userName,
+    password: password,
+    profileId: profileId,
+    server: server,
+  );
+
+  Future<ImportPreview> previewImportUrl(
+    String rawUrl, {
+    required bool allowHttp,
+    String? suggestedName,
+  }) => _backend.previewImportUrl(
+    rawUrl,
+    allowHttp: allowHttp,
+    suggestedName: suggestedName,
+  );
+
+  Future<ImportPreview> refreshProfilePreview(
+    String profileId, {
+    required bool allowHttp,
+  }) => _backend.refreshProfilePreview(profileId, allowHttp: allowHttp);
+
+  Future<StageResult> stageRules(
+    String previewId, {
+    required String consentRawSha256,
+    required bool consentHttpRules,
+  }) async {
+    state = state.copyWith(
+      ruleStageProgress: () =>
+          const ProgressBannerState(label: '正在准备规则集快照并执行内核检查…'),
+    );
+    try {
+      return await _backend.stageRules(
+        previewId,
+        consentRawSha256: consentRawSha256,
+        consentHttpRules: consentHttpRules,
+      );
+    } finally {
+      state = state.copyWith(ruleStageProgress: () => null);
+    }
+  }
+
+  Future<ProfileSummary> commitProfile(
+    String stagedId, {
+    required String profileName,
+    int? expectedRevision,
+    required bool activate,
+  }) async {
+    final summary = await _backend.commitProfile(
+      stagedId,
+      profileName: profileName,
+      expectedRevision: expectedRevision,
+      activate: activate,
+    );
+    final snap = await _backend.getSnapshot();
+    _acceptSnapshot(snap);
+    showToast('已保存配置「${summary.name}」');
+    return summary;
+  }
+
+  Future<ProfileSummary> savePreviewOnly(
+    String previewId, {
+    required String profileName,
+  }) async {
+    final summary = await _backend.savePreviewOnly(
+      previewId,
+      profileName: profileName,
+    );
+    final snap = await _backend.getSnapshot();
+    _acceptSnapshot(snap);
+    showToast('已仅保存配置「${summary.name}」');
+    return summary;
+  }
+
+  Future<void> activateProfile(
+    String profileId, {
+    required bool disconnectIfConnected,
+  }) async {
+    try {
+      final snap = await _backend.activateProfile(
+        profileId,
+        disconnectIfConnected: disconnectIfConnected,
+      );
+      _acceptSnapshot(snap);
+      showToast('已切换当前配置');
+    } catch (e) {
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> deactivateProfile(String id) async {
+    try {
+      _acceptSnapshot(await _backend.deactivateProfile(id));
+      showToast('已取消选用，配置仍保留在本机');
+    } catch (e) {
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> rollbackProfile(String profileId) async {
+    try {
+      final summary = await _backend.rollbackProfile(profileId);
+      final snap = await _backend.getSnapshot();
+      _acceptSnapshot(snap);
+      showToast('已恢复至版本 ${summary.revision}');
+    } catch (e) {
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> renameProfile(String profileId, String newName) async {
+    try {
+      await _backend.renameProfile(profileId, newName);
+      final snap = await _backend.getSnapshot();
+      _acceptSnapshot(snap);
+      showToast('已重命名配置');
+    } catch (e) {
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> deleteProfile(String profileId) async {
+    try {
+      final snap = await _backend.deleteProfile(profileId);
+      _acceptSnapshot(snap);
+      showToast('已删除配置及其本地快照');
+    } catch (e) {
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> clearLogs() async {
+    try {
+      final snap = await _backend.clearLogs();
+      if (!mounted) return;
+      if (state.pauseLogScroll) togglePauseLogScroll();
+      _acceptSnapshot(snap);
+    } catch (_) {
+      if (mounted) showToast('清空日志失败，请重试');
+    }
+  }
+
+  Future<String> exportSanitizedLogs() => _backend.exportSanitizedLogs();
+
+  @override
+  void dispose() {
+    _streamRetry?.cancel();
+    _eventSub?.cancel();
+    _toastTimer?.cancel();
+    _reconnect?.cancel();
+    _cooldown?.cancel();
+    super.dispose();
+  }
+}

@@ -1,0 +1,380 @@
+use chengliu_contract::{AppError, ErrorCode, ErrorStage};
+use futures_util::StreamExt;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Strict path-segment percent-encoding set: encodes spaces, Chinese UTF-8 bytes, `/`, `?`, `#`, `%`, etc.
+const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+#[derive(Debug, Clone)]
+pub struct ClashApiClient {
+    base_url: String,
+    secret: String,
+    http: reqwest::Client,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProxiesResponse {
+    proxies: HashMap<String, ProxyEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProxyEntry {
+    #[serde(default)]
+    now: Option<String>,
+    #[serde(default)]
+    all: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SelectorSnapshot {
+    pub group_tag: String,
+    pub active_node: String,
+    pub members: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TrafficFrame {
+    #[serde(default)]
+    up: u64,
+    #[serde(default)]
+    down: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct LiveTrafficState {
+    pub healthy: AtomicBool,
+    pub download_bps: AtomicU64,
+    pub upload_bps: AtomicU64,
+}
+
+impl ClashApiClient {
+    pub fn new(port: u16, secret: String) -> Result<Self, AppError> {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|_| {
+                AppError::new(
+                    ErrorCode::Internal,
+                    ErrorStage::ControlApi,
+                    "无法初始化本机控制接口客户端",
+                )
+            })?;
+        Ok(Self {
+            base_url: format!("http://127.0.0.1:{port}"),
+            secret,
+            http,
+        })
+    }
+
+    // Use a fixed public endpoint. IPC callers cannot supply a URL or request headers.
+    pub async fn probe_delay(&self, member: &str) -> Option<u32> {
+        if matches!(member, "" | "." | "..") {
+            return None;
+        }
+        #[derive(Deserialize)]
+        struct Delay {
+            delay: u32,
+        }
+        let url = format!(
+            "{}/proxies/{}/delay",
+            self.base_url,
+            encode_group_segment(member)
+        );
+        let response = self
+            .http
+            .get(url)
+            .bearer_auth(&self.secret)
+            .query(&[
+                ("url", "https://www.gstatic.com/generate_204"),
+                ("timeout", "3500"),
+            ])
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        let value = response.json::<Delay>().await.ok()?.delay;
+        (value > 0).then_some(value)
+    }
+
+    pub async fn get_version(&self) -> Result<String, AppError> {
+        let url = format!("{}/version", self.base_url);
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.secret)
+            .send()
+            .await
+            .map_err(|_| {
+                AppError::new(
+                    ErrorCode::ControlApiLost,
+                    ErrorStage::ControlApi,
+                    "无法连接本机内核控制接口",
+                )
+                .retryable(true)
+            })?;
+        if !resp.status().is_success() {
+            return Err(AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                format!(
+                    "控制接口 /version 返回异常状态码 ({})",
+                    resp.status().as_u16()
+                ),
+            ));
+        }
+        let val: serde_json::Value = resp.json().await.map_err(|_| {
+            AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                "控制接口 /version 响应格式无效",
+            )
+        })?;
+        Ok(val
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string())
+    }
+
+    pub async fn get_selector(&self, group_tag: &str) -> Result<SelectorSnapshot, AppError> {
+        let url = format!("{}/proxies", self.base_url);
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.secret)
+            .send()
+            .await
+            .map_err(|_| {
+                AppError::new(
+                    ErrorCode::ControlApiLost,
+                    ErrorStage::ControlApi,
+                    "读取节点选择组状态失败",
+                )
+                .retryable(true)
+            })?;
+        if !resp.status().is_success() {
+            return Err(AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                format!(
+                    "控制接口 /proxies 返回异常状态码 ({})",
+                    resp.status().as_u16()
+                ),
+            ));
+        }
+        let parsed: ProxiesResponse = resp.json().await.map_err(|_| {
+            AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                "控制接口 /proxies 响应格式无效",
+            )
+        })?;
+        let entry = parsed.proxies.get(group_tag).ok_or_else(|| {
+            AppError::new(
+                ErrorCode::SelectorMemberMissing,
+                ErrorStage::ControlApi,
+                format!("内核中未找到节点选择组 `{group_tag}`"),
+            )
+        })?;
+        let active_node = entry.now.clone().unwrap_or_default();
+        Ok(SelectorSnapshot {
+            group_tag: group_tag.to_string(),
+            active_node,
+            members: entry.all.clone(),
+        })
+    }
+
+    /// Switch selector member via `PUT /proxies/{encoded_group}` and ALWAYS read back via `GET /proxies`.
+    pub async fn select_member(
+        &self,
+        group_tag: &str,
+        member_tag: &str,
+    ) -> Result<SelectorSnapshot, AppError> {
+        // Pre-validate that `member_tag` is an actual member of `group_tag`.
+        let before = self.get_selector(group_tag).await?;
+        if !before.members.iter().any(|m| m == member_tag) {
+            return Err(AppError::new(
+                ErrorCode::SelectorMemberMissing,
+                ErrorStage::ControlApi,
+                format!("目标节点「{member_tag}」不在当前选择组成员中"),
+            ));
+        }
+
+        let encoded_group = encode_group_segment(group_tag);
+        let url = format!("{}/proxies/{encoded_group}", self.base_url);
+        let body = serde_json::json!({ "name": member_tag });
+
+        let resp = self
+            .http
+            .put(&url)
+            .bearer_auth(&self.secret)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| {
+                AppError::new(
+                    ErrorCode::ControlApiLost,
+                    ErrorStage::ControlApi,
+                    "发送节点切换请求失败，原选择保持不变",
+                )
+                .retryable(true)
+            })?;
+
+        if !resp.status().is_success() {
+            return Err(AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                format!("节点切换被内核拒绝 ({})", resp.status().as_u16()),
+            ));
+        }
+
+        // Mandatory read-back verification (03-core-config.md & W02).
+        let after = self.get_selector(group_tag).await?;
+        if after.active_node != member_tag {
+            return Err(AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                "内核回读节点与目标不一致，已同步为实际节点",
+            ));
+        }
+        Ok(after)
+    }
+
+    /// Spawn a background task streaming `GET /traffic` into `LiveTrafficState`.
+    pub fn spawn_traffic_watcher(
+        &self,
+        state: Arc<LiveTrafficState>,
+        shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<()> {
+        let base_url = self.base_url.clone();
+        let secret = self.secret.clone();
+        tokio::spawn(async move {
+            let stream_client = match reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(3))
+                .build()
+            {
+                Ok(c) => c,
+                Err(_) => return,
+            };
+
+            let url = format!("{base_url}/traffic");
+            let mut shutdown_rx = shutdown;
+            loop {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+                let req = stream_client.get(&url).bearer_auth(&secret).send();
+                let resp = tokio::select! {
+                    _ = shutdown_rx.changed() => break,
+                    res = req => res,
+                };
+                match resp {
+                    Ok(r) if r.status().is_success() => {
+                        state.healthy.store(true, Ordering::SeqCst);
+                        let mut bytes_stream = r.bytes_stream();
+                        let mut line_buf = Vec::with_capacity(256);
+                        loop {
+                            let next_chunk = tokio::select! {
+                                _ = shutdown_rx.changed() => {
+                                    state.healthy.store(false, Ordering::SeqCst);
+                                    return;
+                                }
+                                c = bytes_stream.next() => c,
+                            };
+                            match next_chunk {
+                                Some(Ok(chunk)) => {
+                                    for &b in &chunk {
+                                        if b == b'\n' {
+                                            if let Ok(tf) =
+                                                serde_json::from_slice::<TrafficFrame>(&line_buf)
+                                            {
+                                                state.download_bps.store(tf.down, Ordering::SeqCst);
+                                                state.upload_bps.store(tf.up, Ordering::SeqCst);
+                                                state.healthy.store(true, Ordering::SeqCst);
+                                            }
+                                            line_buf.clear();
+                                        } else if line_buf.len() < 4096 {
+                                            line_buf.push(b);
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    state.healthy.store(false, Ordering::SeqCst);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        state.healthy.store(false, Ordering::SeqCst);
+                    }
+                }
+                tokio::select! {
+                    _ = shutdown_rx.changed() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+            }
+            state.healthy.store(false, Ordering::SeqCst);
+        })
+    }
+}
+
+pub fn encode_group_segment(group_tag: &str) -> String {
+    utf8_percent_encode(group_tag, PATH_SEGMENT_ENCODE_SET).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reads_encoded_clash_delay_over_loopback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api =
+            ClashApiClient::new(listener.local_addr().unwrap().port(), "demo".into()).unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.starts_with("GET /proxies/HK%20%2F01/delay?"));
+            assert!(req.contains("www.gstatic.com") && req.contains("timeout=3500"));
+            let body = br#"{"delay":37}"#;
+            stream
+                .write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes(),
+                )
+                .await
+                .unwrap();
+            stream.write_all(body).await.unwrap();
+        });
+        assert_eq!(api.probe_delay("..").await, None);
+        assert_eq!(api.probe_delay("HK /01").await, Some(37));
+        task.await.unwrap();
+    }
+
+    #[test]
+    fn encodes_chinese_and_space_group_names() {
+        let enc = encode_group_segment("香港 节点/01");
+        assert!(!enc.contains(' '));
+        assert!(!enc.contains('/'));
+        assert!(enc.contains("%20"));
+        assert!(enc.contains("%2F"));
+    }
+}

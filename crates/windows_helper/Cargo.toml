@@ -1,0 +1,27 @@
+[package]
+name = "chengliu-windows-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "chengliu-helper"
+path = "src/main.rs"
+
+[dependencies]
+chengliu-contract = { path = "../contract" }
+chengliu-core-dist = { path = "../core_dist" }
+chengliu-domain = { path = "../domain" }
+chrono.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+windows.workspace = true
+
+tempfile.workspace = true

@@ -1,0 +1,181 @@
+import 'dart:async';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../bridge/client_backend.dart';
+import '../models/client_models.dart';
+import '../models/portal.dart';
+import 'client_controller.dart';
+
+class PortalState {
+  const PortalState({
+    this.data,
+    this.update,
+    this.synced,
+    this.busy = false,
+    this.message,
+    this.expired = false,
+  });
+  final PortalOverview? data;
+  final PortalUpdate? update;
+  final DateTime? synced;
+  final bool busy, expired;
+  final String? message;
+}
+
+// Only changing accounts restarts polling. A background save also emits a revision event.
+// Disposal also invalidates in-flight responses from a previous account.
+final portalProvider = StateNotifierProvider<PortalController, PortalState>((
+  ref,
+) {
+  final id = ref.watch(
+    clientControllerProvider.select((ui) => ui.snapshot.portalProfile?.id),
+  );
+  final revision = clientControllerProvider.select(
+    (ui) => ui.snapshot.portalProfile?.revision,
+  );
+  final controller = PortalController(
+    ref.watch(clientBackendProvider),
+    id,
+    ref.read(revision),
+  );
+  ref.listen(revision, (_, next) {
+    if (next != null) controller.onRevision(next);
+  });
+  return controller;
+});
+
+class PortalController extends StateNotifier<PortalState> {
+  PortalController(this._backend, this._id, this._revision)
+    : super(const PortalState()) {
+    if (_id == null) return;
+    unawaited(refresh());
+    _timer = Timer.periodic(const Duration(minutes: 15), (_) {
+      if (!state.expired) unawaited(refresh());
+    });
+  }
+  final ClientBackend _backend;
+  final String? _id;
+  int? _revision;
+  Timer? _timer;
+
+  void onRevision(int next) {
+    if (!mounted || next == _revision) return;
+    _revision = next;
+    // A successful automatic save updates the visible revision. It must not
+    // immediately trigger another download, even if the server keeps changing.
+    if (state.busy) return;
+    if (state.update == PortalUpdate.saved) {
+      state = PortalState(data: state.data, synced: state.synced);
+      return;
+    }
+    unawaited(refresh());
+  }
+
+  bool _authError(Object e) =>
+      e is ClientError &&
+      const {'portal_signed_out', 'portal_session_expired'}.contains(e.code);
+
+  Future<T> _authenticated<T>(Future<T> Function(String) action) async {
+    if (!mounted || _id == null || state.expired) throw StateError('请重新登录');
+    try {
+      return await action(_id);
+    } catch (e) {
+      if (mounted && _authError(e)) {
+        state = PortalState(expired: true, message: e.toString());
+      }
+      rethrow;
+    }
+  }
+
+  Future<List<PortalDevice>> devices() =>
+      _authenticated(_backend.portalDevices);
+  Future<void> revoke(String device) =>
+      _authenticated((id) => _backend.portalRevokeDevice(id, device));
+  Future<PortalHistory> traffic(int days) =>
+      _authenticated((id) => _backend.portalTraffic(id, days));
+
+  Future<Map<String, dynamic>> statistics(int days) =>
+      _authenticated((id) => _backend.portalStatistics(id, days));
+  Future<Map<String, dynamic>> link(
+    String operation, {
+    int days = 30,
+    int? maxAccess,
+  }) => _authenticated(
+    (id) => _backend.portalLink(id, operation, days, maxAccess),
+  );
+  Future<void> rename(String display) async {
+    await _authenticated((id) => _backend.portalProfile(id, display));
+    if (mounted && !state.expired) await refresh();
+  }
+
+  Future<void> password(String old, String next) async {
+    await _authenticated((id) => _backend.portalPassword(id, old, next));
+    if (mounted) {
+      state = const PortalState(expired: true, message: '密码已更新，所有设备均需重新登录');
+    }
+  }
+
+  Future<void> logout() async {
+    if (!mounted || _id == null || state.busy) return;
+    state = PortalState(busy: true, data: state.data);
+    try {
+      final revoked = await _backend.portalLogout(_id);
+      if (!mounted) return;
+      state = PortalState(
+        expired: true,
+        message: revoked ? '已退出 SBM 登录' : '已清除本机令牌。中心未确认撤销，请在门户检查登录设备。',
+      );
+    } catch (e) {
+      if (mounted) state = PortalState(data: state.data, message: e.toString());
+    }
+  }
+
+  Future<void> refresh() async {
+    final id = _id;
+    final revision = _revision;
+    if (!mounted || id == null || revision == null || state.busy) return;
+    state = PortalState(data: state.data, synced: state.synced, busy: true);
+    PortalOverview? account;
+    try {
+      account = await _backend.portalOverview(id);
+      if (!mounted || state.expired) return;
+      final updated = DateTime.now();
+      if (!account.downloadable) {
+        state = PortalState(
+          data: account,
+          synced: updated,
+          message: account.accountIssue ?? '当前范围没有已生效的兼容节点，请核对授权和回执',
+        );
+        return;
+      }
+      state = PortalState(data: account, synced: updated, busy: true);
+      final result = await _backend.syncPortalConfig(id, revision);
+      if (mounted && !state.expired) {
+        if (revision != _revision && result != PortalUpdate.saved) {
+          state = const PortalState();
+          return await refresh();
+        }
+        state = PortalState(data: account, synced: updated, update: result);
+      }
+    } catch (e) {
+      if (!mounted || state.expired) return;
+      final expired = _authError(e);
+      if (revision != _revision) {
+        state = const PortalState();
+        return await refresh();
+      }
+      state = PortalState(
+        data: expired ? null : account ?? state.data,
+        synced: expired ? null : state.synced,
+        expired: expired,
+        message: e is ClientError ? e.userMessage : '无法同步 SBM，请稍后重试',
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}

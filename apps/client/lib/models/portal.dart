@@ -1,0 +1,179 @@
+class PortalDevice {
+  PortalDevice.fromJson(Map<String, dynamic> j)
+    : id = j['id'] as String,
+      name = j['name'] as String,
+      current = j['current'] as bool,
+      last = PortalOverview._date(j['last'])!,
+      expires = PortalOverview._date(j['expires'])!;
+  final String id, name;
+  final bool current;
+  final DateTime last, expires;
+}
+
+class Usage {
+  Usage.fromJson(Map<String, dynamic> j)
+    : up = BigInt.parse(j['up'] as String),
+      down = BigInt.parse(j['down'] as String) {
+    if (up.isNegative || down.isNegative) throw const FormatException('流量数值无效');
+  }
+  final BigInt up, down;
+  BigInt get total => up + down;
+}
+
+class PortalHistory {
+  PortalHistory.fromJson(Map<String, dynamic> j, int days)
+    : summary = Usage.fromJson(j['summary'] as Map<String, dynamic>),
+      servers = (j['by_server'] as List)
+          .map(
+            (s) => (
+              name: s['server_name'] as String,
+              usage: Usage.fromJson(s as Map<String, dynamic>),
+            ),
+          )
+          .toList() {
+    const day = 86400;
+    const offset = 8 * 3600;
+    final last = ((j['effective_to'] as int) - 1 + offset) ~/ day;
+    final from = j['effective_from'] as int;
+    final points = <int, Usage>{};
+    for (final row in j['points'] as List) {
+      points[((row['t'] as int) + offset) ~/ day] = Usage.fromJson(
+        row as Map<String, dynamic>,
+      );
+    }
+    for (int i = last - days + 1; i <= last; i++) {
+      final date = DateTime.fromMillisecondsSinceEpoch(
+        i * day * 1000,
+        isUtc: true,
+      );
+      records.add((date: '${date.month}/${date.day}', usage: points[i]));
+    }
+    partial = from > (last - days + 1) * day - offset;
+    servers.sort((a, b) => b.usage.total.compareTo(a.usage.total));
+  }
+  final Usage summary;
+  final List<({String name, Usage usage})> servers;
+  final records = <({String date, Usage? usage})>[];
+  late final bool partial;
+}
+
+enum PortalUpdate { unchanged, review, saved }
+
+class PortalNode {
+  PortalNode.fromJson(Map<String, dynamic> j)
+    : outbound = j['outbound_tag'] as String?,
+      serverId = j['server_id'] as String,
+      serverName = j['server_name'] as String,
+      inbound = j['inbound_tag'] as String,
+      protocol = j['protocol'] as String,
+      enabled = j['enabled'] as bool,
+      status = j['status'] as String;
+
+  final String? outbound;
+  final String serverId, serverName, inbound, protocol, status;
+  final bool enabled;
+  bool get supported => const {'tuic', 'vless', 'hysteria2'}.contains(protocol);
+  bool get ready => supported && enabled && status == 'applied';
+
+  String get label {
+    if (!enabled) return '已停用';
+    if (!supported) return '暂不支持';
+    return switch (status) {
+      'applied' => '已生效',
+      'pending' => '等待发布',
+      'stale' => '回执过期',
+      'failed' => '发布失败',
+      'rollback_failed' => '回滚失败',
+      _ => '状态未知',
+    };
+  }
+}
+
+class PortalOverview {
+  PortalOverview.fromJson(Map<String, dynamic> j)
+    : this._(
+        j['account'] as Map<String, dynamic>,
+        j['nodes'] as List,
+        j['server'] as String?,
+      );
+
+  PortalOverview._(Map<String, dynamic> account, List items, this.server)
+    : configReady = account['config_ready'] as bool?,
+      user = account['user_name'] as String,
+      displayName = account['display_name'] as String,
+      announcement = (account['announcement'] as String? ?? '').trim(),
+      groups = (account['groups'] as List).cast<String>(),
+      recommended = account['recommended_server'] as String?,
+      blocked = account['config_blocked_reason'] as String?,
+      limit = BigInt.parse(account['limit_bytes'] as String),
+      used = BigInt.parse(account['used_bytes'] as String),
+      remaining = account['remaining_bytes'] == null
+          ? null
+          : BigInt.parse(account['remaining_bytes'] as String),
+      expires = _date(account['expires_ts']),
+      periodEnd = _date(account['period_end_ts']),
+      nodes = items
+          .map((item) => PortalNode.fromJson(item as Map<String, dynamic>))
+          .toList(growable: false) {
+    if (limit.isNegative ||
+        used.isNegative ||
+        (remaining?.isNegative ?? false) ||
+        (limit != BigInt.zero && remaining == null)) {
+      throw const FormatException('无效的流量数据');
+    }
+  }
+
+  final String user, displayName, announcement;
+  final List<String> groups;
+  final String? recommended, blocked, server;
+  final bool? configReady;
+  bool inScope(PortalNode n) => server == null || n.serverId == server;
+  bool get downloadable =>
+      accountIssue == null && nodes.any((n) => n.ready && inScope(n));
+  final BigInt limit, used;
+  final BigInt? remaining;
+  final DateTime? expires, periodEnd;
+  final List<PortalNode> nodes;
+
+  String get title => displayName.isEmpty || user == displayName
+      ? user
+      : '$displayName · $user';
+  bool get unlimited => limit == BigInt.zero;
+  double? get usage => unlimited ? null : (used / limit).clamp(0.0, 1.0);
+  int get readyCount => nodes.where((n) => n.ready).length;
+
+  String? get accountIssue => switch (blocked) {
+    'expired' => '账号已到期',
+    'quota' => '本期流量已用完',
+    'disabled' => '账号已停用',
+    'retired' || 'retiring' => '账号已停用或正在注销',
+    'no_profiles' => '尚未分配可用节点，请核对用户组授权',
+    'node_pending' => '节点正在发布，稍后将重新检查',
+    'node_stale' => '节点回执过期，请联系管理员',
+    'node_failed' => '节点发布失败，请联系管理员',
+    _ => configReady == false ? '中心暂未准备好可下载配置' : null,
+  };
+  static DateTime? _date(Object? seconds) => seconds == null
+      ? null
+      : DateTime.fromMillisecondsSinceEpoch((seconds as int) * 1000);
+
+  static String dateText(DateTime d) {
+    String pad(int n) => n.toString().padLeft(2, '0');
+    return '${d.year}-${pad(d.month)}-${pad(d.day)} ${pad(d.hour)}:${pad(d.minute)}';
+  }
+
+  static String bytes(BigInt value) {
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB'];
+    var unit = 0;
+    var scale = BigInt.one;
+    while (unit < units.length - 1 && value >= (scale << 10)) {
+      scale <<= 10;
+      unit++;
+    }
+    if (unit == 0) return '$value B';
+    final amount = (value / scale)
+        .toStringAsFixed(2)
+        .replaceFirst(RegExp(r'\.?0+$'), '');
+    return '$amount ${units[unit]}';
+  }
+}

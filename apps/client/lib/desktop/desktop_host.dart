@@ -1,0 +1,280 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
+import 'package:tray_manager/tray_manager.dart';
+import 'package:window_manager/window_manager.dart';
+
+import '../models/client_models.dart';
+import '../state/client_controller.dart';
+import '../widgets/orbit_ui.dart';
+import '../widgets/import_dialogs.dart';
+
+/// Manages Windows desktop window lifecycle (1080x740 default, 720x560 min, hidden title bar)
+/// and system tray synchronization (04-ui.md & 01-product.md).
+class DesktopHost with WindowListener, TrayListener {
+  DesktopHost({required this.controller, required this.navigatorKey});
+
+  final ClientController controller;
+  final GlobalKey<NavigatorState> navigatorKey;
+  bool _quitting = false;
+  bool _trayReady = false;
+  bool _confirming = false;
+  Future<void> _withWindow(Future<void> Function(BuildContext) action) async {
+    if (_confirming || _quitting) return;
+    _confirming = true;
+    try {
+      await windowManager.show();
+      await windowManager.focus();
+      final context = navigatorKey.currentState?.overlay?.context;
+      if (context != null && context.mounted) await action(context);
+    } finally {
+      _confirming = false;
+    }
+  }
+
+  Future<void> initWindowAndTray() async {
+    if (!Platform.isWindows) return;
+    await windowManager.ensureInitialized();
+    const options = WindowOptions(
+      size: Size(1080, 740),
+      minimumSize: Size(720, 560),
+      center: true,
+      backgroundColor: Color(0xFF080B0A),
+      title: '澄流 · sing-box 客户端',
+      titleBarStyle: TitleBarStyle.hidden,
+    );
+    await windowManager.waitUntilReadyToShow(options, () async {
+      await windowManager.setPreventClose(true);
+      await windowManager.show();
+      await windowManager.focus();
+    });
+    windowManager.addListener(this);
+
+    try {
+      final iconPath = _resolveTrayIconPath();
+      if (iconPath != null) {
+        await trayManager.setIcon(iconPath);
+        await trayManager.setToolTip('澄流 · sing-box 客户端');
+        trayManager.addListener(this);
+        _trayReady = true;
+        await syncTrayMenu(controller.currentSnapshot);
+      }
+    } catch (_) {
+      _trayReady = false;
+    }
+  }
+
+  String? _resolveTrayIconPath() {
+    final exeDir = p.dirname(Platform.resolvedExecutable);
+    final candidates = [
+      p.join(exeDir, 'data', 'flutter_assets', 'chengliu.ico'),
+      p.join(
+        Directory.current.path,
+        'windows',
+        'runner',
+        'resources',
+        'chengliu.ico',
+      ),
+      p.join(exeDir, 'chengliu.ico'),
+    ];
+    for (final c in candidates) {
+      if (File(c).existsSync()) return c;
+    }
+    return null;
+  }
+
+  Future<void> syncTrayMenu(AppSnapshot snap) async {
+    if (!_trayReady) return;
+    final connected = snap.phase.isConnectedOrDegraded;
+    final busy =
+        snap.phase.isBusyStarting ||
+        snap.phase == ConnectionPhase.disconnecting;
+    final activeProf = snap.activeProfile;
+
+    final nodeSubItems = <MenuItem>[
+      if (activeProf != null)
+        for (final node in activeProf.nodes)
+          MenuItem.checkbox(
+            key: 'node:${node.tag}',
+            label: node.tag,
+            checked: connected
+                ? snap.activeNode == node.tag
+                : snap.preferredNode == node.tag,
+            disabled: busy || snap.phase == ConnectionPhase.controlApiLost,
+          ),
+    ];
+
+    final menu = Menu(
+      items: [
+        MenuItem(
+          key: 'status',
+          label: '${snap.phase.label} · ${snap.displayNodeName}',
+          disabled: true,
+        ),
+        MenuItem.separator(),
+        MenuItem(
+          key: 'toggle_power',
+          label: connected ? '断开连接' : '连接',
+          disabled:
+              busy ||
+              (!connected &&
+                  (!snap.core.verified ||
+                      activeProf == null ||
+                      !activeProf.checkPassed)),
+        ),
+        if (nodeSubItems.isNotEmpty)
+          MenuItem.submenu(
+            key: 'nodes_menu',
+            label: '选择节点',
+            submenu: Menu(items: nodeSubItems),
+          ),
+        MenuItem.separator(),
+        MenuItem(key: 'show_window', label: '显示窗口'),
+        MenuItem(key: 'quit', label: '退出'),
+      ],
+    );
+    try {
+      await trayManager.setContextMenu(menu);
+      await trayManager.setToolTip(
+        '澄流 · ${snap.phase.label} (${snap.displayNodeName})',
+      );
+    } catch (_) {}
+  }
+
+  Future<void> handleCloseButton() async {
+    final prefs = controller.currentSnapshot.preferences;
+    if (prefs.closeToTray && _trayReady) {
+      if (!prefs.closeNoticeShown) {
+        await controller.markCloseNoticeShown();
+        controller.showToast('窗口已最小化到系统托盘，当前连接不受影响');
+      }
+      await windowManager.hide();
+      return;
+    }
+    await safeQuit();
+  }
+
+  /// Safe quit: cancels in-flight connect or disconnects first; if residual recovery
+  /// items remain, shows diagnostic dialog allowing explicit force-exit (01-product.md).
+  Future<void> safeQuit() async {
+    if (_quitting) return;
+    _quitting = true;
+    controller.stopForExit();
+    try {
+      final snap = controller.currentSnapshot;
+      if (snap.phase.isBusyStarting && snap.operationId != null) {
+        await controller.cancelCurrentOperation();
+      } else if (snap.phase.isConnectedOrDegraded) {
+        await controller.disconnectActive();
+      }
+
+      final after = controller.currentSnapshot;
+      if (after.phase == ConnectionPhase.recoveryPending &&
+          after.recoveryItems.isNotEmpty) {
+        await windowManager.show();
+        await windowManager.focus();
+        final ctx = navigatorKey.currentState?.overlay?.context;
+        if (ctx != null && ctx.mounted) {
+          final force = await showOrbitModal<bool>(
+            context: ctx,
+            title: '退出前检测到网络残留',
+            body: Text(
+              after.recoveryItems.map((i) => '· ${i.description}').join('\n'),
+            ),
+            actions: [
+              OrbitButton(
+                label: '留下来查看',
+                onPressed: () => Navigator.of(ctx).pop(false),
+              ),
+              OrbitButton(
+                label: '仍然退出',
+                style: OrbitButtonStyle.danger,
+                onPressed: () => Navigator.of(ctx).pop(true),
+              ),
+            ],
+          );
+          if (force != true) {
+            _quitting = false;
+            return;
+          }
+        }
+      }
+
+      if (_trayReady) {
+        await trayManager.destroy();
+      }
+      await windowManager.setPreventClose(false);
+      await windowManager.destroy();
+    } finally {
+      controller.resumeAfterExitCancelled();
+      _quitting = false;
+    }
+  }
+
+  @override
+  void onWindowClose() {
+    handleCloseButton();
+  }
+
+  @override
+  void onTrayIconMouseDown() async {
+    final visible = await windowManager.isVisible();
+    if (visible) {
+      await windowManager.hide();
+    } else {
+      await windowManager.show();
+      await windowManager.focus();
+    }
+  }
+
+  @override
+  void onTrayIconRightMouseDown() {
+    trayManager.popUpContextMenu();
+  }
+
+  @override
+  void onTrayMenuItemClick(MenuItem menuItem) async {
+    final key = menuItem.key ?? '';
+    if (key == 'show_window') {
+      await windowManager.show();
+      await windowManager.focus();
+    } else if (key == 'toggle_power') {
+      final snap = controller.currentSnapshot;
+      if (snap.phase.isConnectedOrDegraded) {
+        await controller.disconnectActive();
+      } else {
+        final p = snap.activeProfile;
+        if (p != null) {
+          await _withWindow((ctx) => confirmConnection(ctx, controller, p));
+        }
+      }
+    } else if (key.startsWith('node:')) {
+      final tag = key.substring(5);
+      final snap = controller.currentSnapshot;
+      final node = snap.activeProfile?.nodes
+          .where((n) => n.tag == tag)
+          .firstOrNull;
+      if (node == null || snap.activeNode == tag) return;
+      if (snap.phase == ConnectionPhase.connected &&
+          (snap.activeProfile?.interruptExistConnections ?? true)) {
+        await _withWindow((ctx) => selectWithConsent(ctx, controller, node));
+      } else if (!snap.phase.isBusyStarting &&
+          snap.phase != ConnectionPhase.controlApiLost &&
+          snap.phase != ConnectionPhase.disconnecting) {
+        await controller.selectNode(tag);
+      }
+    } else if (key == 'quit') {
+      await safeQuit();
+    }
+  }
+
+  void dispose() {
+    if (Platform.isWindows) {
+      windowManager.removeListener(this);
+      if (_trayReady) {
+        trayManager.removeListener(this);
+      }
+    }
+  }
+}

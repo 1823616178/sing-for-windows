@@ -1,0 +1,4 @@
+rust_input: crate::api
+rust_root: crates/bridge
+dart_output: apps/client/lib/bridge/generated
+dart_entrypoint_class_name: ChengliuRustLib

@@ -1,0 +1,54 @@
+{
+  "log": { "level": "info", "timestamp": true },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "in",
+      "interface_name": "ChengliuTest",
+      "address": ["172.27.88.1/30"],
+      "iproute2_table_index": 2022,
+      "auto_redirect": false,
+      "auto_route": true,
+      "strict_route": false
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "节点 选择",
+      "outbounds": ["香港 01", "香港 02"],
+      "default": "香港 01",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "tuic",
+      "tag": "香港 01",
+      "server": "192.0.2.1",
+      "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000001",
+      "password": "dummy-not-a-secret",
+      "congestion_control": "bbr",
+      "tls": { "enabled": true, "server_name": "node.example.invalid", "alpn": ["h3"] }
+    },
+    {
+      "type": "vless",
+      "tag": "香港 02",
+      "server": "192.0.2.2",
+      "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "transport": { "type": "ws", "path": "/ws" },
+      "tls": { "enabled": true, "server_name": "node.example.invalid" }
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "action": "sniff" },
+      { "ip_is_private": true, "outbound": "direct" }
+    ],
+    "final": "节点 选择"
+  },
+  "experimental": {
+    "cache_file": { "enabled": true }
+  }
+}

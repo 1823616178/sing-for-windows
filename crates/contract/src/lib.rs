@@ -1,0 +1,574 @@
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Versioned IPC protocol between unprivileged runtime and elevated helper.
+pub const IPC_PROTOCOL_VERSION: u32 = 2;
+pub const PROBE_BATCH_LIMIT: usize = 6;
+
+/// Strict upper bound on any single IPC frame (4 MiB).
+pub const MAX_IPC_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum ring-buffer log entries held in memory.
+pub const MAX_LOG_ENTRIES: usize = 500;
+
+/// Maximum traffic history points (60 seconds @ 1 Hz).
+pub const MAX_TRAFFIC_POINTS: usize = 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorStage {
+    Core,
+    Import,
+    Parse,
+    Validate,
+    Whitelist,
+    RuleStage,
+    Check,
+    Privilege,
+    Launch,
+    Readiness,
+    ControlApi,
+    Disconnect,
+    Recovery,
+    Storage,
+    Internal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    CoreMissing,
+    CoreIntegrityFailed,
+    CoreArchMismatch,
+    CoreVersionMismatch,
+    InputTooLarge,
+    InputNotUtf8,
+    InputHtmlResponse,
+    JsonDuplicateKey,
+    JsonTooDeep,
+    JsonInvalid,
+    PortalSignedOut,
+    PortalSessionExpired,
+    UrlInvalid,
+    UrlPlaintextRequiresConsent,
+    UrlUserinfoForbidden,
+    UrlSsrfBlocked,
+    UrlRedirectLimitExceeded,
+    UrlHttpsDowngrade,
+    ValidationFailed,
+    WhitelistBlocked,
+    RuleSetPartialFailure,
+    RuleSetConsentStale,
+    KernelCheckFailed,
+    RevisionConflict,
+    ElevationDenied,
+    ElevationFailed,
+    IpcAuthFailed,
+    IpcDisconnected,
+    PortConflict,
+    ReadinessTimeout,
+    KernelExited,
+    ControlApiLost,
+    SelectorMemberMissing,
+    ProfileNotFound,
+    ProfileActiveCannotDelete,
+    RecoveryPending,
+    OperationCancelled,
+    Busy,
+    Storage,
+    Internal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
+#[error("[{code:?}@{stage:?}] {user_message}")]
+pub struct AppError {
+    pub code: ErrorCode,
+    pub stage: ErrorStage,
+    pub field_path: Option<String>,
+    pub retryable: bool,
+    pub user_message: String,
+}
+
+impl AppError {
+    pub fn new(code: ErrorCode, stage: ErrorStage, user_message: impl Into<String>) -> Self {
+        Self {
+            code,
+            stage,
+            field_path: None,
+            retryable: false,
+            user_message: user_message.into(),
+        }
+    }
+
+    pub fn with_field(mut self, field_path: impl Into<String>) -> Self {
+        self.field_path = Some(field_path.into());
+        self
+    }
+
+    pub fn retryable(mut self, retryable: bool) -> Self {
+        self.retryable = retryable;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionPhase {
+    MissingCore,
+    MissingProfile,
+    ProfileNeedsReview,
+    Disconnected,
+    Preparing,
+    AwaitingElevation,
+    Starting,
+    Connected,
+    ControlApiLost,
+    Disconnecting,
+    Failed,
+    RecoveryPending,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReachabilityState {
+    Unchecked,
+    Available,
+    Unreachable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub seq: u64,
+    pub timestamp_ms: i64,
+    pub level: LogLevel,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficPoint {
+    pub timestamp_ms: i64,
+    pub download_bps: u64,
+    pub upload_bps: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreInfo {
+    pub target_version: String,
+    pub target_arch: String,
+    pub installed: bool,
+    pub verified: bool,
+    pub installed_version: Option<String>,
+    pub installed_arch: Option<String>,
+    pub exe_sha256: String,
+    pub zip_sha256: String,
+    pub source_url: String,
+    pub download_size_bytes: u64,
+    pub build_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileSourceKind {
+    LocalFile,
+    RemoteUrl,
+    SbmPortal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeSummary {
+    pub tag: String,
+    pub protocol: String,
+    pub transport_summary: String,
+    pub is_default: bool,
+    pub is_selected: bool,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleStageStatus {
+    Pending,
+    Staged,
+    Failed,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleSourceSummary {
+    pub tag: String,
+    pub format: String,
+    pub is_remote: bool,
+    pub is_http: bool,
+    pub host: Option<String>,
+    pub url_redacted: Option<String>,
+    pub http_client: Option<String>,
+    pub can_stage_equivalently: bool,
+    pub sha256: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub status: RuleStageStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidationIssue {
+    pub field_path: String,
+    pub blocking: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileSummary {
+    pub id: String,
+    pub name: String,
+    pub source_kind: ProfileSourceKind,
+    pub source_host: Option<String>,
+    pub source_is_http: bool,
+    pub revision: u64,
+    pub last_good_revision: Option<u64>,
+    pub has_rollback: bool,
+    pub is_active: bool,
+    pub raw_sha256: String,
+    pub rules_ready: bool,
+    pub check_passed: bool,
+    pub can_activate: bool,
+    pub has_http_rules: bool,
+    pub node_count: u32,
+    pub rule_set_count: u32,
+    pub route_rule_count: u32,
+    pub dns_server_count: u32,
+    pub http_client_count: u32,
+    pub tun_interface_name: Option<String>,
+    pub auto_route: bool,
+    pub strict_route: bool,
+    pub selector_tag: Option<String>,
+    pub interrupt_exist_connections: bool,
+    pub default_node: Option<String>,
+    pub preferred_node: Option<String>,
+    pub nodes: Vec<NodeSummary>,
+    pub rule_sources: Vec<RuleSourceSummary>,
+    pub stripped_fields: Vec<String>,
+    pub warnings: Vec<String>,
+    pub blocking_issues: Vec<ValidationIssue>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportPreview {
+    pub preview_id: String,
+    pub suggested_name: String,
+    pub source_kind: ProfileSourceKind,
+    pub source_is_http: bool,
+    pub raw_sha256: String,
+    pub summary: ProfileSummary,
+    pub risks: Vec<String>,
+    pub can_stage_rules: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleHashEntry {
+    pub tag: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageResult {
+    pub staged_id: String,
+    pub preview_id: String,
+    pub raw_sha256: String,
+    pub staged_count: u32,
+    pub total_count: u32,
+    pub rule_hashes: Vec<RuleHashEntry>,
+    pub changed_rules: Vec<String>,
+    pub kernel_check_passed: bool,
+    pub kernel_check_message: String,
+    pub diff_summary: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryItem {
+    pub category: String,
+    pub identifier: String,
+    pub description: String,
+    pub owned_by_session: bool,
+    pub modified_externally: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserPreferences {
+    pub high_contrast: bool,
+    pub sidebar_width: f64,
+    pub sidebar_collapsed: bool,
+    pub close_to_tray: bool,
+    pub close_notice_shown: bool,
+    #[serde(default)]
+    pub portal_auto_save: bool,
+    #[serde(default)]
+    pub auto_reconnect: bool,
+}
+
+impl Default for UserPreferences {
+    fn default() -> Self {
+        Self {
+            high_contrast: false,
+            sidebar_width: 244.0,
+            sidebar_collapsed: false,
+            close_to_tray: true,
+            close_notice_shown: false,
+            portal_auto_save: false,
+            auto_reconnect: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformCapabilities {
+    pub supports_tun: bool,
+    pub supports_live_select: bool,
+    pub supports_traffic: bool,
+    pub can_install_core: bool,
+    pub supports_tray: bool,
+}
+
+impl PlatformCapabilities {
+    pub fn windows_desktop() -> Self {
+        Self {
+            supports_tun: true,
+            supports_live_select: true,
+            supports_traffic: true,
+            can_install_core: true,
+            supports_tray: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppSnapshot {
+    pub seq: u64,
+    pub operation_id: Option<String>,
+    pub session_id: Option<String>,
+    pub phase: ConnectionPhase,
+    pub reachability: ReachabilityState,
+    pub core: CoreInfo,
+    pub active_profile_id: Option<String>,
+    pub profiles: Vec<ProfileSummary>,
+    /// Set only if the running session uses an older revision than the saved one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_profile: Option<ProfileSummary>,
+    pub active_group: Option<String>,
+    pub active_node: Option<String>,
+    pub preferred_node: Option<String>,
+    pub control_api_healthy: bool,
+    pub connected_since_ms: Option<i64>,
+    pub elapsed_secs: u64,
+    pub download_bps: Option<u64>,
+    pub upload_bps: Option<u64>,
+    pub traffic_history: Vec<TrafficPoint>,
+    pub logs: Vec<LogEntry>,
+    pub last_error: Option<AppError>,
+    pub recovery_items: Vec<RecoveryItem>,
+    pub recovery_checked_at_ms: Option<i64>,
+    pub preferences: UserPreferences,
+    pub capabilities: PlatformCapabilities,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AppEvent {
+    Snapshot {
+        seq: u64,
+        observed_at_ms: i64,
+        snapshot: Box<AppSnapshot>,
+    },
+    TrafficTick {
+        seq: u64,
+        session_id: String,
+        observed_at_ms: i64,
+        download_bps: u64,
+        upload_bps: u64,
+        elapsed_secs: u64,
+    },
+    LogAppended {
+        seq: u64,
+        observed_at_ms: i64,
+        entry: LogEntry,
+    },
+    CoreProgress {
+        seq: u64,
+        observed_at_ms: i64,
+        stage: String,
+        bytes_done: u64,
+        bytes_total: Option<u64>,
+    },
+    RuleStageProgress {
+        seq: u64,
+        observed_at_ms: i64,
+        preview_id: String,
+        completed: u32,
+        total: u32,
+        current_tag: Option<String>,
+    },
+}
+
+// ============================================================================
+// IPC Contract: WindowsRuntime (unprivileged) <-> WindowsHelper (elevated)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedRuleFile {
+    pub tag: String,
+    pub format: String,
+    pub staged_path: String,
+    pub expected_sha256: String,
+    pub expected_size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum HelperRequest {
+    Handshake {
+        protocol_version: u32,
+        session_id: String,
+        nonce_hex: String,
+    },
+    InstallCore {
+        zip_path: String,
+        expected_zip_sha256: String,
+        expected_version: String,
+        expected_arch: String,
+    },
+    StartSession {
+        session_id: String,
+        profile_id: String,
+        revision: u64,
+        core_version: String,
+        raw_config_path: String,
+        raw_config_sha256: String,
+        staged_rules: Vec<StagedRuleFile>,
+        preferred_node: Option<String>,
+        /// Only for non-elevated automated tests (runs without TUN inbound).
+        #[serde(default)]
+        test_no_tun: bool,
+    },
+    SelectNode {
+        session_id: String,
+        group_tag: String,
+        member_tag: String,
+    },
+    ProbeNodes {
+        session_id: String,
+        members: Vec<String>,
+    },
+    QueryStatus {
+        session_id: String,
+    },
+    StopSession {
+        session_id: String,
+        reason: String,
+    },
+    CheckRecovery,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+pub enum HelperResponse {
+    HandshakeAck {
+        protocol_version: u32,
+        helper_pid: u32,
+        session_id: String,
+    },
+    CoreInstalled {
+        version: String,
+        arch: String,
+        exe_sha256: String,
+        protected_dir: String,
+        build_tags: Vec<String>,
+    },
+    SessionStarted {
+        session_id: String,
+        kernel_pid: u32,
+        active_group: String,
+        active_node: String,
+        members: Vec<String>,
+        adapter_name: Option<String>,
+        stripped_fields: Vec<String>,
+    },
+    NodeSelected {
+        session_id: String,
+        group_tag: String,
+        active_node: String,
+        members: Vec<String>,
+    },
+    NodeDelays {
+        session_id: String,
+        delays: Vec<Option<u32>>,
+    },
+    StatusReport {
+        session_id: String,
+        alive: bool,
+        control_api_healthy: bool,
+        active_group: Option<String>,
+        active_node: Option<String>,
+        members: Vec<String>,
+        download_bps: Option<u64>,
+        upload_bps: Option<u64>,
+        elapsed_secs: u64,
+        recent_logs: Vec<String>,
+    },
+    SessionStopped {
+        session_id: String,
+        graceful: bool,
+        network_clean: bool,
+        residual_items: Vec<RecoveryItem>,
+    },
+    RecoveryReport {
+        pending: bool,
+        checked_at_ms: i64,
+        items: Vec<RecoveryItem>,
+    },
+    Error {
+        error: AppError,
+    },
+}
+
+/// Encode a contract message with a 4-byte little-endian length prefix, enforcing MAX_IPC_FRAME_BYTES.
+pub fn encode_ipc_frame<T: Serialize>(msg: &T) -> Result<Vec<u8>, AppError> {
+    let payload = serde_json::to_vec(msg).map_err(|_| {
+        AppError::new(
+            ErrorCode::Internal,
+            ErrorStage::Internal,
+            "无法序列化内部控制消息",
+        )
+    })?;
+    if payload.len() > MAX_IPC_FRAME_BYTES {
+        return Err(AppError::new(
+            ErrorCode::InputTooLarge,
+            ErrorStage::Internal,
+            "内部控制消息超过大小限制",
+        ));
+    }
+    let mut out = Vec::with_capacity(4 + payload.len());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+/// Validate a frame length header against MAX_IPC_FRAME_BYTES.
+pub fn validate_ipc_frame_len(len: u32) -> Result<usize, AppError> {
+    let len = len as usize;
+    if len == 0 || len > MAX_IPC_FRAME_BYTES {
+        return Err(AppError::new(
+            ErrorCode::InputTooLarge,
+            ErrorStage::Privilege,
+            "收到非法长度的控制通道消息",
+        ));
+    }
+    Ok(len)
+}

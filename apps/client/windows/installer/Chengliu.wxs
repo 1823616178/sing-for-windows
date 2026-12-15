@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="澄流" Manufacturer="澄流"
+           Version="$(var.ProductVersion)" Scope="perMachine"
+           UpgradeCode="7A4E9C12-3D8B-4F6A-9E21-8C5B0D4A6F19">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="此计算机上已安装更新版本的澄流。" />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="ChengliuIcon.ico" SourceFile="!(bindpath.payload)\chengliu.ico" />
+    <Property Id="ARPPRODUCTICON" Value="ChengliuIcon.ico" />
+
+    <WixVariable Id="WixUIBannerBmp" Value="!(bindpath.installer)\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="!(bindpath.installer)\dialog.bmp" />
+
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="CMDLINE_INSTALLFOLDER" Secure="yes" />
+    <SetProperty Id="CMDLINE_INSTALLFOLDER" Value="[INSTALLFOLDER]" Sequence="both"
+                 Before="AppSearch" Condition="INSTALLFOLDER" />
+    <Property Id="SAVED_INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="FindSavedInstallFolder" Root="HKLM"
+                      Key="Software\Chengliu" Name="InstallDir"
+                      Type="raw" Bitness="always64" />
+    </Property>
+    <SetDirectory Id="INSTALLFOLDER" Value="[SAVED_INSTALLFOLDER]" Sequence="both"
+                  Condition="SAVED_INSTALLFOLDER AND NOT CMDLINE_INSTALLFOLDER" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Chengliu" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <UI>
+      <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="2" Condition="NOT Installed" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" />
+    </UI>
+
+    <Feature Id="Chengliu" Title="澄流">
+      <ComponentGroupRef Id="ApplicationFiles" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
+      <Component>
+        <File Id="ChengliuExecutable" Source="!(bindpath.payload)\chengliu.exe" KeyPath="yes">
+          <!-- Non-advertised shortcuts pointing directly to chengliu.exe ensure Windows 10/11
+               supports "Pin to taskbar" on Start Menu and Desktop shortcuts and preserves icons
+               across MajorUpgrade. -->
+          <Shortcut Id="ChengliuStartMenu" Directory="ProgramMenuFolder"
+                    Name="澄流" Advertise="no"
+                    Description="澄流 · sing-box Windows 客户端"
+                    WorkingDirectory="INSTALLFOLDER">
+            <ShortcutProperty Key="System.AppUserModel.ID" Value="dev.chengliu.Chengliu" />
+          </Shortcut>
+          <Shortcut Id="ChengliuDesktop" Directory="DesktopFolder"
+                    Name="澄流" Advertise="no"
+                    Description="澄流 · sing-box Windows 客户端"
+                    WorkingDirectory="INSTALLFOLDER">
+            <ShortcutProperty Key="System.AppUserModel.ID" Value="dev.chengliu.Chengliu" />
+          </Shortcut>
+        </File>
+        <RegistryKey Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\chengliu.exe">
+          <RegistryValue Type="string" Value="[#ChengliuExecutable]" />
+          <RegistryValue Name="Path" Type="string" Value="[INSTALLFOLDER]" />
+        </RegistryKey>
+      </Component>
+      <Component>
+        <File Id="ChengliuBridgeDll" Source="!(bindpath.payload)\chengliu_bridge.dll" KeyPath="yes" />
+      </Component>
+      <Component>
+        <File Id="ChengliuHelperExe" Source="!(bindpath.payload)\chengliu-helper.exe" KeyPath="yes" />
+      </Component>
+      <Component>
+        <RegistryValue Root="HKLM" Key="Software\Chengliu"
+                       Name="InstallDir" Type="string"
+                       Value="[INSTALLFOLDER]" KeyPath="yes" />
+      </Component>
+      <Files Include="!(bindpath.payload)\**">
+        <Exclude Files="!(bindpath.payload)\chengliu.exe" />
+        <Exclude Files="!(bindpath.payload)\chengliu_bridge.dll" />
+        <Exclude Files="!(bindpath.payload)\chengliu-helper.exe" />
+      </Files>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

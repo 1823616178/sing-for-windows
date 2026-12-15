@@ -1,0 +1,535 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import 'package:path/path.dart' as p;
+
+import '../models/client_models.dart';
+import '../models/portal.dart';
+import 'generated/api.dart' as rust_api;
+import 'generated/frb_generated.dart';
+
+abstract class ClientBackend {
+  Future<AppSnapshot> deactivateProfile(String id);
+  Future<String> portalHealth(String base);
+  Future<void> portalProfile(String id, String display);
+  Future<void> portalPassword(String id, String old, String next);
+  Future<Map<String, dynamic>> portalLink(
+    String id,
+    String operation,
+    int days,
+    int? maxAccess,
+  );
+  Future<Map<String, dynamic>> portalStatistics(String id, int days);
+  Future<List<int?>> probeNodes(String sessionId, List<String> members);
+  Future<bool> portalRegister({
+    required String baseUrl,
+    required String userName,
+    required String password,
+    required String displayName,
+    required String invite,
+  });
+  Future<bool> portalLogout(String profileId);
+  Future<List<PortalDevice>> portalDevices(String profileId);
+  Future<void> portalRevokeDevice(String profileId, String deviceId);
+  Future<PortalHistory> portalTraffic(String profileId, int days);
+  Future<PortalOverview> portalOverview(String profileId);
+  Future<PortalUpdate> syncPortalConfig(String profileId, int revision);
+  Future<AppSnapshot> initApp({String? dataDir});
+  Future<AppSnapshot> getSnapshot();
+  Stream<Map<String, dynamic>> subscribeEvents();
+
+  Future<CoreInfo> inspectCore();
+  Future<CoreInfo> prepareCoreOnline();
+  Future<CoreInfo> prepareCoreOffline(String zipPath);
+
+  Future<ImportPreview> previewImportFile(
+    String filePath, {
+    String? suggestedName,
+  });
+  Future<ImportPreview> previewPortalLogin({
+    required String baseUrl,
+    required String userName,
+    required String password,
+    String? profileId,
+    String? server,
+  });
+  Future<ImportPreview> previewImportUrl(
+    String rawUrl, {
+    required bool allowHttp,
+    String? suggestedName,
+  });
+  Future<ImportPreview> refreshProfilePreview(
+    String profileId, {
+    required bool allowHttp,
+  });
+  Future<StageResult> stageRules(
+    String previewId, {
+    required String consentRawSha256,
+    required bool consentHttpRules,
+  });
+  Future<ProfileSummary> commitProfile(
+    String stagedId, {
+    required String profileName,
+    int? expectedRevision,
+    required bool activate,
+  });
+  Future<ProfileSummary> savePreviewOnly(
+    String previewId, {
+    required String profileName,
+  });
+  Future<ProfileSummary> renameProfile(String profileId, String newName);
+  Future<AppSnapshot> activateProfile(
+    String profileId, {
+    required bool disconnectIfConnected,
+  });
+  Future<ProfileSummary> rollbackProfile(String profileId);
+  Future<AppSnapshot> deleteProfile(String profileId);
+
+  Future<String> connect(String profileId, int expectedRevision);
+  Future<AppSnapshot> selectNode({
+    String? sessionId,
+    required String groupTag,
+    required String memberTag,
+  });
+  Future<AppSnapshot> disconnect({String? sessionId});
+  Future<AppSnapshot> cancelOperation(String operationId);
+  Future<AppSnapshot> resyncSession();
+  Future<AppSnapshot> recheckRecovery();
+
+  Future<UserPreferences> updatePreferences(UserPreferences prefs);
+  Future<AppSnapshot> clearLogs();
+  Future<String> exportSanitizedLogs();
+}
+
+/// Real Rust backend communicating via `flutter_rust_bridge` v2.
+class RustClientBackend implements ClientBackend {
+  @override
+  Future<AppSnapshot> deactivateProfile(String id) => _call(
+    () => rust_api.deactivateProfile(profileId: id),
+    AppSnapshot.fromJson,
+  );
+  @override
+  Future<String> portalHealth(String base) => _call(
+    () => rust_api.portalHealth(baseUrl: base),
+    (j) => j['health'] == true && j['ready'] == true
+        ? '中心在线，服务已就绪，支持 Windows TUN'
+        : '门户可用，中心探活未全部通过，请检查反向代理和服务状态',
+  );
+  @override
+  Future<void> portalProfile(String id, String display) => _call<void>(
+    () => rust_api.portalProfile(profileId: id, displayName: display),
+    (_) {},
+  );
+  @override
+  Future<void> portalPassword(String id, String old, String next) =>
+      _call<void>(
+        () => rust_api.portalPassword(
+          profileId: id,
+          oldPassword: old,
+          newPassword: next,
+        ),
+        (_) {},
+      );
+  @override
+  Future<Map<String, dynamic>> portalLink(
+    String id,
+    String operation,
+    int days,
+    int? maxAccess,
+  ) => _call(
+    () => rust_api.portalLink(
+      profileId: id,
+      operation: operation,
+      days: days,
+      maxAccess: maxAccess,
+    ),
+    (j) => j,
+  );
+  @override
+  Future<Map<String, dynamic>> portalStatistics(String id, int days) => _call(
+    () => rust_api.portalStatistics(profileId: id, days: days),
+    (j) => j,
+  );
+  @override
+  Future<List<int?>> probeNodes(String sessionId, List<String> members) =>
+      _call(
+        () => rust_api.probeNodes(sessionId: sessionId, members: members),
+        (j) => (j['delays'] as List).cast<int?>(),
+      );
+
+  bool _initialized = false;
+
+  Future<void> _ensureRustInit() async {
+    if (_initialized) return;
+    final lib = _resolveNativeLibrary();
+    await ChengliuRustLib.init(externalLibrary: lib);
+    _initialized = true;
+  }
+
+  ExternalLibrary? _resolveNativeLibrary() {
+    if (!Platform.isWindows) return null;
+    final exeDir = p.dirname(Platform.resolvedExecutable);
+    final candidates =
+        <String>[
+          p.join(exeDir, 'chengliu_bridge.dll'),
+          p.normalize(
+            p.join(
+              exeDir,
+              '..',
+              '..',
+              '..',
+              '..',
+              '..',
+              'target',
+              'release',
+              'chengliu_bridge.dll',
+            ),
+          ),
+          p.normalize(
+            p.join(
+              exeDir,
+              '..',
+              '..',
+              '..',
+              '..',
+              '..',
+              'target',
+              'debug',
+              'chengliu_bridge.dll',
+            ),
+          ),
+          p.normalize(
+            p.join(
+              Directory.current.path,
+              '..',
+              '..',
+              'target',
+              'release',
+              'chengliu_bridge.dll',
+            ),
+          ),
+          p.normalize(
+            p.join(
+              Directory.current.path,
+              '..',
+              '..',
+              'target',
+              'debug',
+              'chengliu_bridge.dll',
+            ),
+          ),
+        ];
+    for (final path in candidates) {
+      if (File(path).existsSync()) {
+        return ExternalLibrary.open(path);
+      }
+    }
+    return null;
+  }
+
+  Future<T> _call<T>(
+    Future<String> Function() fn,
+    T Function(Map<String, dynamic>) decode,
+  ) async {
+    await _ensureRustInit();
+    try {
+      final raw = await fn();
+      return decode(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (e) {
+      throw ClientError.parseFromBridge(e);
+    }
+  }
+
+  @override
+  Future<AppSnapshot> initApp({String? dataDir}) =>
+      _call(() => rust_api.initApp(dataDir: dataDir), AppSnapshot.fromJson);
+
+  @override
+  Future<AppSnapshot> getSnapshot() =>
+      _call(rust_api.getSnapshot, AppSnapshot.fromJson);
+
+  @override
+  Stream<Map<String, dynamic>> subscribeEvents() {
+    return rust_api.subscribeEvents().map((raw) {
+      return jsonDecode(raw) as Map<String, dynamic>;
+    });
+  }
+
+  @override
+  Future<CoreInfo> inspectCore() =>
+      _call(rust_api.inspectCore, CoreInfo.fromJson);
+
+  @override
+  Future<CoreInfo> prepareCoreOnline() =>
+      _call(rust_api.prepareCoreOnline, CoreInfo.fromJson);
+
+  @override
+  Future<CoreInfo> prepareCoreOffline(String zipPath) => _call(
+    () => rust_api.prepareCoreOffline(zipPath: zipPath),
+    CoreInfo.fromJson,
+  );
+
+  @override
+  Future<ImportPreview> previewImportFile(
+    String filePath, {
+    String? suggestedName,
+  }) => _call(
+    () => rust_api.previewImportFile(
+      filePath: filePath,
+      suggestedName: suggestedName,
+    ),
+    ImportPreview.fromJson,
+  );
+
+  @override
+  Future<bool> portalRegister({
+    required String baseUrl,
+    required String userName,
+    required String password,
+    required String displayName,
+    required String invite,
+  }) => _call(
+    () => rust_api.portalRegister(
+      baseUrl: baseUrl,
+      userName: userName,
+      password: password,
+      displayName: displayName,
+      invite: invite,
+    ),
+    (j) => j['pending'] as bool,
+  );
+
+  @override
+  Future<bool> portalLogout(String profileId) => _call(
+    () => rust_api.portalLogout(profileId: profileId),
+    (j) => j['revoked'] as bool,
+  );
+
+  @override
+  Future<List<PortalDevice>> portalDevices(String profileId) => _call(
+    () => rust_api.portalDevices(profileId: profileId),
+    (j) => (j['items'] as List)
+        .map((item) => PortalDevice.fromJson(item as Map<String, dynamic>))
+        .toList(),
+  );
+
+  @override
+  Future<void> portalRevokeDevice(String profileId, String deviceId) =>
+      _call<void>(
+        () => rust_api.portalRevokeDevice(
+          profileId: profileId,
+          deviceId: deviceId,
+        ),
+        (_) {},
+      );
+
+  @override
+  Future<PortalHistory> portalTraffic(String profileId, int days) => _call(
+    () => rust_api.portalTraffic(profileId: profileId, days: days),
+    (j) => PortalHistory.fromJson(j, days),
+  );
+
+  @override
+  Future<PortalOverview> portalOverview(String profileId) => _call(
+    () => rust_api.portalOverview(profileId: profileId),
+    PortalOverview.fromJson,
+  );
+
+  @override
+  Future<PortalUpdate> syncPortalConfig(String profileId, int revision) =>
+      _call(
+        () => rust_api.syncPortalConfig(
+          profileId: profileId,
+          expectedRevision: BigInt.from(revision),
+        ),
+        (result) => PortalUpdate.values.byName(result['status'] as String),
+      );
+
+  @override
+  Future<ImportPreview> previewPortalLogin({
+    required String baseUrl,
+    required String userName,
+    required String password,
+    String? profileId,
+    String? server,
+  }) => _call(
+    () => rust_api.previewPortalLogin(
+      baseUrl: baseUrl,
+      userName: userName,
+      password: password,
+      profileId: profileId,
+      server: server,
+    ),
+    ImportPreview.fromJson,
+  );
+
+  @override
+  Future<ImportPreview> previewImportUrl(
+    String rawUrl, {
+    required bool allowHttp,
+    String? suggestedName,
+  }) => _call(
+    () => rust_api.previewImportUrl(
+      rawUrl: rawUrl,
+      allowHttp: allowHttp,
+      suggestedName: suggestedName,
+    ),
+    ImportPreview.fromJson,
+  );
+
+  @override
+  Future<ImportPreview> refreshProfilePreview(
+    String profileId, {
+    required bool allowHttp,
+  }) => _call(
+    () => rust_api.refreshProfilePreview(
+      profileId: profileId,
+      allowHttp: allowHttp,
+    ),
+    ImportPreview.fromJson,
+  );
+
+  @override
+  Future<StageResult> stageRules(
+    String previewId, {
+    required String consentRawSha256,
+    required bool consentHttpRules,
+  }) => _call(
+    () => rust_api.stageRules(
+      previewId: previewId,
+      consentRawSha256: consentRawSha256,
+      consentHttpRules: consentHttpRules,
+    ),
+    StageResult.fromJson,
+  );
+
+  @override
+  Future<ProfileSummary> commitProfile(
+    String stagedId, {
+    required String profileName,
+    int? expectedRevision,
+    required bool activate,
+  }) => _call(
+    () => rust_api.commitProfile(
+      stagedId: stagedId,
+      profileName: profileName,
+      expectedRevision: expectedRevision != null
+          ? BigInt.from(expectedRevision)
+          : null,
+      activate: activate,
+    ),
+    ProfileSummary.fromJson,
+  );
+
+  @override
+  Future<ProfileSummary> savePreviewOnly(
+    String previewId, {
+    required String profileName,
+  }) => _call(
+    () => rust_api.savePreviewOnly(
+      previewId: previewId,
+      profileName: profileName,
+    ),
+    ProfileSummary.fromJson,
+  );
+
+  @override
+  Future<ProfileSummary> renameProfile(String profileId, String newName) =>
+      _call(
+        () => rust_api.renameProfile(profileId: profileId, newName: newName),
+        ProfileSummary.fromJson,
+      );
+
+  @override
+  Future<AppSnapshot> activateProfile(
+    String profileId, {
+    required bool disconnectIfConnected,
+  }) => _call(
+    () => rust_api.activateProfile(
+      profileId: profileId,
+      disconnectIfConnected: disconnectIfConnected,
+    ),
+    AppSnapshot.fromJson,
+  );
+
+  @override
+  Future<ProfileSummary> rollbackProfile(String profileId) => _call(
+    () => rust_api.rollbackProfile(profileId: profileId),
+    ProfileSummary.fromJson,
+  );
+
+  @override
+  Future<AppSnapshot> deleteProfile(String profileId) => _call(
+    () => rust_api.deleteProfile(profileId: profileId),
+    AppSnapshot.fromJson,
+  );
+
+  @override
+  Future<String> connect(String profileId, int expectedRevision) async {
+    await _ensureRustInit();
+    try {
+      return await rust_api.connect(
+        profileId: profileId,
+        expectedRevision: BigInt.from(expectedRevision),
+      );
+    } catch (e) {
+      throw ClientError.parseFromBridge(e);
+    }
+  }
+
+  @override
+  Future<AppSnapshot> selectNode({
+    String? sessionId,
+    required String groupTag,
+    required String memberTag,
+  }) => _call(
+    () => rust_api.selectNode(
+      sessionId: sessionId,
+      groupTag: groupTag,
+      memberTag: memberTag,
+    ),
+    AppSnapshot.fromJson,
+  );
+
+  @override
+  Future<AppSnapshot> disconnect({String? sessionId}) => _call(
+    () => rust_api.disconnect(sessionId: sessionId),
+    AppSnapshot.fromJson,
+  );
+
+  @override
+  Future<AppSnapshot> cancelOperation(String operationId) => _call(
+    () => rust_api.cancelOperation(operationId: operationId),
+    AppSnapshot.fromJson,
+  );
+
+  @override
+  Future<AppSnapshot> resyncSession() =>
+      _call(rust_api.resyncSession, AppSnapshot.fromJson);
+
+  @override
+  Future<AppSnapshot> recheckRecovery() =>
+      _call(rust_api.recheckRecovery, AppSnapshot.fromJson);
+
+  @override
+  Future<UserPreferences> updatePreferences(UserPreferences prefs) => _call(
+    () => rust_api.updatePreferences(prefsJson: jsonEncode(prefs.toJson())),
+    UserPreferences.fromJson,
+  );
+
+  @override
+  Future<AppSnapshot> clearLogs() =>
+      _call(rust_api.clearLogs, AppSnapshot.fromJson);
+
+  @override
+  Future<String> exportSanitizedLogs() async {
+    await _ensureRustInit();
+    try {
+      return await rust_api.exportSanitizedLogs();
+    } catch (e) {
+      throw ClientError.parseFromBridge(e);
+    }
+  }
+}

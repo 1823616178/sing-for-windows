@@ -1,0 +1,493 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:window_manager/window_manager.dart';
+
+import '../models/client_models.dart';
+import '../pages/logs_page.dart';
+import '../pages/nodes_page.dart';
+import '../pages/overview_page.dart';
+import '../pages/profiles_page.dart';
+import '../pages/settings_page.dart';
+import '../state/client_controller.dart';
+import '../state/portal_controller.dart';
+import '../theme/orbit_theme.dart';
+import 'import_dialogs.dart';
+import 'orbit_ui.dart';
+
+part 'workbench/title_bar.dart';
+part 'workbench/navigation.dart';
+part 'workbench/node_sidebar.dart';
+part 'workbench/page_header.dart';
+part 'workbench/status_bar.dart';
+part 'workbench/bottom_nav.dart';
+
+class WorkbenchShell extends ConsumerStatefulWidget {
+  const WorkbenchShell({
+    super.key,
+    this.enableWindowChrome = true,
+    this.onWindowCloseRequested,
+  });
+
+  final bool enableWindowChrome;
+  final VoidCallback? onWindowCloseRequested;
+
+  @override
+  ConsumerState<WorkbenchShell> createState() => _WorkbenchShellState();
+}
+
+class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  double? _dragWidth;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Color _statusColor(OrbitColorTokens t, ConnectionPhase phase) {
+    return switch (phase) {
+      ConnectionPhase.connected => t.accentSecondary,
+      ConnectionPhase.failed || ConnectionPhase.recoveryPending => t.error,
+      ConnectionPhase.controlApiLost ||
+      ConnectionPhase.preparing ||
+      ConnectionPhase.awaitingElevation ||
+      ConnectionPhase.starting ||
+      ConnectionPhase.disconnecting => t.warning,
+      _ => t.textMuted,
+    };
+  }
+
+  Future<void> _handlePrimaryPowerAction(
+    ClientUiState uiState,
+    ClientController ctrl,
+  ) async {
+    final snap = uiState.snapshot;
+    final profile = snap.activeProfile;
+    switch (snap.phase) {
+      case ConnectionPhase.connected:
+      case ConnectionPhase.controlApiLost:
+        await ctrl.disconnectActive();
+      case ConnectionPhase.preparing:
+      case ConnectionPhase.awaitingElevation:
+      case ConnectionPhase.starting:
+        await ctrl.cancelCurrentOperation();
+      case ConnectionPhase.missingCore:
+        ctrl.setPage(NavPage.settings);
+      case ConnectionPhase.missingProfile:
+        await showImportConfigFlow(context, ctrl);
+      case ConnectionPhase.profileNeedsReview:
+        ctrl.setPage(NavPage.profiles);
+      case ConnectionPhase.recoveryPending:
+        await showRecoveryDialog(context, ctrl, snap.recoveryItems);
+      case ConnectionPhase.disconnecting:
+        break;
+      case ConnectionPhase.disconnected:
+      case ConnectionPhase.failed:
+        if (profile == null) {
+          await showImportConfigFlow(context, ctrl);
+          return;
+        }
+        await confirmConnection(context, ctrl, profile);
+    }
+  }
+
+  String _primaryPowerLabel(ConnectionPhase phase) => switch (phase) {
+    ConnectionPhase.connected || ConnectionPhase.controlApiLost => '断开连接',
+    ConnectionPhase.preparing ||
+    ConnectionPhase.awaitingElevation ||
+    ConnectionPhase.starting => '取消',
+    ConnectionPhase.disconnecting => '正在断开…',
+    ConnectionPhase.missingCore => '安装内核',
+    ConnectionPhase.missingProfile => '添加配置',
+    ConnectionPhase.profileNeedsReview => '查看详情',
+    ConnectionPhase.failed => '重试连接',
+    ConnectionPhase.recoveryPending => '恢复诊断',
+    ConnectionPhase.disconnected => '连接',
+  };
+
+  Future<void> _handleSidebarNodeTap(
+    NodeSummary node,
+    ClientUiState uiState,
+    ClientController ctrl,
+  ) async {
+    final snap = uiState.snapshot;
+    final connected = snap.phase == ConnectionPhase.connected;
+    final isCurrent = connected
+        ? (snap.activeNode == node.tag)
+        : (snap.preferredNode == node.tag || node.isSelected);
+
+    ctrl.setMobileDrawer(false);
+    if (isCurrent) {
+      ctrl.showToast('已选中该节点');
+      return;
+    }
+    if (snap.phase.isBusyStarting) {
+      ctrl.showToast('请等待启动完成');
+      return;
+    }
+    if (snap.phase == ConnectionPhase.controlApiLost) {
+      ctrl.showToast('控制接口失联，请先重新同步或断开');
+      return;
+    }
+    await selectWithConsent(context, ctrl, node);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Keep the current account in sync even while other pages are open.
+    ref.watch(portalProvider.select((state) => state.expired));
+    // Incremental traffic and log events preserve the profile list.
+    ref.watch(
+      clientControllerProvider.select(
+        (s) => (
+          s.snapshot.profiles,
+          s.snapshot.preferences,
+          s.snapshot.phase,
+          s.snapshot.sessionId,
+          s.snapshot.activeNode,
+          s.snapshot.preferredNode,
+          s.initialized,
+          s.page,
+          s.searchQuery,
+          s.protocolFilter,
+          s.logLevelFilter,
+          s.pauseLogScroll,
+          s.mobileDrawerOpen,
+          s.toastMessage,
+          s.coreProgress,
+          s.ruleStageProgress,
+          s.busyAction,
+          s.reconnectPending,
+        ),
+      ),
+    );
+    final uiState = ref.read(clientControllerProvider);
+    final ctrl = ref.read(clientControllerProvider.notifier);
+    final t = context.orbit;
+    final snap = uiState.snapshot;
+    final prefs = snap.preferences;
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (uiState.mobileDrawerOpen) {
+            ctrl.setMobileDrawer(false);
+          }
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: t.appBg,
+          body: LayoutBuilder(
+            builder: (ctx, constraints) {
+              final totalW = constraints.maxWidth;
+              final compact = totalW < 760;
+
+              final maxSideW = math.max(180.0, math.min(480.0, totalW - 420.0));
+              final sideW = (_dragWidth ?? prefs.sidebarWidth).clamp(
+                180.0,
+                maxSideW,
+              );
+
+              return Stack(
+                children: [
+                  Column(
+                    children: [
+                      // Title bar (desktop 36px / compact 44px)
+                      _TitleBar(
+                        compact: compact,
+                        snap: snap,
+                        page: uiState.page,
+                        statusColor: _statusColor(t, snap.phase),
+                        enableWindowChrome: widget.enableWindowChrome,
+                        onOpenDrawer: () =>
+                            ctrl.setMobileDrawer(!uiState.mobileDrawerOpen),
+                        onTapTab: () => ctrl.setPage(NavPage.overview),
+                        onImport: () => showImportConfigFlow(context, ctrl),
+                        onCloseWindow: widget.onWindowCloseRequested,
+                      ),
+
+                      // Middle work area
+                      Expanded(
+                        child: Row(
+                          children: [
+                            if (!compact)
+                              _DesktopNavRail(
+                                currentPage: uiState.page,
+                                collapsed: prefs.sidebarCollapsed,
+                                onSelectPage: ctrl.setPage,
+                                onToggleCollapse: ctrl.toggleSidebarCollapsed,
+                              ),
+                            if (!compact && !prefs.sidebarCollapsed)
+                              SizedBox(
+                                width: sideW,
+                                child: Stack(
+                                  children: [
+                                    _NodeSidebar(
+                                      uiState: uiState,
+                                      controller: ctrl,
+                                      searchCtrl: _searchCtrl,
+                                      compact: false,
+                                      onSelectNode: (n) =>
+                                          _handleSidebarNodeTap(
+                                            n,
+                                            uiState,
+                                            ctrl,
+                                          ),
+                                      onImport: () =>
+                                          showImportConfigFlow(context, ctrl),
+                                      onManageProfiles: () =>
+                                          ctrl.setPage(NavPage.profiles),
+                                      onCloseDrawer: () {},
+                                    ),
+                                    // Resizable right edge handle (drag + double-click reset to 244)
+                                    Positioned(
+                                      top: 0,
+                                      bottom: 0,
+                                      right: 0,
+                                      width: 5,
+                                      child: MouseRegion(
+                                        cursor: SystemMouseCursors.resizeColumn,
+                                        child: GestureDetector(
+                                          behavior: HitTestBehavior.translucent,
+                                          onDoubleTap: () {
+                                            setState(() => _dragWidth = null);
+                                            ctrl.setSidebarWidth(244.0);
+                                          },
+                                          onHorizontalDragUpdate: (d) {
+                                            setState(() {
+                                              _dragWidth = (sideW + d.delta.dx)
+                                                  .clamp(180.0, maxSideW);
+                                            });
+                                          },
+                                          onHorizontalDragEnd: (_) {
+                                            if (_dragWidth != null) {
+                                              final committed = _dragWidth!;
+                                              _dragWidth = null;
+                                              ctrl.setSidebarWidth(committed);
+                                            }
+                                          },
+                                          child: const SizedBox.expand(),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+
+                            // Main scrollable content
+                            Expanded(
+                              child: LayoutBuilder(
+                                builder: (ctx, mainBox) {
+                                  final narrow = mainBox.maxWidth < 640;
+                                  final pad = narrow ? 14.0 : 24.0;
+                                  final content = _buildPage(
+                                    uiState,
+                                    ctrl,
+                                    narrow,
+                                  );
+                                  final header = Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      _PageHeader(
+                                        page: uiState.page,
+                                        snap: snap,
+                                        compact: compact,
+                                        statusColor: _statusColor(
+                                          t,
+                                          snap.phase,
+                                        ),
+                                        powerLabel: _primaryPowerLabel(
+                                          snap.phase,
+                                        ),
+                                        powerDisabled:
+                                            snap.phase ==
+                                            ConnectionPhase.disconnecting,
+                                        onPower: () =>
+                                            _handlePrimaryPowerAction(
+                                              uiState,
+                                              ctrl,
+                                            ),
+                                        onImport: () =>
+                                            showImportConfigFlow(context, ctrl),
+                                      ),
+                                      const SizedBox(height: 18),
+                                    ],
+                                  );
+                                  return Align(
+                                    alignment: Alignment.topCenter,
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 1408,
+                                      ),
+                                      child: AnimatedSwitcher(
+                                        duration: OrbitMotion.durationOf(
+                                          context,
+                                          OrbitMotion.page,
+                                        ),
+                                        switchInCurve: OrbitMotion.out,
+                                        layoutBuilder: (current, previous) =>
+                                            Stack(
+                                              alignment: Alignment.topCenter,
+                                              children: [...previous, ?current],
+                                            ),
+                                        child: uiState.page == NavPage.logs
+                                            ? Padding(
+                                                key: const ValueKey(
+                                                  NavPage.logs,
+                                                ),
+                                                padding: EdgeInsets.all(pad),
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment
+                                                          .stretch,
+                                                  children: [
+                                                    header,
+                                                    Expanded(child: content),
+                                                  ],
+                                                ),
+                                              )
+                                            : SingleChildScrollView(
+                                                key: PageStorageKey(
+                                                  uiState.page,
+                                                ),
+                                                primary: false,
+                                                padding: EdgeInsets.all(pad),
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment
+                                                          .stretch,
+                                                  children: [header, content],
+                                                ),
+                                              ),
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      // Footer: Desktop 26px status bar OR Compact 54px bottom nav bar
+                      if (!compact)
+                        _DesktopStatusBar(
+                          snap: snap,
+                          statusColor: _statusColor(t, snap.phase),
+                          onOpenProfiles: () => ctrl.setPage(NavPage.profiles),
+                          onOpenLogs: () => ctrl.setPage(NavPage.logs),
+                        )
+                      else
+                        _CompactBottomNav(
+                          currentPage: uiState.page,
+                          onSelectPage: ctrl.setPage,
+                        ),
+                    ],
+                  ),
+
+                  // Compact overlay node drawer + scrim
+                  if (compact && uiState.mobileDrawerOpen) ...[
+                    Positioned.fill(
+                      child: GestureDetector(
+                        onTap: () => ctrl.setMobileDrawer(false),
+                        child: Container(
+                          color: Colors.black.withValues(alpha: 0.6),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: 0,
+                      bottom: 0,
+                      left: 0,
+                      width: math.min(308.0, totalW * 0.86),
+                      child: Material(
+                        color: t.surface1,
+                        elevation: 16,
+                        child: _NodeSidebar(
+                          uiState: uiState,
+                          controller: ctrl,
+                          searchCtrl: _searchCtrl,
+                          compact: true,
+                          onSelectNode: (n) =>
+                              _handleSidebarNodeTap(n, uiState, ctrl),
+                          onImport: () {
+                            ctrl.setMobileDrawer(false);
+                            showImportConfigFlow(context, ctrl);
+                          },
+                          onManageProfiles: () =>
+                              ctrl.setPage(NavPage.profiles),
+                          onCloseDrawer: () => ctrl.setMobileDrawer(false),
+                        ),
+                      ),
+                    ),
+                  ],
+
+                  // Floating toast
+                  if (uiState.toastMessage != null)
+                    Positioned(
+                      bottom: compact ? 70 : 42,
+                      left: 16,
+                      right: 16,
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: t.surface2,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: t.accentPrimaryRing),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x88000000),
+                                blurRadius: 14,
+                                offset: Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: Text(
+                            uiState.toastMessage!,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: t.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPage(ClientUiState uiState, ClientController ctrl, bool narrow) {
+    return switch (uiState.page) {
+      NavPage.overview => OverviewPage(
+        uiState: uiState,
+        controller: ctrl,
+        narrow: narrow,
+      ),
+      NavPage.nodes => NodesPage(uiState: uiState, controller: ctrl),
+      NavPage.profiles => ProfilesPage(uiState: uiState, controller: ctrl),
+      NavPage.logs => LogsPage(
+        uiState: uiState,
+        controller: ctrl,
+        narrow: narrow,
+      ),
+      NavPage.settings => SettingsPage(uiState: uiState, controller: ctrl),
+    };
+  }
+}

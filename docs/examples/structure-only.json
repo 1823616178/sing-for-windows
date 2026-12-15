@@ -1,0 +1,329 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "https",
+        "tag": "secure",
+        "server": "192.0.2.10",
+        "detour": "pick"
+      },
+      {
+        "type": "h3",
+        "tag": "regional",
+        "server": "resolver.example.invalid",
+        "domain_resolver": "boot"
+      },
+      {
+        "type": "udp",
+        "tag": "boot",
+        "server": "192.0.2.11"
+      }
+    ],
+    "rules": [
+      {
+        "rule_set": [
+          "r01"
+        ],
+        "action": "predefined",
+        "rcode": "NXDOMAIN"
+      },
+      {
+        "rule_set": [
+          "r03"
+        ],
+        "server": "secure"
+      },
+      {
+        "rule_set": [
+          "r05",
+          "r06"
+        ],
+        "server": "regional"
+      }
+    ],
+    "final": "secure",
+    "strategy": "ipv4_only"
+  },
+  "http_clients": [
+    {
+      "tag": "via-pick",
+      "detour": "pick"
+    },
+    {
+      "tag": "rules"
+    }
+  ],
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "in",
+      "interface_name": "DesignDemo",
+      "address": [
+        "172.27.88.1/30"
+      ],
+      "iproute2_table_index": 2022,
+      "iproute2_rule_index": 9000,
+      "auto_redirect": false,
+      "auto_route": true,
+      "strict_route": false,
+      "udp_timeout": "5m"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "pick",
+      "outbounds": [
+        "tuic-a",
+        "ws-a",
+        "tuic-b",
+        "ws-b"
+      ],
+      "default": "tuic-a",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "tuic",
+      "tag": "tuic-a",
+      "server": "192.0.2.1",
+      "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000001",
+      "password": "dummy-not-a-secret",
+      "congestion_control": "bbr",
+      "udp_relay_mode": "native",
+      "zero_rtt_handshake": false,
+      "heartbeat": "10s",
+      "tls": {
+        "enabled": true,
+        "server_name": "node.example.invalid",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "ws-a",
+      "server": "192.0.2.2",
+      "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "transport": {
+        "type": "ws",
+        "path": "/demo",
+        "max_early_data": 2048,
+        "early_data_header_name": "Sec-WebSocket-Protocol"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "node.example.invalid"
+      }
+    },
+    {
+      "type": "tuic",
+      "tag": "tuic-b",
+      "server": "192.0.2.3",
+      "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000003",
+      "password": "dummy-not-a-secret",
+      "congestion_control": "bbr",
+      "udp_relay_mode": "native",
+      "zero_rtt_handshake": false,
+      "heartbeat": "10s",
+      "tls": {
+        "enabled": true,
+        "server_name": "node.example.invalid",
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "ws-b",
+      "server": "192.0.2.4",
+      "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000004",
+      "transport": {
+        "type": "ws",
+        "path": "/demo",
+        "max_early_data": 2048,
+        "early_data_header_name": "Sec-WebSocket-Protocol"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "node.example.invalid"
+      }
+    },
+    {
+      "type": "direct",
+      "tag": "local"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "local"
+      },
+      {
+        "protocol": "quic",
+        "action": "reject"
+      },
+      {
+        "rule_set": [
+          "r01",
+          "r02"
+        ],
+        "domain_suffix": [
+          "blocked.invalid"
+        ],
+        "domain_keyword": [
+          "demo-reject"
+        ],
+        "action": "reject"
+      },
+      {
+        "ip_cidr": [
+          "198.51.100.0/24"
+        ],
+        "rule_set": [
+          "r03",
+          "r04"
+        ],
+        "domain_suffix": [
+          "remote.invalid"
+        ],
+        "domain_keyword": [
+          "demo-remote"
+        ],
+        "outbound": "pick"
+      },
+      {
+        "ip_cidr": [
+          "203.0.113.0/24"
+        ],
+        "domain_suffix": [
+          "local.invalid"
+        ],
+        "domain_keyword": [
+          "demo-local"
+        ],
+        "rule_set": [
+          "r05",
+          "r06",
+          "r07",
+          "r08",
+          "r09",
+          "r10"
+        ],
+        "outbound": "local"
+      }
+    ],
+    "rule_set": [
+      {
+        "tag": "r01",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r01.srs",
+        "http_client": "rules"
+      },
+      {
+        "tag": "r02",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r02.srs",
+        "http_client": "rules"
+      },
+      {
+        "tag": "r03",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r03.srs",
+        "http_client": "rules"
+      },
+      {
+        "tag": "r04",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r04.srs",
+        "http_client": "rules"
+      },
+      {
+        "tag": "r05",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r05.srs",
+        "http_client": "rules"
+      },
+      {
+        "tag": "r06",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r06.srs",
+        "http_client": "rules"
+      },
+      {
+        "tag": "r07",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r07.srs",
+        "http_client": "rules"
+      },
+      {
+        "tag": "r08",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r08.srs",
+        "http_client": "rules"
+      },
+      {
+        "tag": "r09",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r09.srs",
+        "http_client": "rules"
+      },
+      {
+        "tag": "r10",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r10.srs",
+        "http_client": "rules"
+      },
+      {
+        "tag": "r11",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r11.srs",
+        "http_client": "rules"
+      },
+      {
+        "tag": "r12",
+        "type": "remote",
+        "format": "binary",
+        "url": "http://rules.example.invalid/r12.srs",
+        "http_client": "rules"
+      }
+    ],
+    "final": "pick",
+    "auto_detect_interface": true,
+    "default_domain_resolver": "regional",
+    "default_http_client": "via-pick"
+  },
+  "experimental": {
+    "cache_file": {
+      "enabled": true
+    }
+  }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "chengliu-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "chengliu_bridge"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+chengliu-app = { path = "../app" }
+chengliu-contract = { path = "../contract" }
+chengliu-core-dist = { path = "../core_dist" }
+chengliu-windows-runtime = { path = "../windows_runtime" }
+flutter_rust_bridge.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

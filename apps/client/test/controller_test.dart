@@ -1,0 +1,97 @@
+import 'dart:async';
+import 'package:chengliu/state/client_controller.dart';
+import 'package:chengliu/models/client_models.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'fake_client_backend.dart';
+
+class EventBackend extends FakeClientBackend {
+  final stream = StreamController<Map<String, dynamic>>.broadcast(sync: true);
+  @override
+  Stream<Map<String, dynamic>> subscribeEvents() => stream.stream;
+}
+
+void main() {
+  for (final mode in [
+    'success',
+    'cancel',
+    'exit',
+    'disabled',
+    'recovery',
+    'manual',
+  ]) {
+    testWidgets('Opt-in reconnect after clean kernel exit: $mode', (
+      tester,
+    ) async {
+      final backend = EventBackend();
+      final c = ClientController(backend);
+      await c.initialize();
+      backend.stream.add({
+        'kind': 'snapshot',
+        'seq': 11,
+        'snapshot': {
+          'seq': 11,
+          'core': {'verified': true},
+          'active_profile_id': 'prf-daily',
+          'phase': mode == 'recovery'
+              ? 'recovery_pending'
+              : mode == 'manual'
+              ? 'disconnected'
+              : 'failed',
+          'profiles': [
+            {'id': 'prf-daily', 'revision': 3, 'can_activate': true},
+          ],
+          'last_error': {'code': 'kernel_exited'},
+          'preferences': {'auto_reconnect': mode != 'disabled'},
+        },
+      });
+      await tester.pump(const Duration(seconds: 4));
+      expect(backend.connectCount, 0);
+      if (mode == 'cancel') c.cancelReconnect();
+      if (mode == 'exit') c.stopForExit();
+      await tester.pump(const Duration(seconds: 2));
+      expect(backend.connectCount, mode == 'success' ? 1 : 0);
+      c.dispose();
+      await backend.stream.close();
+    });
+  }
+
+  test(
+    'Reject stale observations, old session ticks and delayed commands',
+    () async {
+      final backend = EventBackend();
+      final controller = ClientController(backend);
+      addTearDown(backend.stream.close);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      final before = controller.currentSnapshot;
+      void tick(int n, String? sid) => backend.stream.add({
+        'kind': 'traffic_tick',
+        'seq': n,
+        'session_id': sid,
+        'download_bps': n,
+        'upload_bps': 4,
+        'elapsed_secs': 120,
+      });
+      tick(12, before.sessionId);
+      tick(11, before.sessionId);
+      tick(13, 'old');
+      expect(controller.currentSnapshot.downloadBps, 12);
+      expect(controller.currentSnapshot.seq, 12);
+      await controller.resyncSession();
+      expect(controller.currentSnapshot.seq, 12);
+      expect(controller.currentSnapshot.elapsedSecs, 120);
+    },
+  );
+  test('Saved and live revisions stay separate during incremental updates', () {
+    final snap = AppSnapshot.fromJson({
+      'core': <String, dynamic>{},
+      'active_profile_id': 'example',
+      'profiles': [
+        {'id': 'example', 'revision': 3},
+      ],
+      'running_profile': {'id': 'example', 'revision': 2},
+    }).copyWith(elapsedSecs: 42);
+    expect(snap.activeProfile?.revision, 2);
+    expect(snap.savedProfile?.revision, 3);
+  });
+}

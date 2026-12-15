@@ -1,0 +1,104 @@
+part of '../workbench_shell.dart';
+
+class _PageHeader extends StatelessWidget {
+  const _PageHeader({
+    required this.page,
+    required this.snap,
+    required this.compact,
+    required this.statusColor,
+    required this.powerLabel,
+    required this.powerDisabled,
+    required this.onPower,
+    required this.onImport,
+  });
+
+  final NavPage page;
+  final AppSnapshot snap;
+  final bool compact;
+  final Color statusColor;
+  final String powerLabel;
+  final bool powerDisabled;
+  final VoidCallback onPower;
+  final VoidCallback onImport;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final prof = snap.activeProfile;
+
+    final title = switch (page) {
+      NavPage.overview => '连接概览',
+      NavPage.nodes => '节点选择',
+      NavPage.profiles => '配置管理',
+      NavPage.logs => '运行日志',
+      NavPage.settings => '设置',
+    };
+    final desc = switch (page) {
+      NavPage.overview =>
+        prof == null
+            ? '尚未选择活动配置 · TUN 按规则分流'
+            : (compact
+                  ? '${prof.name} · TUN · ${snap.reachability.label}'
+                  : '${prof.name} · TUN 虚拟网卡 · 按规则分流'),
+      NavPage.nodes =>
+        prof == null ? '尚未加载节点选择组' : '${prof.name} · ${prof.nodeCount} 个可选节点',
+      NavPage.profiles => '管理本地 JSON 与远程配置快照',
+      NavPage.logs => '查看当前会话的脱敏运行事件',
+      NavPage.settings => '主题对比度、官方内核与桌面行为',
+    };
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(title, style: OrbitFonts.heading(context, size: 20)),
+                  if (page == NavPage.overview)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        OrbitStatusDot(
+                          color: statusColor,
+                          size: 6,
+                          glow: snap.phase == ConnectionPhase.connected,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          snap.phase.label,
+                          style: TextStyle(fontSize: 12.5, color: statusColor),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Text(desc, style: TextStyle(fontSize: 12.5, color: t.textMuted)),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        if (page == NavPage.overview)
+          OrbitButton(
+            label: powerLabel,
+            icon: LucideIcons.power,
+            style: OrbitButtonStyle.primary,
+            onPressed: powerDisabled ? null : onPower,
+          )
+        else if (page == NavPage.profiles)
+          OrbitButton(
+            label: '添加配置',
+            icon: LucideIcons.plus,
+            style: OrbitButtonStyle.primary,
+            onPressed: onImport,
+          ),
+      ],
+    );
+  }
+}

@@ -1,0 +1,248 @@
+use crate::downloader::{
+    fetch_safe_bytes, stage_rule_sets, to_rule_hash_entries, DEFAULT_FETCH_TIMEOUT,
+};
+use crate::runtime_trait::{KernelRuntime, StartSessionArgs};
+use chengliu_contract::{
+    AppError, AppEvent, AppSnapshot, ConnectionPhase, CoreInfo, ErrorCode, ErrorStage,
+    ImportPreview, LogEntry, LogLevel, PlatformCapabilities, ProfileSourceKind, ProfileSummary,
+    ReachabilityState, RecoveryItem, RuleHashEntry, RuleStageStatus, StageResult, StagedRuleFile,
+    TrafficPoint, UserPreferences, MAX_LOG_ENTRIES, MAX_TRAFFIC_POINTS,
+};
+use chengliu_core_dist::{
+    current_manifest, download_official_zip, inspect_core, verify_and_extract_zip,
+    version_install_dir,
+};
+use chengliu_domain::{
+    analyze_config_bytes, diff_profile_summaries, materialize_runtime_config, redact_text,
+    redact_url_for_display, AnalyzedConfig, RuntimeMaterializePlan, SessionCoordinator,
+    MAX_CONFIG_BYTES,
+};
+use chengliu_windows_runtime::{
+    ProfileRevisionRecord, ProfileStore, StoredIndex, StoredProfileRecord,
+};
+use chrono::Utc;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Default)]
+pub struct AppConfig {
+    pub allow_loopback_urls_for_tests: bool,
+    pub test_no_tun: bool,
+    pub assume_core_ready_for_tests: bool,
+}
+
+#[derive(Clone)]
+enum SourceSecret {
+    Url(String),
+    Portal(portal::Session),
+}
+
+impl SourceSecret {
+    fn save(&self, store: &ProfileStore, id: &str) -> Result<(), AppError> {
+        match self {
+            Self::Url(url) => store.write_source_url(id, url),
+            Self::Portal(session) => store.write_portal_session(id, session),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PendingPreview {
+    source_kind: ProfileSourceKind,
+    source_secret: Option<SourceSecret>,
+    source_host: Option<String>,
+    source_is_http: bool,
+    raw_bytes: Arc<Vec<u8>>,
+    analyzed: Arc<AnalyzedConfig>,
+    target_profile_id: Option<String>,
+}
+
+#[derive(Clone)]
+struct PendingStaged {
+    source_kind: ProfileSourceKind,
+    source_secret: Option<SourceSecret>,
+    source_host: Option<String>,
+    source_is_http: bool,
+    raw_bytes: Arc<Vec<u8>>,
+    analyzed: Arc<AnalyzedConfig>,
+    rule_hashes: Vec<RuleHashEntry>,
+    kernel_check_passed: bool,
+    target_profile_id: Option<String>,
+}
+
+struct AppInner {
+    seq: u64,
+    coordinator: SessionCoordinator,
+    index: StoredIndex,
+    summaries: HashMap<String, ProfileSummary>,
+    running: Option<ProfileSummary>,
+    preferences: UserPreferences,
+    core: CoreInfo,
+    active_group: Option<String>,
+    active_node: Option<String>,
+    control_api_healthy: bool,
+    connected_since_ms: Option<i64>,
+    elapsed_secs: u64,
+    download_bps: Option<u64>,
+    upload_bps: Option<u64>,
+    traffic_history: VecDeque<TrafficPoint>,
+    logs: VecDeque<LogEntry>,
+    last_error: Option<AppError>,
+    recovery_items: Vec<RecoveryItem>,
+    recovery_checked_at_ms: Option<i64>,
+    previews: HashMap<String, Arc<PendingPreview>>,
+    staged: HashMap<String, Arc<PendingStaged>>,
+}
+
+fn cleanup_error() -> RecoveryItem {
+    RecoveryItem {
+        category: "ipc".into(),
+        identifier: "cleanup".into(),
+        description: "未能确认助手清理结果，请重新检查网络恢复".into(),
+        owned_by_session: true,
+        modified_externally: false,
+    }
+}
+
+fn lifecycle_busy() -> AppError {
+    AppError::new(
+        ErrorCode::Busy,
+        ErrorStage::Recovery,
+        "会话正在运行或清理，请稍后重试",
+    )
+    .retryable(true)
+}
+
+impl AppInner {
+    fn clear_live(&mut self) {
+        self.running = None;
+        self.active_group = None;
+        self.active_node = None;
+        self.control_api_healthy = false;
+        self.connected_since_ms = None;
+        self.elapsed_secs = 0;
+        self.download_bps = None;
+        self.upload_bps = None;
+        self.traffic_history.clear();
+    }
+}
+
+pub struct AppService {
+    store: ProfileStore,
+    runtime: Arc<dyn KernelRuntime>,
+    cfg: AppConfig,
+    inner: Arc<Mutex<AppInner>>,
+    events: broadcast::Sender<AppEvent>,
+    lifecycle: Arc<tokio::sync::Mutex<()>>,
+    portal_auth: tokio::sync::Mutex<()>,
+}
+
+impl AppService {
+    pub fn new(
+        store: ProfileStore,
+        runtime: Arc<dyn KernelRuntime>,
+        cfg: AppConfig,
+    ) -> Result<Arc<Self>, AppError> {
+        let mut index = store.load_index()?;
+        // Older builds could append the same revision twice after rollback.
+        // The last record corresponds to the last write of the encrypted blob.
+        let mut summaries = HashMap::new();
+        for rec in &mut index.profiles {
+            rec.revisions.reverse();
+            let mut seen = std::collections::HashSet::new();
+            rec.revisions.retain(|r| seen.insert(r.revision));
+            rec.revisions.reverse();
+            if let Ok(summary) = load_summary(rec, &store, cfg.allow_loopback_urls_for_tests) {
+                summaries.insert(rec.id.clone(), summary);
+            }
+        }
+        let preferences = store.load_preferences();
+        let manifest = current_manifest();
+        let mut core = inspect_core(manifest, &store.cores_dir());
+        if cfg.assume_core_ready_for_tests {
+            core.installed = true;
+            core.verified = true;
+            core.installed_version = Some(manifest.version.to_string());
+            core.installed_arch = Some(format!("windows/{}", manifest.arch));
+        }
+
+        let (events, _) = broadcast::channel(256);
+        let mut inner = AppInner {
+            seq: 1,
+            coordinator: SessionCoordinator::default(),
+            index,
+            summaries,
+            running: None,
+            preferences,
+            core,
+            active_group: None,
+            active_node: None,
+            control_api_healthy: false,
+            connected_since_ms: None,
+            elapsed_secs: 0,
+            download_bps: None,
+            upload_bps: None,
+            traffic_history: VecDeque::with_capacity(MAX_TRAFFIC_POINTS),
+            logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
+            last_error: None,
+            recovery_items: Vec::new(),
+            recovery_checked_at_ms: None,
+            previews: HashMap::new(),
+            staged: HashMap::new(),
+        };
+        recompute_prerequisites(&mut inner);
+
+        let svc = Arc::new(Self {
+            store,
+            runtime,
+            cfg,
+            inner: Arc::new(Mutex::new(inner)),
+            events,
+            lifecycle: Arc::default(),
+            portal_auth: Default::default(),
+        });
+        svc.push_log(LogLevel::Info, "客户端已初始化，本机状态已加载");
+        Ok(svc)
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<AppEvent> {
+        self.events.subscribe()
+    }
+
+    pub fn get_snapshot(&self) -> AppSnapshot {
+        let inner = self.inner.lock().unwrap();
+        build_snapshot(&inner)
+    }
+}
+mod connect;
+mod core;
+mod monitor;
+mod portal;
+mod preview;
+mod profiles;
+mod rules;
+mod session;
+impl AppService {
+    pub fn update_preferences(&self, prefs: UserPreferences) -> Result<UserPreferences, AppError> {
+        let clamped = UserPreferences {
+            sidebar_width: prefs.sidebar_width.clamp(180.0, 480.0),
+            ..prefs
+        };
+        {
+            let mut inner = self.inner.lock().unwrap();
+            self.store.save_preferences(&clamped)?;
+            inner.preferences = clamped.clone();
+        }
+        self.emit_snapshot();
+        Ok(clamped)
+    }
+}
+mod logs;
+use logs::Diagnostic;
+
+use snapshot::*;
+mod snapshot;

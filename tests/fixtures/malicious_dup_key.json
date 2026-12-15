@@ -1,0 +1,12 @@
+{
+  "inbounds": [{ "type": "tun", "tag": "in" }],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "pick",
+      "outbounds": ["a"],
+      "tag": "pick-dup"
+    },
+    { "type": "direct", "tag": "a" }
+  ]
+}

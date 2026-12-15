@@ -1,0 +1,50 @@
+name: Windows checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo test --workspace --lib --locked
+      - run: cargo test --locked --test m1_acceptance --test session_regression --test portal
+      - working-directory: apps/client
+        run: flutter pub get --enforce-lockfile
+      - working-directory: apps/client
+        run: flutter analyze --no-pub
+      - working-directory: apps/client
+        run: flutter test --no-pub
+      - name: Build Windows helper and bridge
+        run: cargo build --locked -p chengliu-windows-helper -p chengliu-bridge
+      - working-directory: apps/client
+        run: flutter test --no-pub tool/native_events_test.dart
+      - name: Verify pinned official core and exercise IPC without TUN
+        run: cargo test --locked --test m0_real_singbox
+      - name: Verify live recovery and shutdown without TUN
+        run: cargo test --locked --test real_recovery -- --ignored
+      - working-directory: apps/client
+        run: flutter build windows --debug --no-pub
+      - name: Verify bundled native binaries
+        shell: pwsh
+        run: |
+          foreach ($name in 'chengliu-helper.exe', 'chengliu_bridge.dll') {
+            $built = Get-FileHash -LiteralPath "target/debug/$name"
+            $bundled = Get-FileHash -LiteralPath "apps/client/build/windows/x64/runner/Debug/$name"
+            if ($built.Hash -ne $bundled.Hash) { throw "Bundle mismatch for $name" }
+          }

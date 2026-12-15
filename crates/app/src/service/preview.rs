@@ -1,0 +1,250 @@
+use super::*;
+
+impl AppService {
+    /// Preview importing a local JSON file (never sends network traffic, does not mutate active profile).
+    pub fn preview_import_file(
+        &self,
+        file_path: String,
+        suggested_name: Option<String>,
+    ) -> Result<ImportPreview, AppError> {
+        let path = PathBuf::from(&file_path);
+        let meta = fs::metadata(&path).map_err(|_| {
+            AppError::new(
+                ErrorCode::ValidationFailed,
+                ErrorStage::Import,
+                "无法访问所选本地配置文件",
+            )
+        })?;
+        if meta.len() as usize > MAX_CONFIG_BYTES {
+            return Err(AppError::new(
+                ErrorCode::InputTooLarge,
+                ErrorStage::Import,
+                "配置文件超过 2 MiB 上限",
+            ));
+        }
+        let raw_bytes = fs::read(&path).map_err(|_| {
+            AppError::new(
+                ErrorCode::ValidationFailed,
+                ErrorStage::Import,
+                "读取本地配置文件失败",
+            )
+        })?;
+
+        let default_name = suggested_name.unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("导入配置")
+                .to_string()
+        });
+
+        self.create_preview(
+            raw_bytes,
+            default_name,
+            ProfileSourceKind::LocalFile,
+            None,
+            None,
+            false,
+            None,
+        )
+    }
+
+    /// Preview importing a remote URL (explicitly enforces HTTP consent & SSRF/redirect/HTML guards).
+    pub async fn preview_import_url(
+        &self,
+        raw_url: String,
+        allow_http: bool,
+        suggested_name: Option<String>,
+    ) -> Result<ImportPreview, AppError> {
+        let redacted = redact_url_for_display(&raw_url);
+        let raw_bytes = fetch_safe_bytes(
+            &raw_url,
+            MAX_CONFIG_BYTES,
+            DEFAULT_FETCH_TIMEOUT,
+            ErrorStage::Import,
+            allow_http,
+            self.cfg.allow_loopback_urls_for_tests,
+        )
+        .await?;
+
+        let source_host = redacted.as_ref().map(|r| r.host.clone());
+        let source_is_http = redacted.as_ref().map(|r| r.is_http).unwrap_or(false);
+        let default_name = suggested_name.unwrap_or_else(|| {
+            source_host
+                .clone()
+                .unwrap_or_else(|| "远程配置".to_string())
+        });
+
+        self.create_preview(
+            raw_bytes,
+            default_name,
+            ProfileSourceKind::RemoteUrl,
+            Some(SourceSecret::Url(raw_url)),
+            source_host,
+            source_is_http,
+            None,
+        )
+    }
+
+    /// Fetch candidate update for an existing remote profile without touching the active revision.
+    pub async fn refresh_profile_preview(
+        &self,
+        profile_id: String,
+        allow_http: bool,
+    ) -> Result<ImportPreview, AppError> {
+        let (name, kind, revision) = {
+            let inner = self.inner.lock().unwrap();
+            let rec = inner
+                .index
+                .profiles
+                .iter()
+                .find(|p| p.id == profile_id)
+                .ok_or_else(|| {
+                    AppError::new(
+                        ErrorCode::ProfileNotFound,
+                        ErrorStage::Import,
+                        "未找到要刷新的配置",
+                    )
+                })?;
+            (rec.name.clone(), rec.source_kind, rec.current_revision)
+        };
+
+        if kind == ProfileSourceKind::SbmPortal {
+            return self.refresh_portal(profile_id, name).await;
+        }
+
+        if kind == ProfileSourceKind::LocalFile {
+            // Re-preview existing saved raw bytes so user can still re-check/refresh remote rules!
+            let raw_bytes = self.store.read_raw_config(&profile_id, revision)?;
+            return self.create_preview(
+                raw_bytes,
+                name,
+                ProfileSourceKind::LocalFile,
+                None,
+                None,
+                false,
+                Some(profile_id),
+            );
+        }
+
+        let raw_url = self.store.read_source_url(&profile_id)?.ok_or_else(|| {
+            AppError::new(
+                ErrorCode::ProfileNotFound,
+                ErrorStage::Import,
+                "该配置没有保存远程来源地址",
+            )
+        })?;
+        let redacted = redact_url_for_display(&raw_url);
+        let raw_bytes = fetch_safe_bytes(
+            &raw_url,
+            MAX_CONFIG_BYTES,
+            DEFAULT_FETCH_TIMEOUT,
+            ErrorStage::Import,
+            allow_http,
+            self.cfg.allow_loopback_urls_for_tests,
+        )
+        .await?;
+
+        self.create_preview(
+            raw_bytes,
+            name,
+            ProfileSourceKind::RemoteUrl,
+            Some(SourceSecret::Url(raw_url)),
+            redacted.as_ref().map(|r| r.host.clone()),
+            redacted.as_ref().map(|r| r.is_http).unwrap_or(false),
+            Some(profile_id),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn create_preview(
+        &self,
+        raw_bytes: Vec<u8>,
+        suggested_name: String,
+        source_kind: ProfileSourceKind,
+        source_secret: Option<SourceSecret>,
+        source_host: Option<String>,
+        source_is_http: bool,
+        target_profile_id: Option<String>,
+    ) -> Result<ImportPreview, AppError> {
+        let analyzed = analyze_config_bytes(&raw_bytes, self.cfg.allow_loopback_urls_for_tests)?;
+        let preview_id = format!("prv-{}", Uuid::new_v4().simple());
+        let now = Utc::now().timestamp_millis();
+
+        let mut risks = Vec::new();
+        if source_is_http {
+            risks.push("配置主来源使用明文 HTTP，传输过程可能被读取或替换".to_string());
+        }
+        let http_rules = analyzed
+            .rule_sources
+            .iter()
+            .filter(|r| r.is_remote && r.is_http)
+            .count();
+        if http_rules > 0 {
+            risks.push(format!(
+                "包含 {http_rules} 个明文 HTTP 规则集，需单独确认并生成手动快照"
+            ));
+        }
+        if analyzed.tun_interface_name.is_some() {
+            risks.push("启动时将申请管理员权限以创建 TUN 虚拟网卡并按规则接管路由".to_string());
+        }
+        for issue in &analyzed.blocking_issues {
+            risks.push(format!(
+                "阻止启用 [{}]：{}",
+                issue.field_path, issue.message
+            ));
+        }
+
+        let summary = analyzed.to_profile_summary(
+            target_profile_id
+                .clone()
+                .unwrap_or_else(|| preview_id.clone()),
+            suggested_name.clone(),
+            source_kind,
+            source_host.clone(),
+            source_is_http,
+            0,
+            None,
+            false,
+            analyzed.remote_rules.is_empty(),
+            false,
+            analyzed.default_node.clone(),
+            None,
+            now,
+        );
+
+        let can_stage_rules = analyzed.can_activate();
+        let raw_sha256 = analyzed.raw_sha256.clone();
+
+        {
+            let mut inner = self.inner.lock().unwrap();
+            // Keep preview map bounded.
+            if inner.previews.len() > 16 {
+                inner.previews.clear();
+            }
+            inner.previews.insert(
+                preview_id.clone(),
+                Arc::new(PendingPreview {
+                    source_kind,
+                    source_secret,
+                    source_host,
+                    source_is_http,
+                    raw_bytes: Arc::new(raw_bytes),
+                    analyzed: Arc::new(analyzed),
+                    target_profile_id,
+                }),
+            );
+        }
+
+        Ok(ImportPreview {
+            preview_id,
+            suggested_name,
+            source_kind,
+            source_is_http,
+            raw_sha256,
+            summary,
+            risks,
+            can_stage_rules,
+        })
+    }
+}

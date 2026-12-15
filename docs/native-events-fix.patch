@@ -1,0 +1,58 @@
+diff --git a/crates/bridge/src/api.rs b/crates/bridge/src/api.rs
+index 6b684b9..9bd3787 100644
+--- a/crates/bridge/src/api.rs
++++ b/crates/bridge/src/api.rs
+@@ -92,7 +92,9 @@ pub fn subscribe_events(sink: StreamSink<String>) -> Result<(), String> {
+         let _ = sink.add(json);
+     }
+ 
+-    flutter_rust_bridge::spawn(async move {
++    use flutter_rust_bridge::BaseAsyncRuntime;
++    let runtime = crate::frb_generated::FLUTTER_RUST_BRIDGE_HANDLER.async_runtime();
++    runtime.spawn(async move {
+         loop {
+             match rx.recv().await {
+                 Ok(ev) => {
+diff --git a/apps/client/tool/native_events_test.dart b/apps/client/tool/native_events_test.dart
+new file mode 100644
+--- /dev/null
++++ b/apps/client/tool/native_events_test.dart
+@@ -0,0 +1,38 @@
++import 'dart:async';
++import 'dart:convert';
++import 'dart:io';
++import 'package:chengliu/bridge/generated/api.dart' as api;
++import 'package:chengliu/bridge/generated/frb_generated.dart';
++import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  test('native stream forwards the next snapshot after startup', () async {
++    const path = String.fromEnvironment(
++      'BRIDGE_DLL',
++      defaultValue: '../../target/debug/chengliu_bridge.dll',
++    );
++    final dir = Directory.systemTemp.createTempSync('chengliu-events-');
++    addTearDown(() => dir.deleteSync(recursive: true));
++    await ChengliuRustLib.init(
++      externalLibrary: ExternalLibrary.open(File(path).absolute.path),
++    );
++    await api.initApp(dataDir: dir.path);
++    final events = StreamIterator(api.subscribeEvents());
++    addTearDown(events.cancel);
++    Future<int> nextSeq() async {
++      final more = await events.moveNext().timeout(const Duration(seconds: 5));
++      expect(more, isTrue, reason: 'Stream closed before receiving a snapshot');
++      final event = jsonDecode(events.current) as Map<String, dynamic>;
++      expect(event['kind'], 'snapshot');
++      return event['seq'] as int;
++    }
++
++    final initial = await nextSeq();
++    final result = jsonDecode(await api.clearLogs());
++    final next = await nextSeq();
++    expect(next, greaterThan(initial));
++    expect(next, result['seq']);
++  });
++}

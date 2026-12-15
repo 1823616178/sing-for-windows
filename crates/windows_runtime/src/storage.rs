@@ -1,0 +1,368 @@
+use crate::dpapi::{protect_current_user, unprotect_current_user};
+use chengliu_contract::{
+    AppError, ErrorCode, ErrorStage, ProfileSourceKind, RuleHashEntry, UserPreferences,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileRevisionRecord {
+    pub revision: u64,
+    pub raw_sha256: String,
+    pub core_version: String,
+    pub rules_ready: bool,
+    pub check_passed: bool,
+    pub rule_hashes: Vec<RuleHashEntry>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredProfileRecord {
+    pub id: String,
+    pub name: String,
+    pub source_kind: ProfileSourceKind,
+    pub source_host: Option<String>,
+    pub source_is_http: bool,
+    pub current_revision: u64,
+    pub last_good_revision: Option<u64>,
+    pub preferred_node: Option<String>,
+    pub revisions: Vec<ProfileRevisionRecord>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StoredIndex {
+    pub active_profile_id: Option<String>,
+    pub profiles: Vec<StoredProfileRecord>,
+}
+
+/// Local user storage (`%LOCALAPPDATA%\Chengliu`) with atomic index persistence,
+/// DPAPI-encrypted sensitive blobs, and content-addressed rule snapshots.
+#[derive(Debug, Clone)]
+pub struct ProfileStore {
+    root: PathBuf,
+}
+
+fn portal_storage_error() -> AppError {
+    AppError::new(
+        ErrorCode::Storage,
+        ErrorStage::Storage,
+        "无法读取或保存 SBM 会话，请重新添加配置",
+    )
+}
+
+impl ProfileStore {
+    pub fn new(root: PathBuf) -> Result<Self, AppError> {
+        fs::create_dir_all(&root).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "无法创建本地配置存储目录",
+            )
+        })?;
+        Ok(Self { root })
+    }
+
+    pub fn default_root() -> PathBuf {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            PathBuf::from(local).join("Chengliu")
+        } else {
+            PathBuf::from(".").join(".chengliu-data")
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn cores_dir(&self) -> PathBuf {
+        self.root.join("cores")
+    }
+
+    pub fn staging_dir(&self) -> PathBuf {
+        self.root.join("staging")
+    }
+
+    pub fn staged_rule_path(&self, sha256: &str) -> PathBuf {
+        self.staging_dir()
+            .join("rules")
+            .join(format!("{sha256}.bin"))
+    }
+
+    pub fn core_zip_staging_path(&self, zip_name: &str) -> PathBuf {
+        self.staging_dir().join("cores").join(zip_name)
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.root.join("index.json")
+    }
+
+    fn prefs_path(&self) -> PathBuf {
+        self.root.join("preferences.json")
+    }
+
+    fn profile_dir(&self, profile_id: &str) -> PathBuf {
+        self.root.join("profiles").join(profile_id)
+    }
+
+    fn raw_blob_path(&self, profile_id: &str, revision: u64) -> PathBuf {
+        self.profile_dir(profile_id)
+            .join(format!("rev-{revision}.raw.dpapi"))
+    }
+
+    fn url_blob_path(&self, profile_id: &str) -> PathBuf {
+        self.profile_dir(profile_id).join("source_url.dpapi")
+    }
+
+    pub fn load_index(&self) -> Result<StoredIndex, AppError> {
+        let path = self.index_path();
+        if !path.is_file() {
+            return Ok(StoredIndex::default());
+        }
+        let bytes = fs::read(&path).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "无法读取配置索引文件",
+            )
+        })?;
+        serde_json::from_slice(&bytes).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "配置索引文件格式损坏",
+            )
+        })
+    }
+
+    pub fn save_index(&self, index: &StoredIndex) -> Result<(), AppError> {
+        let bytes = serde_json::to_vec_pretty(index).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "无法序列化配置索引",
+            )
+        })?;
+        atomic_write(&self.index_path(), &bytes)
+    }
+
+    pub fn load_preferences(&self) -> UserPreferences {
+        let path = self.prefs_path();
+        fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_preferences(&self, prefs: &UserPreferences) -> Result<(), AppError> {
+        let bytes = serde_json::to_vec_pretty(prefs).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "无法序列化界面偏好设置",
+            )
+        })?;
+        atomic_write(&self.prefs_path(), &bytes)
+    }
+
+    /// Persist raw config bytes encrypted with DPAPI for `(profile_id, revision)`.
+    pub fn write_raw_config(
+        &self,
+        profile_id: &str,
+        revision: u64,
+        raw_bytes: &[u8],
+    ) -> Result<(), AppError> {
+        let dir = self.profile_dir(profile_id);
+        fs::create_dir_all(&dir).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "无法创建配置版本目录",
+            )
+        })?;
+        let protected = protect_current_user(raw_bytes)?;
+        atomic_write(&self.raw_blob_path(profile_id, revision), &protected)
+    }
+
+    pub fn read_raw_config(&self, profile_id: &str, revision: u64) -> Result<Vec<u8>, AppError> {
+        let encrypted = fs::read(self.raw_blob_path(profile_id, revision)).map_err(|_| {
+            AppError::new(
+                ErrorCode::ProfileNotFound,
+                ErrorStage::Storage,
+                "未找到该配置修订版本的加密原文",
+            )
+        })?;
+        unprotect_current_user(&encrypted)
+    }
+
+    pub fn write_portal_session<T: Serialize>(
+        &self,
+        profile_id: &str,
+        session: &T,
+    ) -> Result<(), AppError> {
+        let bytes = serde_json::to_vec(session).map_err(|_| portal_storage_error())?;
+        let path = self.profile_dir(profile_id).join("portal.dpapi");
+        atomic_write(&path, &protect_current_user(&bytes)?)
+    }
+
+    pub fn read_portal_session<T: serde::de::DeserializeOwned>(
+        &self,
+        profile_id: &str,
+    ) -> Result<T, AppError> {
+        let path = self.profile_dir(profile_id).join("portal.dpapi");
+        let bytes = fs::read(path).map_err(|_| portal_storage_error())?;
+        serde_json::from_slice(&unprotect_current_user(&bytes)?).map_err(|_| portal_storage_error())
+    }
+
+    pub fn write_source_url(&self, profile_id: &str, raw_url: &str) -> Result<(), AppError> {
+        let dir = self.profile_dir(profile_id);
+        fs::create_dir_all(&dir).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "无法创建配置目录保存来源地址",
+            )
+        })?;
+        let protected = protect_current_user(raw_url.as_bytes())?;
+        atomic_write(&self.url_blob_path(profile_id), &protected)
+    }
+
+    pub fn read_source_url(&self, profile_id: &str) -> Result<Option<String>, AppError> {
+        let path = self.url_blob_path(profile_id);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let encrypted = fs::read(&path).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "无法读取加密的远程配置地址",
+            )
+        })?;
+        let plain = unprotect_current_user(&encrypted)?;
+        let s = String::from_utf8(plain).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "解密后的来源地址不是有效 UTF-8",
+            )
+        })?;
+        Ok(Some(s))
+    }
+
+    /// Store a verified rule-set binary in the content-addressed staging directory.
+    pub fn store_staged_rule(&self, bytes: &[u8]) -> Result<(String, PathBuf), AppError> {
+        let sha = hex::encode(Sha256::digest(bytes));
+        let path = self.staged_rule_path(&sha);
+        if !path.is_file() {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|_| {
+                    AppError::new(
+                        ErrorCode::Storage,
+                        ErrorStage::RuleStage,
+                        "无法创建规则快照缓存目录",
+                    )
+                })?;
+            }
+            atomic_write(&path, bytes)?;
+        }
+        Ok((sha, path))
+    }
+
+    /// Write a short-lived decrypted raw config copy inside the user staging dir so the helper
+    /// can read, verify SHA-256, and copy it into protected storage. Caller must delete promptly.
+    pub fn write_ephemeral_handoff_file(
+        &self,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<PathBuf, AppError> {
+        let dir = self.staging_dir().join("handoff");
+        fs::create_dir_all(&dir).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Launch,
+                "无法创建临时交接目录",
+            )
+        })?;
+        let path = dir.join(name);
+        atomic_write(&path, bytes)?;
+        Ok(path)
+    }
+
+    /// Remove a profile directory and prune old revisions outside `(current, last_good)`.
+    pub fn delete_profile_files(&self, profile_id: &str) {
+        let _ = fs::remove_dir_all(self.profile_dir(profile_id));
+    }
+
+    pub fn prune_old_revisions(
+        &self,
+        profile_id: &str,
+        keep_current: u64,
+        keep_last_good: Option<u64>,
+    ) {
+        let dir = self.profile_dir(profile_id);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(rest) = name.strip_prefix("rev-") {
+                if let Some(num_str) = rest.strip_suffix(".raw.dpapi") {
+                    if let Ok(rev) = num_str.parse::<u64>() {
+                        if rev != keep_current && keep_last_good != Some(rev) {
+                            let _ = fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|_| {
+            AppError::new(ErrorCode::Storage, ErrorStage::Storage, "无法创建父目录")
+        })?;
+    }
+    use std::io::Write;
+    let persist = || -> std::io::Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        tmp.write_all(bytes)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(path)?;
+        Ok(())
+    };
+    persist().map_err(|_| {
+        AppError::new(
+            ErrorCode::Storage,
+            ErrorStage::Storage,
+            "无法原子保存本地数据，原文件已保留",
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn replacement_failure_preserves_previous_index() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.json");
+        atomic_write(&path, b"old").unwrap();
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        assert!(atomic_write(&path, b"new").is_err());
+        drop(locked);
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        atomic_write(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+}

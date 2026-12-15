@@ -1,0 +1,342 @@
+use super::*;
+
+impl AppService {
+    /// Initiate a connection for `(profile_id, expected_revision)`.
+    /// Idempotent while a start is already in flight; late callbacks after cancel are dropped.
+    pub async fn connect(
+        self: &Arc<Self>,
+        profile_id: String,
+        expected_revision: u64,
+    ) -> Result<String, AppError> {
+        let new_op = format!("op-{}", Uuid::new_v4().simple());
+        let new_sid = format!("ses-{}", Uuid::new_v4().simple());
+
+        {
+            let inner = self.inner.lock().unwrap();
+            if let Some(op) = &inner.coordinator.state().active_operation_id {
+                return Ok(op.clone());
+            }
+        }
+        // Hold the permit across the spawned task, including cleanup of a late start.
+        let permit = self.lifecycle.clone().lock_owned().await;
+        let (op_id, start_args, staged_zip_for_helper) = {
+            let mut inner = self.inner.lock().unwrap();
+            recompute_prerequisites(&mut inner);
+
+            if inner.index.active_profile_id.as_ref() != Some(&profile_id) {
+                return Err(AppError::new(
+                    ErrorCode::RevisionConflict,
+                    ErrorStage::Launch,
+                    "当前配置已变更，请重新连接",
+                ));
+            }
+            let (op_id, started_new) = inner.coordinator.begin_connect(new_op, new_sid.clone())?;
+            if !started_new {
+                return Ok(op_id);
+            }
+
+            let rec = inner
+                .index
+                .profiles
+                .iter()
+                .find(|p| p.id == profile_id)
+                .cloned();
+            let Some(rec) = rec else {
+                inner.coordinator.mark_failed(Some(&op_id), false);
+                return Err(AppError::new(
+                    ErrorCode::ProfileNotFound,
+                    ErrorStage::Launch,
+                    "未找到要连接的配置",
+                ));
+            };
+
+            if rec.current_revision != expected_revision {
+                inner.coordinator.mark_failed(Some(&op_id), false);
+                return Err(AppError::new(
+                    ErrorCode::RevisionConflict,
+                    ErrorStage::Launch,
+                    "配置版本已变更，请确认后再连接",
+                ));
+            }
+
+            let Some(rev_rec) = rec
+                .revisions
+                .iter()
+                .find(|r| r.revision == expected_revision)
+                .cloned()
+            else {
+                inner.coordinator.mark_failed(Some(&op_id), false);
+                return Err(AppError::new(
+                    ErrorCode::ProfileNotFound,
+                    ErrorStage::Launch,
+                    "未找到指定配置修订记录",
+                ));
+            };
+
+            if !rev_rec.rules_ready || !rev_rec.check_passed {
+                inner.coordinator.mark_failed(Some(&op_id), false);
+                return Err(AppError::new(
+                    ErrorCode::WhitelistBlocked,
+                    ErrorStage::Check,
+                    "该配置版本尚未完成规则快照和内核检查",
+                ));
+            }
+
+            let raw_bytes = self
+                .store
+                .read_raw_config(&profile_id, expected_revision)
+                .inspect_err(|_e| {
+                    inner.coordinator.mark_failed(Some(&op_id), false);
+                })?;
+
+            let handoff_path = self
+                .store
+                .write_ephemeral_handoff_file(&format!("raw-{new_sid}.json"), &raw_bytes)
+                .inspect_err(|_e| {
+                    inner.coordinator.mark_failed(Some(&op_id), false);
+                })?;
+
+            let mut staged_rules = Vec::with_capacity(rev_rec.rule_hashes.len());
+            for rh in &rev_rec.rule_hashes {
+                let p = self.store.staged_rule_path(&rh.sha256);
+                if !p.is_file() {
+                    let _ = fs::remove_file(&handoff_path);
+                    inner.coordinator.mark_failed(Some(&op_id), false);
+                    return Err(AppError::new(
+                        ErrorCode::RuleSetPartialFailure,
+                        ErrorStage::RuleStage,
+                        format!("本地缺少规则集 `{}` 的缓存快照，请重新准备规则", rh.tag),
+                    ));
+                }
+                staged_rules.push(StagedRuleFile {
+                    tag: rh.tag.clone(),
+                    format: "binary".to_string(),
+                    staged_path: p.to_string_lossy().into_owned(),
+                    expected_sha256: rh.sha256.clone(),
+                    expected_size: rh.size_bytes,
+                });
+            }
+
+            let manifest = current_manifest();
+            let staged_zip = self.store.core_zip_staging_path(manifest.zip_name);
+            let staged_zip_opt = staged_zip.is_file().then_some((
+                staged_zip,
+                manifest.zip_sha256.to_string(),
+                manifest.version.to_string(),
+                manifest.arch.to_string(),
+            ));
+
+            inner.running = saved_summary(&inner, &rec);
+            inner.last_error = None;
+            let args = StartSessionArgs {
+                session_id: new_sid,
+                profile_id: profile_id.clone(),
+                revision: expected_revision,
+                core_version: rev_rec.core_version.clone(),
+                raw_config_path: handoff_path,
+                raw_config_sha256: rev_rec.raw_sha256.clone(),
+                staged_rules,
+                preferred_node: rec.preferred_node.clone(),
+                test_no_tun: self.cfg.test_no_tun,
+            };
+            (op_id, args, staged_zip_opt)
+        };
+
+        self.push_log(LogLevel::Info, "开始准备连接会话并申请虚拟网卡权限");
+        self.emit_snapshot();
+
+        let svc = Arc::clone(self);
+        let op_clone = op_id.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            svc.execute_connect_flow(op_clone, start_args, staged_zip_for_helper)
+                .await;
+        });
+
+        Ok(op_id)
+    }
+
+    fn is_current(&self, op: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .coordinator
+            .state()
+            .active_operation_id
+            .as_deref()
+            == Some(op)
+    }
+
+    async fn execute_connect_flow(
+        self: &Arc<Self>,
+        op_id: String,
+        args: StartSessionArgs,
+        staged_zip: Option<(PathBuf, String, String, String)>,
+    ) {
+        let handoff_path = args.raw_config_path.clone();
+        let sid = args.session_id.clone();
+
+        // Advance to AwaitingElevation.
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.coordinator.advance_to_elevation(&op_id).is_err() {
+                let _ = fs::remove_file(&handoff_path);
+                return;
+            }
+        }
+        self.emit_snapshot();
+
+        // Advance to Starting.
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.coordinator.advance_to_starting(&op_id).is_err() {
+                let _ = fs::remove_file(&handoff_path);
+                return;
+            }
+        }
+        self.emit_snapshot();
+
+        let mut start_res = self.runtime.start_session(args.clone()).await;
+
+        // If the protected helper directory hasn't installed the verified core yet, install it once and retry.
+        if let Err(ref e) = start_res {
+            if e.code == ErrorCode::CoreMissing && self.is_current(&op_id) {
+                if let Some((zip_path, zip_sha, ver, arch)) = staged_zip {
+                    match self
+                        .runtime
+                        .install_core_in_helper(&zip_path, &zip_sha, &ver, &arch)
+                        .await
+                    {
+                        Ok(()) if self.is_current(&op_id) => {
+                            start_res = self.runtime.start_session(args.clone()).await
+                        }
+                        Err(err) => start_res = Err(err),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        // Promptly remove temporary handoff raw config file!
+        let _ = fs::remove_file(&handoff_path);
+
+        match start_res {
+            Ok(started) => {
+                // Check whether operation was cancelled while waiting on UAC/start!
+                let cancelled = {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.coordinator.mark_connected(&op_id, &sid).is_err()
+                };
+                if cancelled {
+                    // Late start after user cancelled -> immediately stop kernel!
+                    let result = self.runtime.stop_session(&sid, "cancelled").await;
+                    let clean = result.as_ref().is_ok_and(|s| s.network_clean);
+                    {
+                        let mut inner = self.inner.lock().unwrap();
+                        inner.clear_live();
+                        inner.recovery_items = result
+                            .map(|s| s.residual_items)
+                            .unwrap_or_else(|_| vec![cleanup_error()]);
+                        inner.coordinator.mark_cleanup_finished(clean);
+                    }
+                    self.push_log(
+                        LogLevel::Warn,
+                        if clean {
+                            "已停止取消后返回的旧会话"
+                        } else {
+                            "取消后仍需核查网络恢复"
+                        },
+                    );
+                    self.emit_snapshot();
+                    return;
+                }
+
+                let now = Utc::now().timestamp_millis();
+                {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.active_group = Some(started.active_group.clone());
+                    inner.active_node = Some(started.active_node.clone());
+                    inner.control_api_healthy = true;
+                    inner.connected_since_ms = Some(now);
+                    inner.elapsed_secs = 0;
+                    inner.traffic_history.clear();
+                    inner.last_error = None;
+                    // Only a ready tunnel can become a rollback target.
+                    let mut index = inner.index.clone();
+                    if let Some(rec) = index.profiles.iter_mut().find(|p| p.id == args.profile_id) {
+                        rec.last_good_revision = Some(args.revision);
+                        match self.store.save_index(&index) {
+                            Ok(()) => inner.index = index,
+                            Err(e) => inner.last_error = Some(e),
+                        }
+                    }
+                }
+
+                self.push_log(LogLevel::Info, "本机隧道已就绪，控制接口响应正常");
+                self.emit_snapshot();
+
+                // Spawn 1 Hz status & traffic poller for this session.
+                let svc_poll = Arc::clone(self);
+                let sid_poll = sid.clone();
+                tokio::spawn(async move {
+                    svc_poll.poll_active_session(sid_poll).await;
+                });
+            }
+            Err(err) => {
+                let is_elevation_denied = err.code == ErrorCode::ElevationDenied;
+                {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.clear_live();
+                    if inner.coordinator.state().active_operation_id.as_ref() != Some(&op_id) {
+                        if matches!(
+                            err.code,
+                            ErrorCode::IpcDisconnected | ErrorCode::RecoveryPending
+                        ) {
+                            inner.coordinator.mark_recovery_pending(true);
+                            inner.recovery_items = vec![cleanup_error()];
+                        }
+                        return;
+                    }
+                    if is_elevation_denied {
+                        // User cancelled UAC: return cleanly to Disconnected (01-product.md).
+                        inner.coordinator.cancel(&op_id);
+                        inner.last_error = Some(err.clone());
+                    } else {
+                        inner.coordinator.mark_failed(Some(&op_id), true);
+                        inner.last_error = Some(err.clone());
+                    }
+                }
+                self.push_log(
+                    LogLevel::Error,
+                    Diagnostic::StartFailure(err.stage, err.code),
+                );
+                self.emit_snapshot();
+
+                if !is_elevation_denied {
+                    let stop_info = self
+                        .runtime
+                        .stop_session(&sid, "startup_failed_cleanup")
+                        .await
+                        .ok();
+                    let clean = stop_info.as_ref().is_some_and(|s| s.network_clean)
+                        && !matches!(
+                            err.code,
+                            ErrorCode::IpcDisconnected | ErrorCode::RecoveryPending
+                        );
+                    let residuals: Vec<RecoveryItem> =
+                        stop_info.map(|s| s.residual_items).unwrap_or_default();
+                    {
+                        let mut inner = self.inner.lock().unwrap();
+                        inner.recovery_items = if !clean && residuals.is_empty() {
+                            vec![cleanup_error()]
+                        } else {
+                            residuals
+                        };
+                        inner.coordinator.mark_cleanup_finished(clean);
+                    }
+                    self.emit_snapshot();
+                }
+            }
+        }
+    }
+}

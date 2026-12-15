@@ -1,0 +1,226 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:chengliu/main.dart';
+import 'package:chengliu/models/portal.dart';
+import 'package:chengliu/state/client_controller.dart';
+import 'package:chengliu/state/portal_controller.dart';
+import 'package:chengliu/theme/orbit_theme.dart';
+import 'package:chengliu/widgets/workbench_shell.dart';
+import 'fake_client_backend.dart';
+
+class _Events extends FakeClientBackend {
+  final events = StreamController<Map<String, dynamic>>.broadcast();
+  int opens = 0;
+  bool failFirst = false;
+  @override
+  Stream<Map<String, dynamic>> subscribeEvents() {
+    opens++;
+    return failFirst && opens == 1 ? const Stream.empty() : events.stream;
+  }
+}
+
+class _Pending extends FakeClientBackend {
+  @override
+  Future<PortalOverview> portalOverview(String profileId) async =>
+      PortalOverview.fromJson({
+        'account': {
+          'user_name': 'a',
+          'display_name': '',
+          'groups': [],
+          'limit_bytes': '0',
+          'used_bytes': '0',
+          'config_ready': false,
+          'config_blocked_reason': 'node_pending',
+        },
+        'nodes': [
+          {
+            'server_id': 'hk',
+            'server_name': 'HK',
+            'inbound_tag': 'in',
+            'protocol': 'tuic',
+            'status': 'pending',
+            'enabled': true,
+          },
+        ],
+      });
+}
+
+Future<ClientController> start(WidgetTester t, FakeClientBackend b) async {
+  t.view.devicePixelRatio = 1;
+  t.view.physicalSize = const Size(1080, 740);
+  addTearDown(t.view.reset);
+  await t.pumpWidget(
+    ProviderScope(
+      overrides: [clientBackendProvider.overrideWithValue(b)],
+      child: const ChengliuApp(enableDesktopHost: false),
+    ),
+  );
+  await t.pumpAndSettle();
+  return ProviderScope.containerOf(
+    t.element(find.byType(ChengliuApp)),
+  ).read(clientControllerProvider.notifier);
+}
+
+Future<void> press(WidgetTester t, Finder f) async {
+  await t.ensureVisible(f);
+  await t.pumpAndSettle();
+  await t.tap(f);
+  await t.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('recover closed stream and freeze log view until resume', (
+    t,
+  ) async {
+    final backend = _Events()..failFirst = true;
+    final c = await start(t, backend);
+    await t.pump(const Duration(seconds: 2));
+    expect(backend.opens, 2);
+    c.setPage(NavPage.logs);
+    await t.pumpAndSettle();
+    await press(t, find.text('暂停滚动'));
+    backend.events.add({
+      'kind': 'log_appended',
+      'seq': 101,
+      'entry': {'seq': 101, 'message': '新事件'},
+    });
+    await t.pumpAndSettle();
+    expect(find.text('新事件'), findsNothing);
+    await press(t, find.text('继续滚动 · 1 条新日志'));
+    expect(find.text('新事件'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    await backend.events.close();
+  });
+  testWidgets('profile rename can cancel, reopen and submit', (t) async {
+    final c = await start(t, FakeClientBackend());
+    c.setPage(NavPage.profiles);
+    await t.pumpAndSettle();
+    for (final label in ['取消', '保存']) {
+      await press(t, find.byTooltip('更多操作'));
+      await press(t, find.text('重命名'));
+      await t.enterText(find.byType(TextFormField), '新名字');
+      await press(t, find.text(label));
+      expect(t.takeException(), isNull);
+    }
+  });
+  testWidgets('portal actions and sensitive confirmations', (t) async {
+    final b = FakeClientBackend(
+      initial: FakeClientBackend.createSampleConnectedSnapshot(portal: true),
+    );
+    await start(t, b);
+    Future<void> tap(String s) => press(t, find.text(s).last);
+    Future<void> close() => press(
+      t,
+      find.descendant(of: find.byType(Dialog), matching: find.byTooltip('关闭')),
+    );
+    final fields = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(TextField),
+    );
+    await tap('个人统计');
+    expect(find.text('当前时段 · 3 KiB'), findsOneWidget);
+    await close();
+    await tap('订阅链接');
+    await tap('生成订阅链接');
+    expect(b.linked, isFalse);
+    await tap('确认生成');
+    expect(b.linked, isTrue);
+    await tap('撤销链接');
+    await tap('确认撤销');
+    expect(b.linked, isFalse);
+    await close();
+    await tap('修改昵称');
+    await t.enterText(fields.first, '小明');
+    await tap('保存昵称');
+    expect(b.nickname, '小明');
+    await tap('修改密码');
+    for (final (i, value) in ['old', 'example.123', 'example.123'].indexed) {
+      await t.enterText(fields.at(i), value);
+    }
+    await tap('确认改密并退出登录');
+    expect(b.changed, isTrue);
+    expect(find.text('重新登录'), findsOneWidget);
+  });
+  testWidgets('sidebar search, node mapping, server scope and probe sorting', (
+    t,
+  ) async {
+    final b = FakeClientBackend(
+      initial: FakeClientBackend.createSampleConnectedSnapshot(portal: true),
+    );
+    final c = await start(t, b);
+    await t.enterText(find.byType(TextField).first, 'VLESS');
+    await t.pumpAndSettle();
+    expect(find.text('香港 03'), findsNothing);
+    await press(t, find.byTooltip('清除搜索'));
+    expect(find.text('香港 03'), findsOneWidget);
+    c.setPage(NavPage.nodes);
+    await t.pumpAndSettle();
+    expect(find.textContaining('中心推荐 ·'), findsOneWidget);
+    await press(t, find.byTooltip('仅导入此服务器 · 香港中心'));
+    expect(find.textContaining('单服务器配置 · hk'), findsOneWidget);
+    await press(
+      t,
+      find.descendant(of: find.byType(Dialog), matching: find.byTooltip('关闭')),
+    );
+    await press(t, find.text('测试延迟'));
+    await press(t, find.text('按延迟排序'));
+    expect(
+      t.getTopLeft(find.text('香港 02').last).dx,
+      lessThan(t.getTopLeft(find.text('香港 01').last).dx),
+    );
+    expect((await b.getSnapshot()).activeNode, '香港 01');
+  });
+  testWidgets('pending nodes skip download', (t) async {
+    final b = _Pending();
+    final c = PortalController(b, 'id', 1);
+    await t.pump();
+    expect(b.syncCount, 0);
+    c.dispose();
+  });
+  testWidgets('desktop captions at minimum width', (t) async {
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    for (final w in [720, 759, 760]) {
+      t.view.physicalSize = Size(w.toDouble(), 560);
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            clientBackendProvider.overrideWithValue(FakeClientBackend()),
+          ],
+          child: MaterialApp(
+            theme: buildOrbitTheme(highContrast: false),
+            home: const WorkbenchShell(),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.byTooltip('关闭'), findsOneWidget);
+      expect(find.byTooltip('最小化'), findsOneWidget);
+    }
+  });
+  for (final size in [
+    const Size(1080, 740),
+    const Size(720, 560),
+    const Size(390, 844),
+  ]) {
+    testWidgets('large text all pages $size', (t) async {
+      final c = await start(
+        t,
+        FakeClientBackend(
+          initial: FakeClientBackend.createSampleConnectedSnapshot(
+            portal: true,
+          ),
+        ),
+      );
+      t.view.physicalSize = size;
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      for (final page in NavPage.values) {
+        c.setPage(page);
+        await t.pumpAndSettle();
+      }
+    });
+  }
+}

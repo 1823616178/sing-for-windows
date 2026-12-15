@@ -1,0 +1,240 @@
+use chengliu_app::{AppConfig, AppService, FakeKernelRuntime};
+use chengliu_contract::{ConnectionPhase, RecoveryItem};
+use chengliu_windows_runtime::ProfileStore;
+use std::sync::Arc;
+use tokio::time::{sleep, timeout, Duration};
+
+const VALID_MINIMAL: &str = include_str!("../../../tests/fixtures/valid_minimal.json");
+
+#[tokio::test]
+async fn probe_validates_live_members_and_rejects_old_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = prepare_probe(&dir).await;
+    svc.connect(id, 1).await.unwrap();
+    connected(&svc).await;
+    let sid = svc.get_snapshot().session_id.unwrap();
+    let nodes = vec!["MARKER_NODE_731".to_owned(), "香港 02".to_owned()];
+    rt.probe_results
+        .lock()
+        .unwrap()
+        .insert(nodes[1].clone(), 23);
+    assert_eq!(
+        svc.probe_nodes(sid.clone(), nodes.clone()).await.unwrap(),
+        vec![None, Some(23)]
+    );
+    assert!(svc.probe_nodes("old".into(), nodes.clone()).await.is_err());
+    assert!(svc
+        .probe_nodes(sid.clone(), vec!["not-a-member".into()])
+        .await
+        .is_err());
+    assert!(svc
+        .probe_nodes(sid.clone(), vec![nodes[0].clone(); 7])
+        .await
+        .is_err());
+    svc.disconnect(Some(sid.clone())).await.unwrap();
+    assert!(svc.probe_nodes(sid, nodes).await.is_err());
+}
+
+#[tokio::test]
+async fn hysteria2_appears_in_selector_and_validates() {
+    let mut config: serde_json::Value = serde_json::from_str(VALID_MINIMAL).unwrap();
+    config["outbounds"][1] = serde_json::json!({
+        "type":"hysteria2", "tag":"香港 01","server":"192.0.2.1","server_port":443,
+        "password":"test-only","tls":{"enabled":true,"server_name":"example.invalid"},
+        "obfs":{"type":"salamander","password":"test-obfs"}
+    });
+    let analyzed =
+        chengliu_domain::analyze_config_bytes(&serde_json::to_vec(&config).unwrap(), false)
+            .unwrap();
+    assert!(analyzed.can_activate());
+    assert_eq!(analyzed.nodes[0].protocol, "HYSTERIA2");
+    assert!(!analyzed.nodes[0].transport_summary.contains("test-only"));
+}
+
+async fn connected(svc: &AppService) {
+    timeout(Duration::from_secs(3), async {
+        while svc.get_snapshot().phase != ConnectionPhase::Connected {
+            sleep(Duration::from_millis(5)).await
+        }
+    })
+    .await
+    .unwrap()
+}
+
+async fn prepare_probe(
+    dir: &tempfile::TempDir,
+) -> (Arc<AppService>, Arc<FakeKernelRuntime>, String) {
+    let rt = Arc::new(FakeKernelRuntime::new());
+    let store = ProfileStore::new(dir.path().into()).unwrap();
+    let svc = AppService::new(
+        store,
+        rt.clone(),
+        AppConfig {
+            test_no_tun: true,
+            assume_core_ready_for_tests: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let f = dir.path().join("probe.json");
+    std::fs::write(&f, VALID_MINIMAL.replace("香港 01", "MARKER_NODE_731")).unwrap();
+    let prev = svc
+        .preview_import_file(f.to_string_lossy().into_owned(), None)
+        .unwrap();
+    let st = svc
+        .stage_rules(prev.preview_id, prev.raw_sha256, true)
+        .await
+        .unwrap();
+    let p = svc
+        .commit_profile(st.staged_id, "PRIVATE_NAME_731".into(), None, true)
+        .unwrap();
+    (svc, rt, p.id)
+}
+async fn refresh(svc: &Arc<AppService>, id: &str) {
+    let p = svc
+        .refresh_profile_preview(id.to_string(), true)
+        .await
+        .unwrap();
+    let st = svc
+        .stage_rules(p.preview_id, p.raw_sha256, true)
+        .await
+        .unwrap();
+    svc.commit_profile(st.staged_id, "probe".into(), Some(1), false)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn rollback_and_refresh_never_reuses_a_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rt, id) = prepare_probe(&dir).await;
+    svc.connect(id.clone(), 1).await.unwrap();
+    connected(&svc).await;
+    svc.disconnect(None).await.unwrap();
+    refresh(&svc, &id).await;
+    svc.rollback_profile(id.clone()).unwrap();
+    refresh(&svc, &id).await;
+    let store = ProfileStore::new(dir.path().to_path_buf()).unwrap();
+    let idx = store.load_index().unwrap();
+    let versions = idx.profiles[0]
+        .revisions
+        .iter()
+        .map(|r| r.revision)
+        .collect::<Vec<_>>();
+    assert_eq!(versions, vec![1, 3]);
+    assert!(store.read_raw_config(&id, 1).is_ok());
+    assert!(store.read_raw_config(&id, 2).is_err());
+    assert!(store.read_raw_config(&id, 3).is_ok());
+}
+#[tokio::test]
+async fn reconnect_is_serialized_with_late_start_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = prepare_probe(&dir).await;
+    *rt.start_delay_ms.lock().unwrap() = 150;
+    let op = svc.connect(id.clone(), 1).await.unwrap();
+    tokio::task::yield_now().await;
+    assert_eq!(svc.get_snapshot().phase, ConnectionPhase::Starting);
+    *rt.start_delay_ms.lock().unwrap() = 0;
+    let (cancelled, restarted) = tokio::join!(biased;svc.cancel_operation(op),svc.connect(id,1));
+    cancelled.unwrap();
+    restarted.unwrap();
+    connected(&svc).await;
+    let new_sid = svc.get_snapshot().session_id.unwrap();
+    assert_eq!(rt.running_session.lock().unwrap().as_ref(), Some(&new_sid));
+    svc.disconnect(None).await.unwrap();
+}
+#[tokio::test]
+async fn recheck_preserves_active_session_and_disconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = prepare_probe(&dir).await;
+    svc.connect(id, 1).await.unwrap();
+    connected(&svc).await;
+    rt.residual_on_stop.lock().unwrap().push(RecoveryItem {
+        category: "ledger".into(),
+        identifier: "recovery.json".into(),
+        description: "probe".into(),
+        owned_by_session: true,
+        modified_externally: false,
+    });
+    let after = svc.recheck_recovery().await.unwrap();
+    assert_eq!(after.phase, ConnectionPhase::Connected);
+    assert_eq!(after.session_id, *rt.running_session.lock().unwrap());
+    assert_eq!(
+        svc.disconnect(None).await.unwrap().phase,
+        ConnectionPhase::RecoveryPending
+    );
+    assert!(rt.running_session.lock().unwrap().is_none());
+    rt.residual_on_stop.lock().unwrap().clear();
+    assert_eq!(
+        svc.recheck_recovery().await.unwrap().phase,
+        ConnectionPhase::Disconnected
+    );
+}
+#[tokio::test]
+async fn diagnostics_do_not_record_profile_or_node_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rt, id) = prepare_probe(&dir).await;
+    svc.connect(id, 1).await.unwrap();
+    connected(&svc).await;
+    svc.select_node(
+        svc.get_snapshot().session_id,
+        "节点 选择".into(),
+        "MARKER_NODE_731".into(),
+    )
+    .await
+    .unwrap();
+    for secret in ["MARKER_NODE_731", "PRIVATE_NAME_731"] {
+        assert!(!svc.export_sanitized_logs().contains(secret));
+        assert!(svc
+            .get_snapshot()
+            .logs
+            .iter()
+            .all(|l| !l.message.contains(secret)));
+    }
+    svc.disconnect(None).await.unwrap();
+}
+#[tokio::test]
+async fn live_revision_is_pinned_until_disconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rt, id) = prepare_probe(&dir).await;
+    svc.connect(id.clone(), 1).await.unwrap();
+    connected(&svc).await;
+    refresh(&svc, &id).await;
+    let snap = svc.get_snapshot();
+    assert_eq!(snap.running_profile.unwrap().revision, 1);
+    assert_eq!(snap.profiles[0].revision, 2);
+    assert_eq!(snap.profiles[0].last_good_revision, Some(1));
+    let stopped = svc.disconnect(None).await.unwrap();
+    assert!(stopped.running_profile.is_none());
+    assert_eq!(stopped.profiles[0].revision, 2);
+}
+
+#[tokio::test]
+async fn failed_index_commit_keeps_old_revision_and_candidate() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rt, id) = prepare_probe(&dir).await;
+    let p = svc.refresh_profile_preview(id.clone(), true).await.unwrap();
+    let st = svc
+        .stage_rules(p.preview_id, p.raw_sha256, true)
+        .await
+        .unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(dir.path().join("index.json"))
+        .unwrap();
+    assert!(svc
+        .commit_profile(st.staged_id.clone(), "probe".into(), Some(1), false)
+        .is_err());
+    assert_eq!(svc.get_snapshot().profiles[0].revision, 1);
+    let store = ProfileStore::new(dir.path().into()).unwrap();
+    assert!(store.read_raw_config(&id, 1).is_ok());
+    assert_eq!(store.load_index().unwrap().profiles[0].current_revision, 1);
+    drop(lock);
+    assert_eq!(
+        svc.commit_profile(st.staged_id, "probe".into(), Some(1), false)
+            .unwrap()
+            .revision,
+        2
+    );
+}
