@@ -32,8 +32,12 @@ $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
     $status = (git status --porcelain | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw '无法读取 Git 工作区状态。' }
     if (-not [string]::IsNullOrWhiteSpace($status)) {
-        throw "Working tree has uncommitted changes. Commit or stash them before releasing.`n$status"
+        if (!$DryRun) {
+            throw "请先提交需要发布的改动并保持工作区干净，再运行打包脚本。`n$status"
+        }
+        Write-Warning '存在未提交的改动。本次仅预览，正式发布前请先提交。'
     }
 
     $branch = (git rev-parse --abbrev-ref HEAD).Trim()
@@ -73,17 +77,27 @@ try {
         }
     }
 
+    if ([version]$nextVer -le [version]$currentVer -or ([version]$nextVer).ToString(3) -cne $nextVer) {
+        throw "请输入高于 $currentVer 的新版本号，格式为 X.Y.Z。"
+    }
     $tag = "v$nextVer"
     $existingTag = (git tag -l $tag | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw '无法查询本地 Git 标签。' }
     if ($existingTag -eq $tag) {
         throw "Git tag '$tag' already exists."
     }
 
     Write-Host "==> Preparing release $tag (current: v$currentVer, pubspec build: +$nextBuild)" -ForegroundColor Cyan
     if ($DryRun) {
-        Write-Host "[DryRun] Would bump Cargo.toml & pubspec.yaml to $nextVer (+$nextBuild), run tests, commit, tag $tag, build MSI, push, and publish CNB Release."
+        Write-Host "[DryRun] $currentVer -> $nextVer (+$nextBuild) | $branch -> $Remote | $tag"
+        Write-Host "计划执行版本同步、测试、MSI 打包与助手校验、提交、推送、发布和 CNB latest 核验。"
+        Write-Host "预计产物 dist/Chengliu-$nextVer-x64.msi 和 dist/SHA256SUMS.txt。本次未修改或发布任何文件。"
         return
     }
+
+    $remoteTag = git ls-remote --tags --refs $Remote "refs/tags/$tag"
+    if ($LASTEXITCODE -ne 0) { throw "无法查询远端 $Remote 的版本标签。" }
+    if ($remoteTag) { throw "远端已存在 $tag，请使用新版本号。" }
 
     # 1. Bump Cargo.toml and pubspec.yaml, and sync Cargo.lock workspace version.
     $utf8NoBom = [Text.UTF8Encoding]::new($false)
@@ -104,10 +118,7 @@ try {
     [IO.File]::WriteAllText($pubspecPath, $updatedPubspec, $utf8NoBom)
 
     & cargo update --workspace --offline
-    if ($LASTEXITCODE -ne 0) {
-        & cargo metadata --format-version 1 > $null
-        if ($LASTEXITCODE -ne 0) { throw 'Failed to synchronize Cargo.lock with new workspace version.' }
-    }
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to synchronize Cargo.lock with new workspace version.' }
 
     # 2. Run full verification suite before committing.
     if (-not $SkipTests) {
@@ -142,6 +153,7 @@ try {
 
     # 4. Commit version bump & create tag.
     git add Cargo.toml Cargo.lock apps/client/pubspec.yaml
+    if ($LASTEXITCODE -ne 0) { throw 'git add failed.' }
     git commit -m "chore(release): $tag"
     if ($LASTEXITCODE -ne 0) { throw 'git commit failed.' }
 
@@ -162,8 +174,10 @@ try {
         $pubParams['Body'] = $Notes
     }
     & (Join-Path $PSScriptRoot 'Publish-CnbRelease.ps1') @pubParams
+    & (Join-Path $PSScriptRoot 'Test-CnbRelease.ps1') -Tag $tag
 
     Write-Host "==> Release $tag completed successfully!" -ForegroundColor Green
+    Write-Host "    $root\dist\Chengliu-$nextVer-x64.msi"
 } finally {
     Pop-Location
 }

@@ -151,6 +151,14 @@ try {
     Assert-FileHash (Join-Path $payload 'chengliu_bridge.dll') $bridgeHash 'chengliu_bridge.dll'
     Assert-FileHash (Join-Path $payload 'chengliu-helper.exe') $helperHash 'chengliu-helper.exe'
 
+    # Flutter initially binds target/release. Rebind after replacing the helper
+    # with the target-specific x64 binary, before WiX reads the payload.
+    Invoke-BuildCommand 'pwsh.exe' @(
+        '-NoProfile', '-File', (Join-Path $repoRoot 'packaging/Set-HelperDigest.ps1'),
+        '-BundleDirectory', $payload
+    )
+    $runnerHash = (Get-FileHash -LiteralPath (Join-Path $payload 'chengliu.exe') -Algorithm SHA256).Hash
+
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     $vs = & $vswhere -latest -products '*' `
         -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.CMake.Project `
@@ -195,6 +203,7 @@ try {
     Invoke-BuildCommand $wix @(
         'msi', 'decompile', $stageMsi, '-x', $extracted, '-o', $verifyWxs
     )
+    Assert-FileHash (Join-Path $extracted 'File\ChengliuExecutable') $runnerHash 'MSI ChengliuExecutable'
     Assert-FileHash (Join-Path $extracted 'File\ChengliuBridgeDll') $bridgeHash 'MSI ChengliuBridgeDll'
     Assert-FileHash (Join-Path $extracted 'File\ChengliuHelperExe') $helperHash 'MSI ChengliuHelperExe'
     Assert-MsiShortcuts $verifyWxs

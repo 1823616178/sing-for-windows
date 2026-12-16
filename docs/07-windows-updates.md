@@ -15,7 +15,18 @@
 
 由于 CNB 官方云端节点仅提供 Linux 容器，而 Flutter Windows 桌面端与 WiX MSI 需在 Windows 环境编译，项目采用**云端官方 Linux CI 自动校验 + 本地提交/推送新版全自动打包上传 MSI** 的免运维方案（无需自建常驻 Runner）：
 
-### 方式一：一条命令完成升版本 → 测试 → 打包 MSI → 推送 → 发布 CNB Release（推荐）
+### 方式一　双击「build.cmd」（推荐）
+
+先提交本次要发布的改动，确保 `git status --short` 没有输出。在 Windows 上双击项目根目录的 [build.cmd](../build.cmd)，默认递增修订号，并将当前分支和新标签推送到 `origin`，上传到 CNB Releases。需要 PowerShell 7。双击运行会在结束时保留窗口，方便查看结果。
+
+也可以在项目根目录用 PowerShell 运行以下命令。预演允许工作区有改动，只显示计划，不构建、不推送、不上传。
+
+```powershell
+.\build.cmd -DryRun
+.\build.cmd -Version 0.3.0 -Notes "新增脱敏日志导出"
+```
+
+正式发布使用下方同一套 PowerShell 脚本。
 
 ```powershell
 # 自动递增修订号（如 0.2.0 -> 0.2.1）并全自动完成测试、打包与发布
@@ -25,7 +36,13 @@ pwsh -NoProfile -File packaging/Release-Version.ps1 -Bump patch
 pwsh -NoProfile -File packaging/Release-Version.ps1 -Version 0.3.0 -Notes "新增某某功能"
 ```
 
-脚本会自动同步更新 `Cargo.toml`、`Cargo.lock` 与 `apps/client/pubspec.yaml`，运行全部 Rust / Flutter 测试，打包 `dist/Chengliu-<version>-x64.msi` 与 `dist/SHA256SUMS.txt`，推送分支与 Tag，并**自动复用 Windows Git 凭据管理器中已保存的 CNB 令牌**发布到 CNB Releases。
+脚本会同步更新 `Cargo.toml`、`Cargo.lock` 与 `apps/client/pubspec.yaml`，运行 Rust 和 Flutter 检查，生成 `dist/Chengliu-<version>-x64.msi` 与 `dist/SHA256SUMS.txt`。提交版本号前，脚本会从 MSI 解包核对主程序、助手和桥接库，并检查主程序内置的助手 SHA-256。通过后推送分支与标签，复用 Windows Git 凭据管理器中已保存的 CNB 令牌发布。
+
+上传后脚本会通过客户端使用的 `latest` 接口检查标签和两个附件的 SHA-256。如果只有最后的核验失败，请保留本地 `dist`，用实际发布的标签单独重试核验，避免再次升版。
+
+```powershell
+pwsh -NoProfile -File packaging/Test-CnbRelease.ps1 -Tag v0.3.0
+```
 
 ### 方式二：推版本标签时由 Git `pre-push` Hook 自动打包并上传
 

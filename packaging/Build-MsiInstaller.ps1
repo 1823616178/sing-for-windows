@@ -212,6 +212,8 @@ if ($read -ne 8 -or ([BitConverter]::ToString($magic) -ne [BitConverter]::ToStri
     throw 'Generated MSI failed OLE header verification.'
 }
 
+& (Join-Path $PSScriptRoot 'Test-MsiPayload.ps1') -MsiPath $msiPath -WixPath $wixCmd.Source -ExpectedDirectory $stageDir
+
 $sha256 = (Get-FileHash -LiteralPath $msiPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $sumsPath = Join-Path $OutputDir 'SHA256SUMS.txt'
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
