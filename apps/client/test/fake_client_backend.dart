@@ -964,7 +964,10 @@ class FakeClientBackend implements ClientBackend {
 
   @override
   Future<AppSnapshot> clearLogs() async {
-    _snapshot = _snapshot.copyWith(logs: const []);
+    _snapshot = _snapshot.copyWith(
+      logs: const [],
+      startupDiagnostics: const [],
+    );
     return _snapshot;
   }
 

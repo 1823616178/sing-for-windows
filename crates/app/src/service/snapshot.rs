@@ -163,6 +163,7 @@ pub(super) fn build_snapshot(inner: &AppInner) -> AppSnapshot {
         upload_bps: inner.upload_bps,
         traffic_history: inner.traffic_history.iter().cloned().collect(),
         logs: inner.logs.iter().cloned().collect(),
+        startup_diagnostics: inner.startup_diagnostics.iter().cloned().collect(),
         last_error: inner.last_error.clone(),
         recovery_items: inner.recovery_items.clone(),
         recovery_checked_at_ms: inner.recovery_checked_at_ms,

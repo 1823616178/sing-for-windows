@@ -6,7 +6,7 @@ use chengliu_contract::{
     AppError, AppEvent, AppSnapshot, AppUpdateInfo, ConnectionPhase, CoreInfo, ErrorCode,
     ErrorStage, ImportPreview, LocalProxyRoutingMode, LogEntry, LogLevel, PlatformCapabilities,
     ProfileSourceKind, ProfileSummary, ProxyMode, ReachabilityState, RecoveryItem, RuleHashEntry,
-    RuleStageStatus, StageResult, StagedRuleFile, TrafficPoint, UserPreferences,
+    RuleStageStatus, StageResult, StagedRuleFile, StartupFailure, TrafficPoint, UserPreferences,
     DEFAULT_LOCAL_PROXY_PORT, MAX_LOG_ENTRIES, MAX_TRAFFIC_POINTS, MIN_LOCAL_PROXY_PORT,
 };
 use chengliu_core_dist::{
@@ -117,6 +117,7 @@ struct AppInner {
     upload_bps: Option<u64>,
     traffic_history: VecDeque<TrafficPoint>,
     logs: VecDeque<LogEntry>,
+    startup_diagnostics: VecDeque<LogEntry>,
     last_error: Option<AppError>,
     recovery_items: Vec<RecoveryItem>,
     recovery_checked_at_ms: Option<i64>,
@@ -171,6 +172,7 @@ pub struct AppService {
     events: broadcast::Sender<AppEvent>,
     lifecycle: Arc<tokio::sync::Mutex<()>>,
     portal_auth: tokio::sync::Mutex<()>,
+    startup_failures: Mutex<Vec<StartupFailure>>,
 }
 
 impl AppService {
@@ -214,8 +216,10 @@ impl AppService {
                 .trim_end_matches('/')
         );
         let (events, _) = broadcast::channel(256);
+        let failures = store.load_startup_failures();
+        let startup_diagnostics = logs::restore_failures(&failures);
         let mut inner = AppInner {
-            seq: 1,
+            seq: 1 + failures.len() as u64,
             coordinator: SessionCoordinator::default(),
             index,
             summaries,
@@ -234,7 +238,8 @@ impl AppService {
             download_bps: None,
             upload_bps: None,
             traffic_history: VecDeque::with_capacity(MAX_TRAFFIC_POINTS),
-            logs: VecDeque::with_capacity(MAX_LOG_ENTRIES),
+            logs: startup_diagnostics.clone(),
+            startup_diagnostics,
             last_error: None,
             recovery_items: Vec::new(),
             recovery_checked_at_ms: None,
@@ -253,6 +258,7 @@ impl AppService {
             events,
             lifecycle: Arc::default(),
             portal_auth: Default::default(),
+            startup_failures: Mutex::new(failures),
         });
         svc.push_log(LogLevel::Info, "客户端已初始化，本机状态已加载");
         Ok(svc)

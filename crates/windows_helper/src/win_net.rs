@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
-    FreeMibTable, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_INCLUDE_PREFIX, GetAdaptersAddresses,
-    GetExtendedTcpTable, GetIpForwardTable2, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_TABLE2,
-    MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    FreeMibTable, GetAdaptersAddresses, GetExtendedTcpTable, GetIpForwardTable2,
+    GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_INCLUDE_PREFIX, IP_ADAPTER_ADDRESSES_LH,
+    MIB_IPFORWARD_TABLE2, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC, SOCKADDR_IN};
@@ -230,10 +230,7 @@ fn list_adapters() -> Result<BTreeMap<u64, AdapterSnapshot>, AppError> {
         let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
         while !cur.is_null() {
             let a = &*cur;
-            let friendly_name = a
-                .FriendlyName
-                .to_string()
-                .unwrap_or_else(|_| String::new());
+            let friendly_name = a.FriendlyName.to_string().unwrap_or_else(|_| String::new());
             let luid = a.Luid.Value;
             let oper_up = a.OperStatus == IfOperStatusUp;
 
@@ -303,7 +300,11 @@ fn list_ipv4_routes_for_luid(target_luid: u64) -> Result<Vec<u8>, AppError> {
         let mut table_ptr: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
         let ret = GetIpForwardTable2(AF_INET, &mut table_ptr);
         if ret != NO_ERROR || table_ptr.is_null() {
-            return Ok(Vec::new());
+            return Err(AppError::new(
+                ErrorCode::Internal,
+                ErrorStage::Readiness,
+                "无法读取 TUN IPv4 路由表",
+            ));
         }
         let table = &*table_ptr;
         let rows = std::slice::from_raw_parts(table.Table.as_ptr(), table.NumEntries as usize);

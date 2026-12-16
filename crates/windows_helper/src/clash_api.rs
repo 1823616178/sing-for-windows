@@ -1,4 +1,4 @@
-use chengliu_contract::{AppError, ErrorCode, ErrorStage, LocalProxyRoutingMode};
+use chengliu_contract::{AppError, ErrorCode, ErrorStage, LocalProxyRoutingMode, ProbeIssue};
 use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Deserialize;
@@ -56,6 +56,18 @@ pub struct LiveTrafficState {
     pub upload_bps: AtomicU64,
 }
 
+fn classify_request(error: reqwest::Error) -> ProbeIssue {
+    if error.is_timeout() {
+        ProbeIssue::Timeout
+    } else if error.is_connect() {
+        ProbeIssue::Connect
+    } else if error.is_decode() {
+        ProbeIssue::InvalidResponse
+    } else {
+        ProbeIssue::Transport
+    }
+}
+
 impl ClashApiClient {
     pub fn new(port: u16, secret: String) -> Result<Self, AppError> {
         let http = reqwest::Client::builder()
@@ -110,39 +122,25 @@ impl ClashApiClient {
         (value > 0).then_some(value)
     }
 
-    pub async fn get_version(&self) -> Result<String, AppError> {
-        let url = format!("{}/version", self.base_url);
-        let resp = self
+    async fn read_control<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, ProbeIssue> {
+        let response = self
             .http
-            .get(&url)
+            .get(format!("{}/{path}", self.base_url))
             .bearer_auth(&self.secret)
             .send()
             .await
-            .map_err(|_| {
-                AppError::new(
-                    ErrorCode::ControlApiLost,
-                    ErrorStage::ControlApi,
-                    "无法连接本机内核控制接口",
-                )
-                .retryable(true)
-            })?;
-        if !resp.status().is_success() {
-            return Err(AppError::new(
-                ErrorCode::ControlApiLost,
-                ErrorStage::ControlApi,
-                format!(
-                    "控制接口 /version 返回异常状态码 ({})",
-                    resp.status().as_u16()
-                ),
-            ));
+            .map_err(classify_request)?;
+        if !response.status().is_success() {
+            return Err(ProbeIssue::Http(response.status().as_u16()));
         }
-        let val: serde_json::Value = resp.json().await.map_err(|_| {
-            AppError::new(
-                ErrorCode::ControlApiLost,
-                ErrorStage::ControlApi,
-                "控制接口 /version 响应格式无效",
-            )
-        })?;
+        response.json().await.map_err(classify_request)
+    }
+
+    pub async fn get_version(&self) -> Result<String, ProbeIssue> {
+        let val: serde_json::Value = self.read_control("version").await?;
         Ok(val
             .get("version")
             .and_then(|v| v.as_str())
@@ -151,45 +149,32 @@ impl ClashApiClient {
     }
 
     pub async fn get_selector(&self, group_tag: &str) -> Result<SelectorSnapshot, AppError> {
-        let url = format!("{}/proxies", self.base_url);
-        let resp = self
-            .http
-            .get(&url)
-            .bearer_auth(&self.secret)
-            .send()
-            .await
-            .map_err(|_| {
-                AppError::new(
-                    ErrorCode::ControlApiLost,
-                    ErrorStage::ControlApi,
-                    "读取节点选择组状态失败",
-                )
-                .retryable(true)
-            })?;
-        if !resp.status().is_success() {
-            return Err(AppError::new(
-                ErrorCode::ControlApiLost,
-                ErrorStage::ControlApi,
-                format!(
-                    "控制接口 /proxies 返回异常状态码 ({})",
-                    resp.status().as_u16()
-                ),
-            ));
-        }
-        let parsed: ProxiesResponse = resp.json().await.map_err(|_| {
-            AppError::new(
-                ErrorCode::ControlApiLost,
-                ErrorStage::ControlApi,
-                "控制接口 /proxies 响应格式无效",
-            )
-        })?;
-        let entry = parsed.proxies.get(group_tag).ok_or_else(|| {
-            AppError::new(
-                ErrorCode::SelectorMemberMissing,
-                ErrorStage::ControlApi,
-                format!("内核中未找到节点选择组 `{group_tag}`"),
-            )
-        })?;
+        self.probe_selector(group_tag).await.map_err(|issue| {
+            let code = if issue == ProbeIssue::SelectorMissing {
+                ErrorCode::SelectorMemberMissing
+            } else {
+                ErrorCode::ControlApiLost
+            };
+            let message = match issue {
+                ProbeIssue::SelectorMissing => "内核中未找到节点选择组".to_string(),
+                ProbeIssue::Http(status) => format!("控制接口 /proxies 返回异常状态码 ({status})"),
+                ProbeIssue::InvalidResponse => "控制接口 /proxies 响应格式无效".to_string(),
+                _ => "读取节点选择组状态失败".to_string(),
+            };
+            AppError::new(code, ErrorStage::ControlApi, message)
+                .retryable(code == ErrorCode::ControlApiLost)
+        })
+    }
+
+    pub(super) async fn probe_selector(
+        &self,
+        group_tag: &str,
+    ) -> Result<SelectorSnapshot, ProbeIssue> {
+        let parsed: ProxiesResponse = self.read_control("proxies").await?;
+        let entry = parsed
+            .proxies
+            .get(group_tag)
+            .ok_or(ProbeIssue::SelectorMissing)?;
         let active_node = entry.now.clone().unwrap_or_default();
         Ok(SelectorSnapshot {
             group_tag: group_tag.to_string(),
@@ -280,7 +265,10 @@ impl ClashApiClient {
             return Err(AppError::new(
                 ErrorCode::ControlApiLost,
                 ErrorStage::ControlApi,
-                format!("控制接口 /configs 返回异常状态码 ({})", resp.status().as_u16()),
+                format!(
+                    "控制接口 /configs 返回异常状态码 ({})",
+                    resp.status().as_u16()
+                ),
             ));
         }
         let parsed: ConfigsResponse = resp.json().await.map_err(|_| {
@@ -423,6 +411,40 @@ pub fn encode_group_segment(group_tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn startup_probes_return_only_typed_issues() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api =
+            ClashApiClient::new(listener.local_addr().unwrap().port(), "demo".into()).unwrap();
+        let task = tokio::spawn(async move {
+            for (status, body) in [
+                ("403 Forbidden", "private-response"),
+                ("200 OK", "invalid-json"),
+                ("200 OK", r#"{"proxies":{"private-node":{}}}"#),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 4096];
+                let _ = stream.read(&mut buf).await.unwrap();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        assert_eq!(api.get_version().await.unwrap_err(), ProbeIssue::Http(403));
+        assert_eq!(
+            api.get_version().await.unwrap_err(),
+            ProbeIssue::InvalidResponse
+        );
+        assert_eq!(
+            api.probe_selector("expected").await.unwrap_err(),
+            ProbeIssue::SelectorMissing
+        );
+        task.await.unwrap();
+    }
 
     #[tokio::test]
     async fn reads_encoded_clash_delay_over_loopback() {

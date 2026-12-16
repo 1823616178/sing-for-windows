@@ -326,6 +326,13 @@ class LogEntry {
     String two(int v) => v.toString().padLeft(2, '0');
     return '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
   }
+
+  String get formattedDate => DateTime.fromMillisecondsSinceEpoch(
+    timestampMs,
+  ).toIso8601String().split('T').first;
+
+  String get details =>
+      '$formattedDate $formattedTime [${level.code}]\n$message';
 }
 
 class TrafficPoint {
@@ -846,6 +853,7 @@ class AppSnapshot {
     this.uploadBps,
     required this.trafficHistory,
     required this.logs,
+    this.startupDiagnostics = const [],
     this.lastError,
     required this.recoveryItems,
     this.recoveryCheckedAtMs,
@@ -878,6 +886,7 @@ class AppSnapshot {
   final int? uploadBps;
   final List<TrafficPoint> trafficHistory;
   final List<LogEntry> logs;
+  final List<LogEntry> startupDiagnostics;
   final ClientError? lastError;
   final List<RecoveryItem> recoveryItems;
   final int? recoveryCheckedAtMs;
@@ -938,6 +947,7 @@ class AppSnapshot {
     int? uploadBps,
     List<TrafficPoint>? trafficHistory,
     List<LogEntry>? logs,
+    List<LogEntry>? startupDiagnostics,
     AppUpdateInfo? appUpdate,
     UserPreferences? preferences,
   }) => AppSnapshot(
@@ -964,6 +974,7 @@ class AppSnapshot {
     uploadBps: uploadBps ?? this.uploadBps,
     trafficHistory: trafficHistory ?? this.trafficHistory,
     logs: logs ?? this.logs,
+    startupDiagnostics: startupDiagnostics ?? this.startupDiagnostics,
     lastError: lastError,
     recoveryItems: recoveryItems,
     recoveryCheckedAtMs: recoveryCheckedAtMs,
@@ -1009,6 +1020,9 @@ class AppSnapshot {
         .map((e) => TrafficPoint.fromJson(e as Map<String, dynamic>))
         .toList(growable: false),
     logs: ((j['logs'] as List?) ?? const [])
+        .map((e) => LogEntry.fromJson(e as Map<String, dynamic>))
+        .toList(growable: false),
+    startupDiagnostics: ((j['startup_diagnostics'] as List?) ?? const [])
         .map((e) => LogEntry.fromJson(e as Map<String, dynamic>))
         .toList(growable: false),
     lastError: j['last_error'] is Map<String, dynamic>

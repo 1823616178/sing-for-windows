@@ -86,6 +86,61 @@ pub enum ErrorCode {
     Internal,
 }
 
+// Only closed enums and numbers cross the diagnostic boundary. Never attach
+// raw HTTP bodies, node tags, URLs, process output or configuration strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeIssue {
+    Timeout,
+    Connect,
+    Transport,
+    Http(u16),
+    InvalidResponse,
+    SelectorMissing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadinessStep {
+    ControlPort,
+    PortLookup,
+    PortConflict,
+    Version(ProbeIssue),
+    Selector(ProbeIssue),
+    NetworkQuery,
+    AdapterMissing,
+    AdapterDown,
+    RouteMissing,
+    MixedPort,
+    MixedPortConflict,
+    MixedPortLookup,
+    ReadMode,
+    SetMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadinessReport {
+    pub step: ReadinessStep,
+    pub elapsed_ms: u64,
+    pub attempts: u32,
+    pub port_ready_ms: Option<u64>,
+    pub api_ready_ms: Option<u64>,
+    pub exited: bool,
+    pub warnings: u32,
+    pub errors: u32,
+}
+
+pub const MAX_STARTUP_FAILURES: usize = 20;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupFailure {
+    pub timestamp_ms: i64,
+    pub mode: ProxyMode,
+    pub stage: ErrorStage,
+    pub code: ErrorCode,
+    pub report: Option<ReadinessReport>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
 #[error("[{code:?}@{stage:?}] {user_message}")]
 pub struct AppError {
@@ -94,6 +149,8 @@ pub struct AppError {
     pub field_path: Option<String>,
     pub retryable: bool,
     pub user_message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<Box<ReadinessReport>>,
 }
 
 impl AppError {
@@ -104,7 +161,13 @@ impl AppError {
             field_path: None,
             retryable: false,
             user_message: user_message.into(),
+            readiness: None,
         }
+    }
+
+    pub fn with_readiness(mut self, report: ReadinessReport) -> Self {
+        self.readiness = Some(Box::new(report));
+        self
     }
 
     pub fn with_field(mut self, field_path: impl Into<String>) -> Self {
@@ -177,8 +240,7 @@ pub enum UpdateCheckStatus {
     Error,
 }
 
-pub const DEFAULT_RELEASE_PAGE_URL: &str =
-    "https://cnb.cool/kakusun/sing-box-windows/-/releases";
+pub const DEFAULT_RELEASE_PAGE_URL: &str = "https://cnb.cool/kakusun/sing-box-windows/-/releases";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppUpdateInfo {
@@ -534,6 +596,9 @@ pub struct AppSnapshot {
     pub upload_bps: Option<u64>,
     pub traffic_history: Vec<TrafficPoint>,
     pub logs: Vec<LogEntry>,
+    /// Most recent startup failures, independent of runtime log rotation.
+    #[serde(default)]
+    pub startup_diagnostics: Vec<LogEntry>,
     pub last_error: Option<AppError>,
     pub recovery_items: Vec<RecoveryItem>,
     pub recovery_checked_at_ms: Option<i64>,

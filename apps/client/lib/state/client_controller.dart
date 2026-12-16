@@ -138,6 +138,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   Timer? _streamRetry;
   int _failures = 0;
   List<LogEntry>? pausedLogs;
+  List<LogEntry>? pausedStartupDiagnostics;
   Timer? _toastTimer;
   Timer? _reconnect;
   Timer? _cooldown;
@@ -417,6 +418,9 @@ class ClientController extends StateNotifier<ClientUiState> {
 
   void togglePauseLogScroll() {
     pausedLogs = state.pauseLogScroll ? null : state.snapshot.logs;
+    pausedStartupDiagnostics = state.pauseLogScroll
+        ? null
+        : state.snapshot.startupDiagnostics;
     state = state.copyWith(pauseLogScroll: pausedLogs != null);
   }
 
@@ -982,8 +986,14 @@ class ClientController extends StateNotifier<ClientUiState> {
       if (!mounted) return;
       if (state.pauseLogScroll) togglePauseLogScroll();
       _acceptSnapshot(snap);
-    } catch (_) {
-      if (mounted) showToast('清空日志失败，请重试');
+      showToast('已清空运行日志和本机启动诊断');
+    } catch (e) {
+      if (!mounted) return;
+      showToast(
+        e is ClientError && e.code == 'storage'
+            ? '无法删除本机启动诊断，日志已保留。请检查文件占用或权限后重试'
+            : '清空日志失败，请重试',
+      );
     }
   }
 

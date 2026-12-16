@@ -1,4 +1,5 @@
 use super::*;
+use chengliu_contract::{ReadinessReport, ReadinessStep};
 
 impl HelperController {
     #[allow(clippy::too_many_arguments)]
@@ -251,7 +252,19 @@ impl HelperController {
 
             // 8. Wait for readiness: process alive + TCP port owner PID + Clash API + (TUN or mixed port).
             let clash = ClashApiClient::new(port, secret)?;
-            let deadline = Instant::now() + STARTUP_READINESS_TIMEOUT;
+            let started = Instant::now();
+            let deadline = started + STARTUP_READINESS_TIMEOUT;
+            let elapsed_ms = || started.elapsed().as_millis() as u64;
+            let mut report = ReadinessReport {
+                step: ReadinessStep::ControlPort,
+                elapsed_ms: 0,
+                attempts: 0,
+                port_ready_ms: None,
+                api_ready_ms: None,
+                exited: false,
+                warnings: 0,
+                errors: 0,
+            };
             let mut port_verified = false;
             let mut api_snapshot = None;
             let mut tun_luid = None;
@@ -263,11 +276,17 @@ impl HelperController {
                 if !process.is_alive() {
                     break;
                 }
+                report.attempts += 1;
                 if !port_verified {
                     match verify_loopback_tcp_port_owner(port, kernel_pid) {
-                        Ok(true) => port_verified = true,
+                        Ok(true) => {
+                            port_verified = true;
+                            report.port_ready_ms = Some(elapsed_ms());
+                        }
                         Ok(false) => {
+                            report.step = ReadinessStep::ControlPort;
                             if is_port_bound_by_other(port, kernel_pid) {
+                                report.step = ReadinessStep::PortConflict;
                                 port_conflict = true;
                                 break;
                             }
@@ -275,6 +294,7 @@ impl HelperController {
                             continue;
                         }
                         Err(_) => {
+                            report.step = ReadinessStep::PortLookup;
                             tokio::time::sleep(Duration::from_millis(120)).await;
                             continue;
                         }
@@ -282,9 +302,16 @@ impl HelperController {
                 }
 
                 // Only send Bearer secret AFTER port ownership by kernel_pid is proven!
-                if api_snapshot.is_none() && clash.get_version().await.is_ok() {
-                    if let Ok(sel) = clash.get_selector(&materialized.selector_tag).await {
-                        api_snapshot = Some(sel);
+                if api_snapshot.is_none() {
+                    match clash.get_version().await {
+                        Err(issue) => report.step = ReadinessStep::Version(issue),
+                        Ok(_) => match clash.probe_selector(&materialized.selector_tag).await {
+                            Err(issue) => report.step = ReadinessStep::Selector(issue),
+                            Ok(sel) => {
+                                api_snapshot = Some(sel);
+                                report.api_ready_ms = Some(elapsed_ms());
+                            }
+                        },
                     }
                 }
 
@@ -294,10 +321,18 @@ impl HelperController {
                             if test_no_tun {
                                 break;
                             }
-                            if let Ok(tun) =
-                                check_tun_ready(effective_adapter_name.as_deref(), &baseline)
-                            {
-                                if tun.adapter_present && tun.adapter_up && tun.route_present {
+                            match check_tun_ready(effective_adapter_name.as_deref(), &baseline) {
+                                Err(_) => report.step = ReadinessStep::NetworkQuery,
+                                Ok(tun) if !tun.adapter_present => {
+                                    report.step = ReadinessStep::AdapterMissing
+                                }
+                                Ok(tun) if !tun.adapter_up => {
+                                    report.step = ReadinessStep::AdapterDown
+                                }
+                                Ok(tun) if !tun.route_present => {
+                                    report.step = ReadinessStep::RouteMissing
+                                }
+                                Ok(tun) => {
                                     tun_luid = tun.adapter_luid;
                                     break;
                                 }
@@ -308,20 +343,24 @@ impl HelperController {
                                 match verify_loopback_tcp_port_owner(local_proxy_port, kernel_pid) {
                                     Ok(true) => mixed_port_verified = true,
                                     Ok(false) => {
+                                        report.step = ReadinessStep::MixedPort;
                                         if is_port_bound_by_other(local_proxy_port, kernel_pid) {
+                                            report.step = ReadinessStep::MixedPortConflict;
                                             break;
                                         }
                                     }
-                                    Err(_) => {}
+                                    Err(_) => report.step = ReadinessStep::MixedPortLookup,
                                 }
                             }
                             if mixed_port_verified && confirmed_routing_mode.is_none() {
+                                report.step = ReadinessStep::ReadMode;
                                 if let Ok(current_mode) = clash.get_mode().await {
                                     if current_mode == Some(routing_mode) {
                                         confirmed_routing_mode = Some(routing_mode);
-                                    } else if let Ok(switched) = clash.set_mode(routing_mode).await
-                                    {
-                                        confirmed_routing_mode = Some(switched);
+                                    } else {
+                                        report.step = ReadinessStep::SetMode;
+                                        confirmed_routing_mode =
+                                            clash.set_mode(routing_mode).await.ok();
                                     }
                                 }
                             }
@@ -431,7 +470,15 @@ impl HelperController {
                 });
             }
 
-            let died_early = !process.is_alive();
+            report.exited = !process.is_alive();
+            report.elapsed_ms = elapsed_ms();
+            for level in process.drain_logs() {
+                match level.as_str() {
+                    "WARN" => report.warnings += 1,
+                    "ERROR" => report.errors += 1,
+                    _ => {}
+                }
+            }
             process.stop(GRACEFUL_STOP_TIMEOUT);
             let _ = fs::remove_file(&runtime_config_path);
             let restored = test_no_tun
@@ -443,21 +490,35 @@ impl HelperController {
                     ErrorCode::RecoveryPending,
                     ErrorStage::Recovery,
                     "启动失败，请重新核查网络恢复",
-                ));
+                )
+                .with_readiness(report));
             }
             if port_conflict {
-                last_err = Some(AppError::new(
-                    ErrorCode::PortConflict,
-                    ErrorStage::Readiness,
-                    "本机控制端口被占用，正在重新分配端口",
-                ));
+                last_err = Some(
+                    AppError::new(
+                        ErrorCode::PortConflict,
+                        ErrorStage::Readiness,
+                        "连续分配本机控制端口冲突，请稍后重试",
+                    )
+                    .with_readiness(report)
+                    .retryable(true),
+                );
                 continue;
             }
             remove_dir_forcing_writable(&session_dir);
             if !session_dir.exists() {
                 let _ = self.remove_ledger();
             }
-            let msg = if died_early {
+            if report.step == ReadinessStep::MixedPortConflict {
+                return Err(AppError::new(
+                    ErrorCode::PortConflict,
+                    ErrorStage::Readiness,
+                    "启动期间本地代理端口被其他程序占用，请在设置中更换端口后重试",
+                )
+                .with_readiness(report)
+                .retryable(true));
+            }
+            let msg = if report.exited {
                 "内核在就绪前异常退出"
             } else if api_snapshot.is_none() {
                 "内核控制接口未在预期时间内响应，已停止本次连接"
@@ -470,6 +531,7 @@ impl HelperController {
             };
             return Err(
                 AppError::new(ErrorCode::ReadinessTimeout, ErrorStage::Readiness, msg)
+                    .with_readiness(report)
                     .retryable(true),
             );
         }

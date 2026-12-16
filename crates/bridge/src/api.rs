@@ -462,7 +462,7 @@ pub async fn update_preferences(prefs_json: String) -> Result<String, String> {
 
 pub async fn clear_logs() -> Result<String, String> {
     let svc = get_service()?;
-    serialize_ok(&svc.clear_logs())
+    serialize_ok(&svc.clear_logs().map_err(serialize_err)?)
 }
 
 pub async fn export_sanitized_logs() -> Result<String, String> {

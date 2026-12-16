@@ -1,6 +1,7 @@
 use crate::dpapi::{protect_current_user, unprotect_current_user};
 use chengliu_contract::{
-    AppError, ErrorCode, ErrorStage, ProfileSourceKind, RuleHashEntry, UserPreferences,
+    AppError, ErrorCode, ErrorStage, ProfileSourceKind, RuleHashEntry, StartupFailure,
+    UserPreferences, MAX_STARTUP_FAILURES,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -150,6 +151,45 @@ impl ProfileStore {
             )
         })?;
         atomic_write(&self.index_path(), &bytes)
+    }
+
+    /// Only typed startup failures are persisted. Kernel output and arbitrary
+    /// AppError messages cannot be supplied to this writer.
+    pub fn load_startup_failures(&self) -> Vec<StartupFailure> {
+        use std::io::Read;
+        let Ok(file) = fs::File::open(self.root().join("startup-failures.json")) else {
+            return Vec::new();
+        };
+        let mut failures: Vec<StartupFailure> =
+            serde_json::from_reader(file.take(64 * 1024)).unwrap_or_default();
+        failures.truncate(MAX_STARTUP_FAILURES);
+        failures.retain(|failure| (0..=253402300799999).contains(&failure.timestamp_ms));
+        failures
+    }
+
+    pub fn save_startup_failures(&self, failures: &[StartupFailure]) -> Result<(), AppError> {
+        let path = self.root().join("startup-failures.json");
+        if failures.is_empty() {
+            return match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(_) => Err(AppError::new(
+                    ErrorCode::Storage,
+                    ErrorStage::Storage,
+                    "无法删除启动诊断记录",
+                )),
+            };
+        }
+        let bytes =
+            serde_json::to_vec_pretty(&failures[..failures.len().min(MAX_STARTUP_FAILURES)])
+                .map_err(|_| {
+                    AppError::new(
+                        ErrorCode::Storage,
+                        ErrorStage::Storage,
+                        "无法保存启动诊断记录",
+                    )
+                })?;
+        atomic_write(&path, &bytes)
     }
 
     pub fn load_preferences(&self) -> UserPreferences {

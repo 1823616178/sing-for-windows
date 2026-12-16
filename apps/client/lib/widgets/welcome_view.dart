@@ -249,8 +249,8 @@ class _BrandColumn extends StatelessWidget {
         const SizedBox(height: 14),
         const _FeatureItem(
           icon: LucideIcons.hardDrive,
-          title: '纯内存日志 · 零盘刷写',
-          subtitle: '运行事件常驻内存环形队列，禁止内核落盘刷写 SSD',
+          title: '本地启动诊断',
+          subtitle: '仅在本机保存最近 20 次启动失败的脱敏记录，可随时清空',
         ),
         if (snap.capabilities.canInstallCore) ...[
           const SizedBox(height: 24),

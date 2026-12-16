@@ -230,5 +230,145 @@ async fn cancel_during_tun_authorization_prevents_start() {
     assert_eq!(svc.get_snapshot().phase, ConnectionPhase::AwaitingElevation);
     let cancelled = svc.cancel_operation(op).await.unwrap();
     assert_eq!(cancelled.phase, ConnectionPhase::Disconnected);
+    assert!(cancelled.startup_diagnostics.is_empty());
     assert!(rt.running_session.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn missing_config_records_preflight_failure_before_helper_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = setup_service(&dir).await;
+    let store = ProfileStore::new(dir.path().into()).unwrap();
+    store.delete_profile_files(&id);
+    let err = svc.connect(id.clone(), 1).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::ProfileNotFound);
+    assert!(rt.running_session.lock().unwrap().is_none());
+    let snap = svc.get_snapshot();
+    assert_eq!(snap.phase, ConnectionPhase::Failed);
+    assert_eq!(snap.last_error, Some(err));
+    assert!(snap.operation_id.is_none());
+    assert_eq!(snap.startup_diagnostics, &snap.logs[..1]);
+    let msg = &snap.logs[0].message;
+    assert!(msg.contains("本地代理启动失败"));
+    assert!(msg.contains("重新导入或同步配置"));
+    assert!(!msg.contains(&id));
+    assert_eq!(store.load_startup_failures().len(), 1);
+}
+
+#[tokio::test]
+async fn failed_start_restores_only_typed_diagnostics_and_clears_history() {
+    use chengliu_contract::{
+        AppError, ErrorStage, HelperResponse, ProbeIssue, ReadinessReport, ReadinessStep,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = setup_service(&dir).await;
+    svc.update_preferences(UserPreferences {
+        proxy_mode: ProxyMode::Tun,
+        ..Default::default()
+    })
+    .unwrap();
+    let error = AppError::new(
+        ErrorCode::ReadinessTimeout,
+        ErrorStage::Readiness,
+        "sensitive-node https://private.invalid/?token=test-secret",
+    )
+    .with_readiness(ReadinessReport {
+        step: ReadinessStep::Selector(ProbeIssue::Http(403)),
+        elapsed_ms: 20150,
+        attempts: 9,
+        port_ready_ms: Some(240),
+        api_ready_ms: None,
+        exited: false,
+        warnings: 1,
+        errors: 2,
+    });
+    let wire = serde_json::to_vec(&HelperResponse::Error { error }).unwrap();
+    let HelperResponse::Error { error } = serde_json::from_slice(&wire).unwrap() else {
+        unreachable!()
+    };
+    *rt.fail_start.lock().unwrap() = Some(error);
+    svc.connect(id, 1).await.unwrap();
+    let path = dir.path().join("startup-failures.json");
+    timeout(Duration::from_secs(3), async {
+        while !path.exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stored = std::fs::read_to_string(&path).unwrap();
+    let live = svc.export_sanitized_logs();
+    let reopen = || {
+        AppService::new(
+            ProfileStore::new(dir.path().to_path_buf()).unwrap(),
+            Arc::new(FakeKernelRuntime::new()),
+            AppConfig::default(),
+        )
+        .unwrap()
+    };
+    let restored = reopen();
+    let diagnostics = restored.get_snapshot().startup_diagnostics;
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(
+        diagnostics[0].message,
+        svc.get_snapshot().startup_diagnostics[0].message
+    );
+    let history = restored.export_sanitized_logs();
+    for text in [&stored, &live, &history] {
+        for secret in ["sensitive-node", "private.invalid", "test-secret"] {
+            assert!(!text.contains(secret));
+        }
+    }
+    for text in [&live, &history] {
+        for part in [
+            "TUN 启动失败",
+            "/proxies HTTP 403",
+            "20150 ms",
+            "9 次",
+            "240 ms",
+            "2 条错误",
+        ] {
+            assert!(text.contains(part), "{part} missing from {text}");
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let before = restored.get_snapshot();
+        assert_eq!(restored.clear_logs().unwrap_err().code, ErrorCode::Storage);
+        assert_eq!(restored.get_snapshot(), before);
+        drop(locked);
+    }
+    let cleared = restored.clear_logs().unwrap();
+    assert!(cleared.logs.is_empty() && cleared.startup_diagnostics.is_empty());
+    assert!(!path.exists());
+    assert!(!reopen()
+        .export_sanitized_logs()
+        .contains("ReadinessTimeout"));
+}
+
+#[test]
+fn diagnostic_history_is_bounded_and_tolerates_invalid_data() {
+    use chengliu_contract::{ErrorStage, StartupFailure, MAX_STARTUP_FAILURES};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(dir.path().to_path_buf()).unwrap();
+    let rows: Vec<_> = (1..=30)
+        .rev()
+        .map(|timestamp_ms| StartupFailure {
+            timestamp_ms,
+            mode: ProxyMode::Tun,
+            stage: ErrorStage::Readiness,
+            code: ErrorCode::ReadinessTimeout,
+            report: None,
+        })
+        .collect();
+    store.save_startup_failures(&rows).unwrap();
+    assert_eq!(store.load_startup_failures(), &rows[..MAX_STARTUP_FAILURES]);
+    std::fs::write(dir.path().join("startup-failures.json"), b"broken").unwrap();
+    assert!(store.load_startup_failures().is_empty());
 }

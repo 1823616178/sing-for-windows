@@ -35,128 +35,20 @@ impl AppService {
                 return Ok(op_id);
             }
 
-            let rec = inner
-                .index
-                .profiles
-                .iter()
-                .find(|p| p.id == profile_id)
-                .cloned();
-            let Some(rec) = rec else {
-                inner.coordinator.mark_failed(Some(&op_id), false);
-                return Err(AppError::new(
-                    ErrorCode::ProfileNotFound,
-                    ErrorStage::Launch,
-                    "未找到要连接的配置",
-                ));
-            };
-
-            if rec.current_revision != expected_revision {
-                inner.coordinator.mark_failed(Some(&op_id), false);
-                return Err(AppError::new(
-                    ErrorCode::RevisionConflict,
-                    ErrorStage::Launch,
-                    "配置版本已变更，请确认后再连接",
-                ));
-            }
-
-            let Some(rev_rec) = rec
-                .revisions
-                .iter()
-                .find(|r| r.revision == expected_revision)
-                .cloned()
-            else {
-                inner.coordinator.mark_failed(Some(&op_id), false);
-                return Err(AppError::new(
-                    ErrorCode::ProfileNotFound,
-                    ErrorStage::Launch,
-                    "未找到指定配置修订记录",
-                ));
-            };
-
-            if !rev_rec.rules_ready || !rev_rec.check_passed {
-                inner.coordinator.mark_failed(Some(&op_id), false);
-                return Err(AppError::new(
-                    ErrorCode::WhitelistBlocked,
-                    ErrorStage::Check,
-                    "该配置版本尚未完成规则快照和内核检查",
-                ));
-            }
-
-            let raw_bytes = self
-                .store
-                .read_raw_config(&profile_id, expected_revision)
-                .inspect_err(|_e| {
-                    inner.coordinator.mark_failed(Some(&op_id), false);
-                })?;
-
-            let handoff_path = self
-                .store
-                .write_ephemeral_handoff_file(&format!("raw-{new_sid}.json"), &raw_bytes)
-                .inspect_err(|_e| {
-                    inner.coordinator.mark_failed(Some(&op_id), false);
-                })?;
-
-            let mut staged_rules = Vec::with_capacity(rev_rec.rule_hashes.len());
-            for rh in &rev_rec.rule_hashes {
-                let p = self.store.staged_rule_path(&rh.sha256);
-                if !p.is_file() {
-                    let _ = fs::remove_file(&handoff_path);
-                    inner.coordinator.mark_failed(Some(&op_id), false);
-                    return Err(AppError::new(
-                        ErrorCode::RuleSetPartialFailure,
-                        ErrorStage::RuleStage,
-                        format!("本地缺少规则集 `{}` 的缓存快照，请重新准备规则", rh.tag),
-                    ));
-                }
-                staged_rules.push(StagedRuleFile {
-                    tag: rh.tag.clone(),
-                    format: "binary".to_string(),
-                    staged_path: p.to_string_lossy().into_owned(),
-                    expected_sha256: rh.sha256.clone(),
-                    expected_size: rh.size_bytes,
-                });
-            }
-
-            let manifest = current_manifest();
-            let staged_zip = self.store.core_zip_staging_path(manifest.zip_name);
-            let staged_core = staged_zip
-                .is_file()
-                .then(|| crate::runtime_trait::StagedCore {
-                    zip_path: staged_zip,
-                    sha256: manifest.zip_sha256.to_string(),
-                    version: manifest.version.to_string(),
-                    arch: manifest.arch.to_string(),
-                });
-
-            inner.running = saved_summary(&inner, &rec);
-            inner.last_error = None;
-            let local_proxy_port = if inner.preferences.local_proxy_port < MIN_LOCAL_PROXY_PORT {
-                DEFAULT_LOCAL_PROXY_PORT
-            } else {
-                inner.preferences.local_proxy_port
-            };
-            let args = StartSessionArgs {
-                session_id: new_sid,
-                profile_id: profile_id.clone(),
-                revision: expected_revision,
-                core_version: rev_rec.core_version.clone(),
-                raw_config_path: handoff_path,
-                raw_config_sha256: rev_rec.raw_sha256.clone(),
-                staged_rules,
-                preferred_node: rec.preferred_node.clone(),
-                proxy_mode: inner.preferences.proxy_mode,
-                routing_mode: inner.preferences.local_proxy_routing_mode,
-                local_proxy_port,
-                auto_set_system_proxy: inner.preferences.auto_set_system_proxy,
-                bypass_local_addresses: inner.preferences.bypass_local_addresses,
-                trusted_rule_origin: portal_trusted_origin(
-                    rec.source_kind,
-                    rec.source_host.as_deref(),
-                    rec.source_is_http,
-                ),
-                test_no_tun: self.cfg.test_no_tun,
-                staged_core,
-            };
+            let args =
+                match self.prepare_start_args(&mut inner, profile_id, expected_revision, new_sid) {
+                    Ok(args) => args,
+                    Err(err) => {
+                        let mode = inner.preferences.proxy_mode;
+                        inner.coordinator.mark_failed(Some(&op_id), false);
+                        inner.last_error = Some(err.clone());
+                        // Recording acquires the log lock and performs disk I/O.
+                        drop(inner);
+                        self.record_start_failure(mode, &err);
+                        self.emit_snapshot();
+                        return Err(err);
+                    }
+                };
             (op_id, args)
         };
 
@@ -179,11 +71,130 @@ impl AppService {
         Ok(op_id)
     }
 
+    fn prepare_start_args(
+        &self,
+        inner: &mut AppInner,
+        profile_id: String,
+        expected_revision: u64,
+        new_sid: String,
+    ) -> Result<StartSessionArgs, AppError> {
+        let rec = inner
+            .index
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .cloned();
+        let Some(rec) = rec else {
+            return Err(AppError::new(
+                ErrorCode::ProfileNotFound,
+                ErrorStage::Launch,
+                "未找到要连接的配置",
+            ));
+        };
+
+        if rec.current_revision != expected_revision {
+            return Err(AppError::new(
+                ErrorCode::RevisionConflict,
+                ErrorStage::Launch,
+                "配置版本已变更，请确认后再连接",
+            ));
+        }
+
+        let Some(rev_rec) = rec
+            .revisions
+            .iter()
+            .find(|r| r.revision == expected_revision)
+            .cloned()
+        else {
+            return Err(AppError::new(
+                ErrorCode::ProfileNotFound,
+                ErrorStage::Launch,
+                "未找到指定配置修订记录",
+            ));
+        };
+
+        if !rev_rec.rules_ready || !rev_rec.check_passed {
+            return Err(AppError::new(
+                ErrorCode::WhitelistBlocked,
+                ErrorStage::Check,
+                "该配置版本尚未完成规则快照和内核检查",
+            ));
+        }
+
+        let raw_bytes = self.store.read_raw_config(&profile_id, expected_revision)?;
+
+        let handoff_path = self
+            .store
+            .write_ephemeral_handoff_file(&format!("raw-{new_sid}.json"), &raw_bytes)?;
+
+        let mut staged_rules = Vec::with_capacity(rev_rec.rule_hashes.len());
+        for rh in &rev_rec.rule_hashes {
+            let p = self.store.staged_rule_path(&rh.sha256);
+            if !p.is_file() {
+                let _ = fs::remove_file(&handoff_path);
+                return Err(AppError::new(
+                    ErrorCode::RuleSetPartialFailure,
+                    ErrorStage::RuleStage,
+                    "本地缺少规则集的缓存快照，请重新准备规则",
+                ));
+            }
+            staged_rules.push(StagedRuleFile {
+                tag: rh.tag.clone(),
+                format: "binary".to_string(),
+                staged_path: p.to_string_lossy().into_owned(),
+                expected_sha256: rh.sha256.clone(),
+                expected_size: rh.size_bytes,
+            });
+        }
+
+        let manifest = current_manifest();
+        let staged_zip = self.store.core_zip_staging_path(manifest.zip_name);
+        let staged_core = staged_zip
+            .is_file()
+            .then(|| crate::runtime_trait::StagedCore {
+                zip_path: staged_zip,
+                sha256: manifest.zip_sha256.to_string(),
+                version: manifest.version.to_string(),
+                arch: manifest.arch.to_string(),
+            });
+
+        inner.running = saved_summary(inner, &rec);
+        inner.last_error = None;
+        let local_proxy_port = if inner.preferences.local_proxy_port < MIN_LOCAL_PROXY_PORT {
+            DEFAULT_LOCAL_PROXY_PORT
+        } else {
+            inner.preferences.local_proxy_port
+        };
+        Ok(StartSessionArgs {
+            session_id: new_sid,
+            profile_id,
+            revision: expected_revision,
+            core_version: rev_rec.core_version.clone(),
+            raw_config_path: handoff_path,
+            raw_config_sha256: rev_rec.raw_sha256.clone(),
+            staged_rules,
+            preferred_node: rec.preferred_node.clone(),
+            proxy_mode: inner.preferences.proxy_mode,
+            routing_mode: inner.preferences.local_proxy_routing_mode,
+            local_proxy_port,
+            auto_set_system_proxy: inner.preferences.auto_set_system_proxy,
+            bypass_local_addresses: inner.preferences.bypass_local_addresses,
+            trusted_rule_origin: portal_trusted_origin(
+                rec.source_kind,
+                rec.source_host.as_deref(),
+                rec.source_is_http,
+            ),
+            test_no_tun: self.cfg.test_no_tun,
+            staged_core,
+        })
+    }
+
     async fn execute_connect_flow(self: &Arc<Self>, op_id: String, args: StartSessionArgs) {
         let handoff_path = args.raw_config_path.clone();
         let sid = args.session_id.clone();
         let profile_id = args.profile_id.clone();
         let revision = args.revision;
+        let mode = args.proxy_mode;
 
         // Advance to AwaitingElevation only when TUN mode needs UAC elevation.
         if args.proxy_mode == ProxyMode::Tun {
@@ -323,10 +334,7 @@ impl AppService {
                 if is_elevation_denied {
                     self.push_log(LogLevel::Info, "已取消管理员授权，TUN 未连接");
                 } else {
-                    self.push_log(
-                        LogLevel::Error,
-                        Diagnostic::StartFailure(err.stage, err.code),
-                    );
+                    self.record_start_failure(mode, &err);
                 }
                 self.emit_snapshot();
 

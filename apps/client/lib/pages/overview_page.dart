@@ -767,6 +767,38 @@ class LogRowWidget extends StatefulWidget {
 class _LogRowWidgetState extends State<LogRowWidget> {
   bool _hovered = false;
 
+  Future<void> _copy(LogEntry entry) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: entry.details));
+      if (mounted) widget.onCopied?.call();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('复制失败，请检查剪贴板后重试')));
+      }
+    }
+  }
+
+  Future<void> _showDetails(LogEntry entry) async {
+    final copy = await showOrbitModal<bool>(
+      context: context,
+      title: '错误详情',
+      icon: LucideIcons.fileWarning,
+      body: SelectableText(entry.details, style: const TextStyle(height: 1.65)),
+      actions: [
+        OrbitButton(label: '关闭', onPressed: () => Navigator.of(context).pop()),
+        OrbitButton(
+          label: '复制详情',
+          icon: LucideIcons.copy,
+          style: OrbitButtonStyle.primary,
+          onPressed: () => Navigator.of(context).pop(true),
+        ),
+      ],
+    );
+    if (mounted && copy == true) await _copy(entry);
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
@@ -800,13 +832,30 @@ class _LogRowWidgetState extends State<LogRowWidget> {
         children: [
           SizedBox(
             width: narrow ? 58 : 70,
-            child: Text(
-              entry.formattedTime,
-              style: OrbitFonts.mono(
-                context,
-                size: narrow ? 11 : 12,
-                color: t.textMuted,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (widget.onCopied != null && entry.level == LogLevel.error)
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      entry.formattedDate,
+                      style: OrbitFonts.mono(
+                        context,
+                        size: 10.5,
+                        color: t.textMuted,
+                      ),
+                    ),
+                  ),
+                Text(
+                  entry.formattedTime,
+                  style: OrbitFonts.mono(
+                    context,
+                    size: narrow ? 11 : 12,
+                    color: t.textMuted,
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(width: 8),
@@ -831,7 +880,9 @@ class _LogRowWidgetState extends State<LogRowWidget> {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              entry.message,
+              widget.onCopied == null
+                  ? entry.message.split('\n').first
+                  : entry.message,
               style: TextStyle(
                 fontSize: narrow ? 12 : 12.5,
                 color: entry.level == LogLevel.error
@@ -841,22 +892,22 @@ class _LogRowWidgetState extends State<LogRowWidget> {
               ),
             ),
           ),
-          if (widget.onCopied != null && _hovered) ...[
+          if (entry.level == LogLevel.error && widget.onCopied != null) ...[
+            const SizedBox(width: 4),
+            OrbitButton(
+              label: '详情',
+              compact: true,
+              style: OrbitButtonStyle.link,
+              onPressed: () => _showDetails(entry),
+            ),
+          ] else if (widget.onCopied != null && _hovered) ...[
             const SizedBox(width: 6),
             Tooltip(
               message: '复制此条日志',
               child: InkWell(
                 mouseCursor: SystemMouseCursors.click,
                 borderRadius: BorderRadius.circular(4),
-                onTap: () async {
-                  await Clipboard.setData(
-                    ClipboardData(
-                      text:
-                          '${entry.formattedTime} [${entry.level.code}] ${entry.message}',
-                    ),
-                  );
-                  widget.onCopied?.call();
-                },
+                onTap: () => _copy(entry),
                 child: Padding(
                   padding: const EdgeInsets.all(3),
                   child: Icon(

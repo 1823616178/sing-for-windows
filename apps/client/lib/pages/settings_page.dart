@@ -423,9 +423,8 @@ class SettingsPage extends StatelessWidget {
                     ),
                   ),
                   OrbitRowLine(
-                    title: '纯内存日志与低盘写保护',
-                    subtitle:
-                        '客户端日志常驻 500 条内存环队列不落盘；内核强制移除 log.output、关闭 FakeIP/RDRC 频繁落盘，仅在配置变更时原子写盘。',
+                    title: '启动失败诊断',
+                    subtitle: '本机保留最近 20 次启动失败的检查步骤与耗时。清空日志可删除历史记录，不保存内核原始输出。',
                     showTopBorder: true,
                     trailing: const OrbitTag(
                       icon: LucideIcons.hardDrive,
@@ -434,7 +433,7 @@ class SettingsPage extends StatelessWidget {
                   ),
                   OrbitRowLine(
                     title: '运行日志',
-                    subtitle: '查看内存中的脱敏会话事件，默认不自动上传或测速',
+                    subtitle: '查看运行事件和启动诊断，日志不会自动上传',
                     showTopBorder: true,
                     trailing: OrbitButton(
                       label: '查看日志',

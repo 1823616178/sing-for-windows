@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../desktop/log_export.dart';
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
@@ -29,6 +30,69 @@ class _LogsPageState extends ConsumerState<LogsPage> {
   final _scroll = ScrollController();
   final _searchCtrl = TextEditingController();
   String _query = '';
+  bool _diagnosticsOnly = false;
+  bool _exporting = false;
+
+  Future<void> _exportLogs() async {
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    final controller = widget.controller;
+    try {
+      final report = await controller.exportSanitizedLogs();
+      if (!mounted) return;
+      final save = await showOrbitModal<bool>(
+        context: context,
+        title: '导出脱敏日志',
+        icon: LucideIcons.fileText,
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '包含最近 500 条运行事件和最近 20 次启动失败诊断，不受筛选或暂停影响。请核对下方内容，保存后自行将 TXT 文件发给开发者。应用不会自动上传。',
+            ),
+            const Divider(height: 24),
+            SelectableText(
+              report,
+              style: OrbitFonts.mono(
+                context,
+                size: 12,
+                color: context.orbit.textSecondary,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          OrbitButton(
+            label: '取消',
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          OrbitButton(
+            label: '另存为 TXT',
+            icon: LucideIcons.download,
+            style: OrbitButtonStyle.primary,
+            onPressed: () => Navigator.of(context).pop(true),
+          ),
+        ],
+      );
+      if (!mounted || save != true) return;
+      if (await saveLogReport(report) && mounted) {
+        controller.showToast('已保存脱敏日志，可将 TXT 文件发给开发者');
+      }
+    } on ClientError {
+      if (mounted) controller.showToast('无法生成脱敏日志，请重试');
+    } on FormatException {
+      if (mounted) controller.showToast('请使用 .txt 文件扩展名重新导出');
+    } catch (_) {
+      if (mounted) controller.showToast('日志保存失败，请更换文件名或保存位置后重试');
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  void _selectLevel(LogLevel? level) {
+    setState(() => _diagnosticsOnly = false);
+    widget.controller.setLogLevelFilter(level);
+  }
 
   @override
   void dispose() {
@@ -50,20 +114,28 @@ class _LogsPageState extends ConsumerState<LogsPage> {
     final controller = widget.controller;
     final narrow = widget.narrow;
     final t = context.orbit;
-    final filter = uiState.logLevelFilter;
-    final live = ref.watch(
-      clientControllerProvider.select((s) => s.snapshot.logs),
+    final filter = _diagnosticsOnly ? null : uiState.logLevelFilter;
+    final (live, history) = ref.watch(
+      clientControllerProvider.select(
+        (s) => (s.snapshot.logs, s.snapshot.startupDiagnostics),
+      ),
     );
-    final frozen = controller.pausedLogs;
-    final source = frozen ?? live;
+    final logs = controller.pausedLogs ?? live;
+    final diagnostics = controller.pausedStartupDiagnostics ?? history;
+    final source = _diagnosticsOnly ? diagnostics : logs;
+    final frozen = _diagnosticsOnly
+        ? controller.pausedStartupDiagnostics
+        : controller.pausedLogs;
     final count = frozen == null
         ? 0
-        : live.where((e) => e.seq > (frozen.firstOrNull?.seq ?? 0)).length;
+        : (_diagnosticsOnly ? history : live)
+              .where((e) => e.seq > (frozen.firstOrNull?.seq ?? 0))
+              .length;
 
     int infoCount = 0;
     int warnCount = 0;
     int errorCount = 0;
-    for (final e in source) {
+    for (final e in logs) {
       switch (e.level) {
         case LogLevel.info:
           infoCount++;
@@ -80,7 +152,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
           if (filter != null && e.level != filter) return false;
           if (needle.isNotEmpty &&
               !e.message.toLowerCase().contains(needle) &&
-              !e.formattedTime.contains(needle)) {
+              !'${e.formattedDate} ${e.formattedTime}'.contains(needle)) {
             return false;
           }
           return true;
@@ -103,30 +175,36 @@ class _LogsPageState extends ConsumerState<LogsPage> {
               children: [
                 _LevelFilterChip(
                   label: '全部',
-                  count: source.length,
-                  selected: filter == null,
-                  onTap: () => controller.setLogLevelFilter(null),
+                  count: logs.length,
+                  selected: !_diagnosticsOnly && filter == null,
+                  onTap: () => _selectLevel(null),
                 ),
                 _LevelFilterChip(
                   label: 'INFO',
                   count: infoCount,
                   dotColor: t.accentSecondary,
                   selected: filter == LogLevel.info,
-                  onTap: () => controller.setLogLevelFilter(LogLevel.info),
+                  onTap: () => _selectLevel(LogLevel.info),
                 ),
                 _LevelFilterChip(
                   label: 'WARN',
                   count: warnCount,
                   dotColor: t.warning,
                   selected: filter == LogLevel.warn,
-                  onTap: () => controller.setLogLevelFilter(LogLevel.warn),
+                  onTap: () => _selectLevel(LogLevel.warn),
                 ),
                 _LevelFilterChip(
                   label: 'ERROR',
                   count: errorCount,
                   dotColor: t.error,
                   selected: filter == LogLevel.error,
-                  onTap: () => controller.setLogLevelFilter(LogLevel.error),
+                  onTap: () => _selectLevel(LogLevel.error),
+                ),
+                _LevelFilterChip(
+                  label: '启动诊断',
+                  count: diagnostics.length,
+                  selected: _diagnosticsOnly,
+                  onTap: () => setState(() => _diagnosticsOnly = true),
                 ),
                 SizedBox(
                   width: narrow ? 156 : 196,
@@ -137,7 +215,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                     style: TextStyle(fontSize: 12, color: t.textPrimary),
                     cursorColor: t.accentPrimary,
                     decoration: InputDecoration(
-                      hintText: '筛选日志关键字',
+                      hintText: '关键词、日期或时间',
                       hintStyle: TextStyle(fontSize: 12, color: t.textMuted),
                       prefixIcon: Icon(
                         LucideIcons.search,
@@ -211,29 +289,50 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                   },
                 ),
                 OrbitButton(
-                  label: '复制脱敏摘要',
+                  label: _diagnosticsOnly ? '复制诊断' : '复制脱敏摘要',
                   icon: LucideIcons.copy,
                   compact: true,
-                  onPressed: () async {
-                    try {
-                      final summary = await controller.exportSanitizedLogs();
-                      await Clipboard.setData(ClipboardData(text: summary));
-                      if (context.mounted) {
-                        controller.showToast('已复制脱敏运行摘要到剪贴板');
-                      }
-                    } catch (_) {
-                      if (context.mounted) {
-                        controller.showToast('复制失败，请检查剪贴板后重试');
-                      }
-                    }
-                  },
+                  onPressed: _diagnosticsOnly && filtered.isEmpty
+                      ? null
+                      : () async {
+                          final copyDiagnostics = _diagnosticsOnly;
+                          try {
+                            final summary = copyDiagnostics
+                                ? filtered.map((e) => e.details).join('\n\n')
+                                : await controller.exportSanitizedLogs();
+                            await Clipboard.setData(
+                              ClipboardData(text: summary),
+                            );
+                            if (context.mounted) {
+                              controller.showToast(
+                                copyDiagnostics
+                                    ? '已复制 ${filtered.length} 条启动诊断'
+                                    : '已复制脱敏运行摘要到剪贴板',
+                              );
+                            }
+                          } catch (_) {
+                            if (context.mounted) {
+                              controller.showToast('复制失败，请检查剪贴板后重试');
+                            }
+                          }
+                        },
                 ),
                 OrbitButton(
-                  label: '清空',
+                  label: '导出日志',
+                  icon: LucideIcons.download,
+                  compact: true,
+                  onPressed: _exporting || (live.isEmpty && history.isEmpty)
+                      ? null
+                      : _exportLogs,
+                ),
+                OrbitButton(
+                  label: _diagnosticsOnly ? '清空全部日志' : '清空',
                   icon: LucideIcons.trash2,
                   style: OrbitButtonStyle.link,
                   compact: true,
-                  onPressed: live.isEmpty ? null : controller.clearLogs,
+                  onPressed: live.isEmpty && history.isEmpty
+                      ? null
+                      : controller.clearLogs,
                 ),
               ],
             ),
@@ -249,7 +348,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Terminal column header strip + zero-SSD badge
+                    // Log columns and local history policy
                     if (showTableHeader)
                       Container(
                         padding: EdgeInsets.fromLTRB(
@@ -308,11 +407,10 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                             if (!narrow && logBox.maxWidth >= 520) ...[
                               const SizedBox(width: 10),
                               Tooltip(
-                                message:
-                                    '日志仅驻留内存环形队列（上限 500 条），已禁止内核落盘并合并高频内核事件，不刷写 SSD',
+                                message: '仅在本机保存最近 20 次启动失败的脱敏诊断，清空日志时一并删除。',
                                 child: const OrbitTag(
                                   icon: LucideIcons.hardDrive,
-                                  label: '纯内存 · 零盘写入',
+                                  label: '启动诊断 · 本机保存',
                                 ),
                               ),
                             ],
@@ -398,7 +496,9 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                                     ),
                                     const SizedBox(height: 10),
                                     Text(
-                                      '暂无匹配的运行事件',
+                                      _diagnosticsOnly && needle.isEmpty
+                                          ? '暂无启动失败记录'
+                                          : '暂无匹配的运行事件',
                                       style: TextStyle(
                                         fontSize: 13,
                                         color: t.textSecondary,
@@ -414,7 +514,9 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                                         onPressed: () {
                                           _searchCtrl.clear();
                                           setState(() => _query = '');
-                                          controller.setLogLevelFilter(null);
+                                          if (!_diagnosticsOnly) {
+                                            controller.setLogLevelFilter(null);
+                                          }
                                         },
                                       ),
                                     ],
@@ -424,7 +526,9 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                             )
                           : SelectionArea(
                               child: ListView.separated(
-                                key: PageStorageKey('logs-$filter-$needle'),
+                                key: PageStorageKey(
+                                  'logs-$_diagnosticsOnly-$filter-$needle',
+                                ),
                                 controller: _scroll,
                                 primary: false,
                                 padding: EdgeInsets.symmetric(
@@ -454,7 +558,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
         ),
         const SizedBox(height: 10),
         Text(
-          '日志仅保留在内存环形队列（最近 500 条），内核强制不写盘且自动聚合高频事件，不记录订阅地址、节点凭据或配置原文。',
+          '运行日志保留最近 500 条。仅在本机保存最近 20 次启动失败的脱敏诊断，点击「清空」可一并删除。',
           style: TextStyle(fontSize: 12, color: t.textMuted),
         ),
       ],

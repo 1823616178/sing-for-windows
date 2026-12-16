@@ -1,10 +1,12 @@
 use super::*;
+use chengliu_contract::{ProbeIssue, ReadinessStep, MAX_STARTUP_FAILURES};
+use chrono::Local;
 
 // Free-form node names, URLs, profile names and kernel output must not enter
 // diagnostics. Only literals or the following typed fields can be logged.
 pub(super) enum Diagnostic {
     Message(&'static str),
-    StartFailure(ErrorStage, ErrorCode),
+    StartFailure(StartupFailure),
     SwitchFailure(ErrorCode),
     RoutingModeChanged(LocalProxyRoutingMode),
     RoutingModeFailure(ErrorCode),
@@ -27,7 +29,7 @@ impl Diagnostic {
     fn render(self) -> String {
         match self {
             Self::Message(s) => s.into(),
-            Self::StartFailure(stage, code) => format!("启动失败（{stage:?} / {code:?}）"),
+            Self::StartFailure(failure) => describe_failure(&failure),
             Self::SwitchFailure(code) => format!("切换节点失败（{code:?}）"),
             Self::RoutingModeChanged(mode) => match mode {
                 LocalProxyRoutingMode::Rule => "本地代理已切换为规则模式并回读核实".into(),
@@ -54,32 +56,191 @@ impl Diagnostic {
     }
 }
 
+fn describe_probe(issue: ProbeIssue) -> String {
+    match issue {
+        ProbeIssue::Timeout => "请求超时".into(),
+        ProbeIssue::Connect => "无法建立连接".into(),
+        ProbeIssue::Transport => "传输失败".into(),
+        ProbeIssue::Http(status) => format!("HTTP {status}"),
+        ProbeIssue::InvalidResponse => "响应格式无效".into(),
+        ProbeIssue::SelectorMissing => "未找到预期节点组".into(),
+    }
+}
+
+fn describe_step(step: ReadinessStep) -> String {
+    use ReadinessStep::*;
+    match step {
+        ControlPort => "未发现由内核监听的控制端口",
+        PortLookup => "无法查询控制端口归属",
+        PortConflict => "其他进程占用了控制端口",
+        Version(issue) => return format!("控制接口 /version {}", describe_probe(issue)),
+        Selector(issue) => return format!("节点组接口 /proxies {}", describe_probe(issue)),
+        NetworkQuery => "无法读取 Windows 网卡或路由表",
+        AdapterMissing => "未检测到 TUN 网卡",
+        AdapterDown => "TUN 网卡尚未启用",
+        RouteMissing => "TUN 网卡已启用，未检测到对应 IPv4 路由",
+        MixedPort => "本地代理端口未监听",
+        MixedPortConflict => "其他进程占用了本地代理端口",
+        MixedPortLookup => "无法查询本地代理端口归属",
+        ReadMode => "无法从 /configs 读取分流模式",
+        SetMode => "切换或回读分流模式失败",
+    }
+    .into()
+}
+
+fn describe_failure(failure: &StartupFailure) -> String {
+    use std::fmt::Write;
+    let heading = match failure.mode {
+        ProxyMode::Tun => "TUN 启动失败",
+        ProxyMode::LocalProxy => "本地代理启动失败",
+    };
+    let mut msg = format!("{heading}（{:?} / {:?}）", failure.stage, failure.code);
+    if let Some(r) = &failure.report {
+        let status = if r.exited {
+            "内核提前退出，最后检查"
+        } else {
+            "未通过"
+        };
+        let _ = write!(
+            msg,
+            "\n{status} · {}。等待 {} ms，共检查 {} 次。",
+            describe_step(r.step),
+            r.elapsed_ms,
+            r.attempts
+        );
+        if let Some(ms) = r.port_ready_ms {
+            let _ = write!(msg, "\n控制端口归属已确认（{ms} ms）");
+            if let Some(api) = r.api_ready_ms {
+                let _ = write!(msg, "，控制接口和节点组已就绪（{api} ms）");
+            }
+            msg.push('。');
+        }
+        if r.warnings > 0 || r.errors > 0 {
+            let _ = write!(
+                msg,
+                "\n启动期间采集到 {} 条内核警告、{} 条错误。",
+                r.warnings, r.errors
+            );
+        }
+    } else {
+        let hint = match failure.code {
+            ErrorCode::CoreMissing => "未找到所需内核，请检查内核安装状态。",
+            ErrorCode::CoreIntegrityFailed => "程序文件完整性校验失败，请核对安装文件。",
+            ErrorCode::PortConflict => "本机端口不可用，请检查端口占用情况。",
+            ErrorCode::IpcDisconnected => "与助手的通信中断，请检查是否有网络残留。",
+            ErrorCode::IpcAuthFailed => "助手身份验证失败。",
+            ErrorCode::ElevationFailed => "无法启动助手，请检查安装文件和 Windows 权限。",
+            ErrorCode::KernelCheckFailed => "内核未通过运行配置检查。",
+            ErrorCode::ProfileNotFound => "未找到所需的配置版本，请重新导入或同步配置。",
+            ErrorCode::RevisionConflict => "配置版本已变更，请确认当前配置后重试。",
+            ErrorCode::RuleSetPartialFailure => "规则快照缺失或不可用，请重新准备规则。",
+            ErrorCode::WhitelistBlocked => "配置未通过检查，请核对配置和规则后重试。",
+            ErrorCode::Storage => "无法读写启动所需的本地文件，请检查文件权限和可用空间。",
+            ErrorCode::RecoveryPending => "上次会话仍有恢复项，请先检查网络恢复状态。",
+            _ => "",
+        };
+        if !hint.is_empty() {
+            msg.push('\n');
+            msg.push_str(hint);
+        }
+    }
+    msg
+}
+
+pub(super) fn restore_failures(failures: &[StartupFailure]) -> VecDeque<LogEntry> {
+    failures
+        .iter()
+        .enumerate()
+        .map(|(i, failure)| LogEntry {
+            seq: (failures.len() - i) as u64,
+            timestamp_ms: failure.timestamp_ms,
+            level: LogLevel::Error,
+            message: describe_failure(failure),
+        })
+        .collect()
+}
+
 impl AppService {
-    pub fn clear_logs(&self) -> AppSnapshot {
+    pub(super) fn record_start_failure(&self, mode: ProxyMode, err: &AppError) {
+        let failure = StartupFailure {
+            timestamp_ms: Utc::now().timestamp_millis(),
+            mode,
+            stage: err.stage,
+            code: err.code,
+            report: err.readiness.as_deref().cloned(),
+        };
+        let mut history = self.startup_failures.lock().unwrap();
+        history.insert(0, failure.clone());
+        history.truncate(MAX_STARTUP_FAILURES);
+        self.push_log(LogLevel::Error, Diagnostic::StartFailure(failure));
+        if self.store.save_startup_failures(&history).is_err() {
+            self.push_log(LogLevel::Warn, "启动诊断保存失败，本次记录仅在当前窗口可用");
+        }
+    }
+
+    pub fn clear_logs(&self) -> Result<AppSnapshot, AppError> {
+        let mut history = self.startup_failures.lock().unwrap();
+        // Keep both views intact if Windows denies deletion. The caller can retry.
+        self.store.save_startup_failures(&[])?;
+        history.clear();
         {
             let mut inner = self.inner.lock().unwrap();
             inner.logs.clear();
+            inner.startup_diagnostics.clear();
         }
+        drop(history);
         self.emit_snapshot();
-        self.get_snapshot()
+        Ok(self.get_snapshot())
     }
 
     pub fn export_sanitized_logs(&self) -> String {
-        let entries = self.inner.lock().unwrap().logs.clone();
-        let mut out = String::new();
-        out.push_str(&format!(
-            "# 澄流脱敏运行摘要 | sing-box v{} ({})\n",
-            current_manifest().version,
-            format_args!("windows/{}", current_manifest().arch)
-        ));
-        for entry in &entries {
+        let manifest = current_manifest();
+        let (mut out, entries, recent_count) = {
+            let inner = self.inner.lock().unwrap();
+            let mode = inner
+                .active_proxy_mode
+                .unwrap_or(inner.preferences.proxy_mode);
+            let header = format!(
+                "# 澄流脱敏运行摘要 | 客户端 v{} | Windows {}\n\
+                 生成时间 {}\n目标内核 sing-box v{} | 校验通过 {}\n\
+                 代理模式 {mode:?} | 连接状态 {:?}\n\n\
+                 ## 最近运行事件（{} 条，最新在前）\n",
+                env!("CARGO_PKG_VERSION"),
+                manifest.arch,
+                Local::now().format("%Y-%m-%d %H:%M:%S %:z"),
+                manifest.version,
+                if inner.core.verified { "是" } else { "否" },
+                inner.coordinator.state().phase,
+                inner.logs.len(),
+            );
+            let mut entries = inner.logs.clone();
+            // Both queues share sequence numbers. Append only diagnostics that
+            // have already rotated out of the runtime queue.
+            let oldest = entries.back().map_or(u64::MAX, |entry| entry.seq);
+            entries.extend(
+                inner
+                    .startup_diagnostics
+                    .iter()
+                    .filter(|e| e.seq < oldest)
+                    .cloned(),
+            );
+            (header, entries, inner.logs.len())
+        };
+        for (index, entry) in entries.iter().enumerate() {
+            if index == recent_count {
+                out.push_str("\n## 更早的启动诊断\n");
+            }
             let lvl = match entry.level {
                 LogLevel::Info => "INFO",
                 LogLevel::Warn => "WARN",
                 LogLevel::Error => "ERROR",
             };
             let ts = chrono::DateTime::from_timestamp_millis(entry.timestamp_ms)
-                .map(|dt| dt.format("%H:%M:%S").to_string())
+                .map(|dt| {
+                    dt.with_timezone(&Local)
+                        .format("%Y-%m-%d %H:%M:%S %:z")
+                        .to_string()
+                })
                 .unwrap_or_else(|| "00:00:00".to_string());
             out.push_str(&format!("{ts} [{lvl}] {}\n", redact_text(&entry.message)));
         }
@@ -87,8 +248,13 @@ impl AppService {
     }
 
     pub(super) fn push_log(&self, level: LogLevel, message: impl Into<Diagnostic>) {
-        let clean = message.into().render();
-        let now = Utc::now().timestamp_millis();
+        let diagnostic = message.into();
+        let failure_time = match &diagnostic {
+            Diagnostic::StartFailure(failure) => Some(failure.timestamp_ms),
+            _ => None,
+        };
+        let clean = diagnostic.render();
+        let now = failure_time.unwrap_or_else(|| Utc::now().timestamp_millis());
         let mut inner = self.inner.lock().unwrap();
         let entry = {
             inner.seq += 1;
@@ -102,6 +268,10 @@ impl AppService {
                 inner.logs.pop_back();
             }
             inner.logs.push_front(entry.clone());
+            if failure_time.is_some() {
+                inner.startup_diagnostics.push_front(entry.clone());
+                inner.startup_diagnostics.truncate(MAX_STARTUP_FAILURES);
+            }
             entry
         };
         let _ = self.events.send(AppEvent::LogAppended {
@@ -109,5 +279,76 @@ impl AppService {
             observed_at_ms: now,
             entry,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chengliu_contract::ReadinessReport;
+
+    #[test]
+    fn startup_history_survives_runtime_log_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = AppService::new(
+            ProfileStore::new(dir.path().into()).unwrap(),
+            Arc::new(crate::FakeKernelRuntime::new()),
+            AppConfig::default(),
+        )
+        .unwrap();
+        let err = AppError::new(ErrorCode::PortConflict, ErrorStage::Launch, "secret-node");
+        svc.record_start_failure(ProxyMode::LocalProxy, &err);
+        let before = svc.get_snapshot();
+        assert_eq!(before.startup_diagnostics, &before.logs[..1]);
+        let summary = svc.export_sanitized_logs();
+        assert!(summary.contains(concat!("客户端 v", env!("CARGO_PKG_VERSION"))));
+        assert_eq!(summary.matches("PortConflict").count(), 1);
+        assert!(!summary.contains("更早的启动诊断"));
+        for _ in 0..MAX_LOG_ENTRIES {
+            svc.push_log(LogLevel::Info, "运行事件");
+        }
+        let after = svc.get_snapshot();
+        assert_eq!(after.logs.len(), MAX_LOG_ENTRIES);
+        assert!(after.logs.iter().all(|e| e.level == LogLevel::Info));
+        assert_eq!(after.startup_diagnostics, before.startup_diagnostics);
+        assert!(!after.startup_diagnostics[0].message.contains("secret-node"));
+        let summary = svc.export_sanitized_logs();
+        assert!(summary.contains("更早的启动诊断"));
+        assert_eq!(summary.matches("PortConflict").count(), 1);
+        assert!(!summary.contains("secret-node"));
+        assert!(svc.clear_logs().unwrap().startup_diagnostics.is_empty());
+        assert!(!svc.export_sanitized_logs().contains("PortConflict"));
+    }
+
+    #[test]
+    fn separates_tun_route_and_control_failures() {
+        let mut failure = StartupFailure {
+            timestamp_ms: 0,
+            mode: ProxyMode::Tun,
+            stage: ErrorStage::Readiness,
+            code: ErrorCode::ReadinessTimeout,
+            report: Some(ReadinessReport {
+                step: ReadinessStep::RouteMissing,
+                elapsed_ms: 20010,
+                attempts: 45,
+                port_ready_ms: Some(124),
+                api_ready_ms: Some(830),
+                exited: false,
+                warnings: 0,
+                errors: 0,
+            }),
+        };
+        let msg = describe_failure(&failure);
+        assert!(msg.contains("IPv4 路由"));
+        assert!(msg.contains("830 ms"));
+        assert!(!msg.contains("内核提前退出"));
+        let r = failure.report.as_mut().unwrap();
+        r.step = ReadinessStep::Version(ProbeIssue::Timeout);
+        r.api_ready_ms = None;
+        r.exited = true;
+        let msg = describe_failure(&failure);
+        assert!(msg.contains("/version 请求超时"));
+        assert!(msg.contains("内核提前退出"));
+        assert!(!msg.contains("节点组已就绪"));
     }
 }

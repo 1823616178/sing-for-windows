@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:chengliu/main.dart';
@@ -19,6 +20,25 @@ class _Events extends FakeClientBackend {
   Stream<Map<String, dynamic>> subscribeEvents() {
     opens++;
     return failFirst && opens == 1 ? const Stream.empty() : events.stream;
+  }
+}
+
+class _LockedHistory extends FakeClientBackend {
+  _LockedHistory({required super.initial});
+
+  bool locked = true;
+
+  @override
+  Future<AppSnapshot> clearLogs() async {
+    if (locked) {
+      throw const ClientError(
+        code: 'storage',
+        stage: 'storage',
+        retryable: true,
+        userMessage: '无法删除启动诊断记录',
+      );
+    }
+    return super.clearLogs();
   }
 }
 
@@ -291,7 +311,7 @@ void main() {
       final b = FakeClientBackend(initial: AppSnapshot.empty());
       await start(t, b);
       expect(find.text('SBM 用户门户'), findsOneWidget);
-      expect(find.text('纯内存日志 · 零盘刷写'), findsOneWidget);
+      expect(find.text('本地启动诊断'), findsOneWidget);
       expect(find.text('登录并获取配置'), findsOneWidget);
       expect(find.text('实时流量'), findsNothing);
       expect(find.text('节点列表'), findsNothing);
@@ -310,12 +330,12 @@ void main() {
     },
   );
   testWidgets(
-    'logs page supports keyword filtering, counts and zero-SSD badge',
+    'logs page supports keyword filtering, counts and diagnostic history badge',
     (t) async {
       final c = await start(t, FakeClientBackend());
       c.setPage(NavPage.logs);
       await t.pumpAndSettle();
-      expect(find.text('纯内存 · 零盘写入'), findsOneWidget);
+      expect(find.text('启动诊断 · 本机保存'), findsOneWidget);
       expect(find.text('规则来源含 HTTP，已确认本次快照'), findsOneWidget);
       await t.enterText(find.byType(TextField).last, 'HTTP');
       await t.pumpAndSettle();
@@ -325,6 +345,147 @@ void main() {
       expect(find.text('运行配置已通过检查'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'startup diagnostics survive rotation, filter by date and clear',
+    (t) async {
+      final snapshot = AppSnapshot.fromJson({
+        'seq': 600,
+        'phase': 'failed',
+        'core': {'verified': true},
+        'logs': [
+          {'seq': 599, 'level': 'info', 'message': '最新运行事件'},
+        ],
+        'startup_diagnostics': [
+          for (final day in [16, 15])
+            {
+              'seq': day,
+              'timestamp_ms': DateTime(
+                2026,
+                12,
+                day,
+                9,
+                10,
+                11,
+              ).millisecondsSinceEpoch,
+              'level': 'error',
+              'message': '启动失败记录 $day',
+            },
+        ],
+      });
+      final backend = _LockedHistory(initial: snapshot);
+      final c = await start(t, backend);
+      c.setPage(NavPage.logs);
+      await t.pumpAndSettle();
+      expect(find.text('最新运行事件'), findsOneWidget);
+      expect(find.text('启动失败记录 16'), findsNothing);
+      await press(t, find.text('启动诊断'));
+      expect(find.text('最新运行事件'), findsNothing);
+      expect(find.text('2026-12-15'), findsOneWidget);
+      await t.enterText(find.byType(TextField).last, '2026-12-16');
+      await t.pumpAndSettle();
+      expect(find.text('启动失败记录 15'), findsNothing);
+      expect(find.text('启动失败记录 16'), findsOneWidget);
+      String? copied;
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = call.arguments['text'] as String;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await press(t, find.text('复制诊断'));
+      expect(copied, '2026-12-16 09:10:11 [ERROR]\n启动失败记录 16');
+      await press(t, find.byTooltip('清除日志筛选'));
+      await press(t, find.text('暂停滚动'));
+      await press(t, find.text('清空全部日志'));
+      expect(find.textContaining('无法删除本机启动诊断'), findsOneWidget);
+      expect(find.text('启动失败记录 16'), findsOneWidget);
+      expect(find.text('继续滚动'), findsOneWidget);
+      backend.locked = false;
+      await press(t, find.text('清空全部日志'));
+      expect(find.text('已清空运行日志和本机启动诊断'), findsOneWidget);
+      expect(find.text('暂无启动失败记录'), findsOneWidget);
+      expect(find.text('暂停滚动'), findsOneWidget);
+      expect(c.currentSnapshot.logs, isEmpty);
+      expect(c.currentSnapshot.startupDiagnostics, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'export previews unfiltered logs before opening the save dialog',
+    (t) async {
+      final backend = FakeClientBackend();
+      final c = await start(t, backend);
+      c.setPage(NavPage.logs);
+      await t.pumpAndSettle();
+      const channel = MethodChannel('plugins.flutter.io/file_selector');
+      final messenger = t.binding.defaultBinaryMessenger;
+      var calls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls++;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await t.enterText(find.byType(TextField).last, 'HTTP');
+      await t.pumpAndSettle();
+      await press(t, find.text('导出日志'));
+      expect(find.text('导出脱敏日志'), findsOneWidget);
+      expect(find.text(await backend.exportSanitizedLogs()), findsOneWidget);
+      await press(t, find.text('取消'));
+      expect(calls, 0);
+      await press(t, find.text('导出日志'));
+      await press(t, find.text('另存为 TXT'));
+      expect(calls, 1);
+      expect(find.textContaining('已保存脱敏日志'), findsNothing);
+      expect(find.text('规则来源含 HTTP，已确认本次快照'), findsOneWidget);
+    },
+  );
+
+  testWidgets('readiness details remain available after a page change', (
+    t,
+  ) async {
+    final c = await start(
+      t,
+      FakeClientBackend(
+        initial: AppSnapshot.fromJson({
+          'seq': 101,
+          'phase': 'failed',
+          'core': {'verified': true},
+          'logs': [
+            {
+              'seq': 100,
+              'timestamp_ms': DateTime(
+                2026,
+                12,
+                16,
+                21,
+                12,
+                22,
+              ).millisecondsSinceEpoch,
+              'level': 'error',
+              'message':
+                  'TUN 启动失败（Readiness / ReadinessTimeout）\n未通过 · 节点组接口 /proxies HTTP 403。等待 20150 ms，共检查 9 次。',
+            },
+          ],
+        }),
+      ),
+    );
+    c.setPage(NavPage.logs);
+    await t.pumpAndSettle();
+    await press(t, find.text('详情'));
+    expect(find.text('错误详情'), findsOneWidget);
+    expect(
+      find.textContaining('2026-12-16 21:12:22', findRichText: true),
+      findsWidgets,
+    );
+    expect(find.text('复制详情'), findsOneWidget);
+    await press(t, find.text('关闭').last);
+    expect(find.textContaining('/proxies HTTP 403'), findsOneWidget);
+  });
 
   testWidgets('import modal choices and desktop inkwells use click cursor', (
     t,
