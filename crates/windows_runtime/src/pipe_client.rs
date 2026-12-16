@@ -2,11 +2,14 @@ use chengliu_contract::{
     encode_ipc_frame, validate_ipc_frame_len, AppError, ErrorCode, ErrorStage, HelperRequest,
     HelperResponse, IPC_PROTOCOL_VERSION,
 };
+use std::os::windows::io::AsRawHandle;
 use std::sync::mpsc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tokio::time::timeout;
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
 
 type Reply = Result<HelperResponse, AppError>;
 struct Request {
@@ -35,6 +38,7 @@ impl HelperPipeClient {
         pipe_name: &str,
         session_id: &str,
         nonce_hex: &str,
+        expected_pid: u32,
         limit: Duration,
     ) -> Result<Self, AppError> {
         let (tx, rx) = mpsc::channel::<Request>();
@@ -52,7 +56,12 @@ impl HelperPipeClient {
                 let Ok(mut pipe) = runtime.block_on(timeout_open(name, limit)) else {
                     return;
                 };
-                if ready.send(()).is_err() {
+                // Verify the kernel-reported server PID before disclosing the nonce.
+                let mut pid = 0;
+                let valid = unsafe {
+                    GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid).is_ok()
+                } && pid == expected_pid;
+                if ready.send(valid).is_err() || !valid {
                     return;
                 }
                 while let Ok(request) = rx.recv() {
@@ -65,9 +74,16 @@ impl HelperPipeClient {
                 }
             })
             .map_err(|_| disconnected())?;
-        opened
+        if !opened
             .recv_timeout(limit + Duration::from_secs(1))
-            .map_err(|_| disconnected())?;
+            .map_err(|_| disconnected())?
+        {
+            return Err(AppError::new(
+                ErrorCode::IpcAuthFailed,
+                ErrorStage::Privilege,
+                "助手进程身份不匹配，已停止连接",
+            ));
+        }
         let mut client = Self { tx };
         let ack = client.send_request(&HelperRequest::Handshake {
             protocol_version: IPC_PROTOCOL_VERSION,
@@ -79,8 +95,13 @@ impl HelperPipeClient {
             HelperResponse::HandshakeAck {
                 protocol_version,
                 session_id: ack_sid,
-                ..
-            } if protocol_version == IPC_PROTOCOL_VERSION && ack_sid == session_id => Ok(client),
+                helper_pid,
+            } if protocol_version == IPC_PROTOCOL_VERSION
+                && ack_sid == session_id
+                && helper_pid == expected_pid =>
+            {
+                Ok(client)
+            }
             HelperResponse::Error { error } => Err(error),
             _ => Err(AppError::new(
                 ErrorCode::IpcAuthFailed,

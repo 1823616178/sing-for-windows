@@ -35,7 +35,94 @@ class _FailedModeBackend extends FakeClientBackend {
   }
 }
 
+class _RecoveryBackend extends FakeClientBackend {
+  _RecoveryBackend(String category)
+    : super(
+        initial: AppSnapshot.fromJson({
+          'seq': 11,
+          'phase': 'recovery_pending',
+          'core': {'verified': true},
+          'recovery_items': [
+            {'category': category, 'identifier': 'test'},
+          ],
+        }),
+      );
+
+  int checks = 0;
+
+  @override
+  Future<AppSnapshot> recheckRecovery() {
+    checks++;
+    return super.recheckRecovery();
+  }
+}
+
 void main() {
+  for (final elevated in [false, true]) {
+    testWidgets('Recovery prompts only for TUN (elevated=$elevated)', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final backend = _RecoveryBackend(
+        elevated ? 'tun_ledger' : 'local_ledger',
+      );
+      await tester.pumpWidget(_buildTestApp(backend));
+      await tester.pumpAndSettle();
+      if (elevated) {
+        for (final consent in [false, true]) {
+          await tester.tap(find.text('检查 TUN 残留…').first);
+          await tester.pumpAndSettle();
+          expect(find.textContaining('chengliu-helper.exe'), findsOneWidget);
+          expect(backend.checks, 0);
+          await tester.tap(find.text(consent ? '授权并检查' : '关闭').last);
+          await tester.pumpAndSettle();
+          expect(backend.checks, consent ? 1 : 0);
+        }
+      } else {
+        await tester.tap(find.text('重新检查').first);
+        await tester.pumpAndSettle();
+        expect(backend.checks, 1);
+        expect(find.text('授权并检查'), findsNothing);
+      }
+    });
+  }
+
+  testWidgets('TUN fallback only changes preferences after local consent', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final backend = FakeClientBackend(
+      initial: FakeClientBackend.createSampleConnectedSnapshot(
+        phase: ConnectionPhase.disconnected,
+        preferences: const UserPreferences(proxyMode: ProxyMode.tun),
+      ),
+    );
+    await tester.pumpWidget(_buildTestApp(backend));
+    await tester.pumpAndSettle();
+    for (final consent in [false, true]) {
+      await tester.tap(find.text('连接').first);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('chengliu-helper.exe'), findsOneWidget);
+      expect(find.text('授权并连接'), findsOneWidget);
+      await tester.tap(find.text('使用本地代理'));
+      await tester.pumpAndSettle();
+      expect(find.text('准备启动本地代理'), findsOneWidget);
+      await tester.tap(find.text(consent ? '启动本地代理' : '取消'));
+      await tester.pumpAndSettle();
+      expect(backend.connectCount, consent ? 1 : 0);
+      expect(
+        (await backend.getSnapshot()).preferences.proxyMode,
+        consent ? ProxyMode.localProxy : ProxyMode.tun,
+      );
+    }
+  });
+
   for (final saveFailure in [true, false]) {
     testWidgets(
       'Mode switch offers opt-in recovery on ${saveFailure ? "failed save" : "cancelled UAC"}',
@@ -327,10 +414,13 @@ void main() {
       expect(backend.loginCount, 1);
       expect(find.text('用户名或密码错误'), findsOneWidget);
       expect(tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
+      await tester.tap(find.descendant(of: find.byType(Dialog), matching: find.text('全局代理')));
+      await tester.pumpAndSettle();
       await tester.enterText(fields.at(2), ' test ');
       await tester.tap(find.text('登录并获取配置'));
       await tester.pumpAndSettle();
       expect(backend.loginCount, 2);
+      expect(backend.loginRouting, 'global');
       expect(find.text('导入预览'), findsOneWidget);
       expect(find.text('SBM · panel.example.test'), findsOneWidget);
       expect(find.byType(CheckboxListTile), findsNothing);

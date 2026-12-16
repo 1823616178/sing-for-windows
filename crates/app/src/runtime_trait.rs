@@ -28,7 +28,20 @@ pub struct StartSessionArgs {
     pub bypass_local_addresses: bool,
     pub trusted_rule_origin: Option<String>,
     pub test_no_tun: bool,
+    pub staged_core: Option<StagedCore>,
 }
+
+#[derive(Debug, Clone)]
+pub struct StagedCore {
+    pub zip_path: PathBuf,
+    pub sha256: String,
+    pub version: String,
+    pub arch: String,
+}
+
+/// Called after IPC authentication and before each startup request.
+/// A cancelled operation must never proceed to installation or retry.
+pub type StartGate = Box<dyn Fn() -> Result<(), AppError> + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub struct StartedSessionInfo {
@@ -84,16 +97,11 @@ pub trait KernelRuntime: Send + Sync {
         runtime_config_path: &Path,
     ) -> Result<(), AppError>;
 
-    async fn install_core_in_helper(
+    async fn start_session(
         &self,
-        zip_path: &Path,
-        expected_zip_sha256: &str,
-        version: &str,
-        arch: &str,
-        elevate: bool,
-    ) -> Result<(), AppError>;
-
-    async fn start_session(&self, args: StartSessionArgs) -> Result<StartedSessionInfo, AppError>;
+        args: StartSessionArgs,
+        ready: StartGate,
+    ) -> Result<StartedSessionInfo, AppError>;
 
     async fn select_node(
         &self,
@@ -129,7 +137,10 @@ pub trait KernelRuntime: Send + Sync {
     ) -> Result<StopSessionInfo, AppError>;
 
     async fn check_recovery(&self) -> Result<(bool, i64, Vec<RecoveryItem>), AppError>;
-    async fn verify_recovery(&self) -> Result<(bool, i64, Vec<RecoveryItem>), AppError> {
+    async fn verify_recovery(
+        &self,
+        _allow_elevation: bool,
+    ) -> Result<(bool, i64, Vec<RecoveryItem>), AppError> {
         self.check_recovery().await
     }
 }
@@ -212,12 +223,54 @@ impl WindowsKernelRuntime {
     }
 }
 
+fn tun_recovery_item() -> RecoveryItem {
+    RecoveryItem {
+        category: "tun_ledger".to_string(),
+        identifier: "recovery.json".to_string(),
+        description: "检测到上次 TUN 会话异常退出残留记录，请核对网卡与路由状态".to_string(),
+        owned_by_session: true,
+        modified_externally: false,
+    }
+}
+
 fn stale_session() -> AppError {
     AppError::new(
         ErrorCode::OperationCancelled,
         ErrorStage::ControlApi,
         "助手会话已结束或已变更",
     )
+}
+
+fn start_on_same_helper(
+    request: &HelperRequest,
+    staged: Option<StagedCore>,
+    ready: StartGate,
+    mut send: impl FnMut(&HelperRequest) -> Result<HelperResponse, AppError>,
+) -> Result<HelperResponse, AppError> {
+    ready()?;
+    let first = send(request)?;
+    if !matches!(&first, HelperResponse::Error { error } if error.code == ErrorCode::CoreMissing) {
+        return Ok(first);
+    }
+    let Some(core) = staged else { return Ok(first) };
+    ready()?;
+    match send(&HelperRequest::InstallCore {
+        zip_path: core.zip_path.to_string_lossy().into_owned(),
+        expected_zip_sha256: core.sha256,
+        expected_version: core.version,
+        expected_arch: core.arch,
+    })? {
+        HelperResponse::CoreInstalled { .. } => {
+            ready()?;
+            send(request)
+        }
+        HelperResponse::Error { error } => Err(error),
+        _ => Err(AppError::new(
+            ErrorCode::CoreIntegrityFailed,
+            ErrorStage::Core,
+            "助手返回了非预期的内核安装响应",
+        )),
+    }
 }
 
 #[async_trait]
@@ -240,51 +293,11 @@ impl KernelRuntime for WindowsKernelRuntime {
             })?
     }
 
-    async fn install_core_in_helper(
+    async fn start_session(
         &self,
-        zip_path: &Path,
-        expected_zip_sha256: &str,
-        version: &str,
-        arch: &str,
-        elevate: bool,
-    ) -> Result<(), AppError> {
-        let mode = self.mode.clone();
-        let store = self.store.clone();
-        let zip_str = zip_path.to_string_lossy().into_owned();
-        let sha = expected_zip_sha256.to_string();
-        let ver = version.to_string();
-        let arch = arch.to_string();
-
-        tokio::task::spawn_blocking(move || {
-            let sid = format!("install-{}", uuid::Uuid::new_v4().simple());
-            let mut launched = launch_helper_with_privilege(&mode, &store, &sid, elevate)?;
-            let resp = launched.client.send_request(&HelperRequest::InstallCore {
-                zip_path: zip_str,
-                expected_zip_sha256: sha,
-                expected_version: ver,
-                expected_arch: arch,
-            })?;
-            match resp {
-                HelperResponse::CoreInstalled { .. } => Ok(()),
-                HelperResponse::Error { error } => Err(error),
-                _ => Err(AppError::new(
-                    ErrorCode::CoreIntegrityFailed,
-                    ErrorStage::Core,
-                    "助手返回了非预期的内核安装响应",
-                )),
-            }
-        })
-        .await
-        .map_err(|_| {
-            AppError::new(
-                ErrorCode::Internal,
-                ErrorStage::Core,
-                "内核安装助手任务异常中断",
-            )
-        })?
-    }
-
-    async fn start_session(&self, args: StartSessionArgs) -> Result<StartedSessionInfo, AppError> {
+        args: StartSessionArgs,
+        ready: StartGate,
+    ) -> Result<StartedSessionInfo, AppError> {
         let mode = self.mode.clone();
         let store = self.store.clone();
         let sid = args.session_id.clone();
@@ -309,7 +322,9 @@ impl KernelRuntime for WindowsKernelRuntime {
                 trusted_rule_origin: args.trusted_rule_origin,
                 test_no_tun: args.test_no_tun,
             };
-            let resp = launched.client.send_request(&req)?;
+            let resp = start_on_same_helper(&req, args.staged_core, ready, |request| {
+                launched.client.send_request(request)
+            })?;
             Ok::<_, AppError>((launched, resp))
         })
         .await
@@ -600,21 +615,17 @@ impl KernelRuntime for WindowsKernelRuntime {
                 let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
                 let tun_ledger = PathBuf::from(pd).join("Chengliu").join("recovery.json");
                 if !matches!(tun_ledger.try_exists(), Ok(false)) {
-                    items.push(RecoveryItem {
-                        category: "ledger".to_string(),
-                        identifier: "recovery.json".to_string(),
-                        description: "检测到上次 TUN 会话异常退出残留记录，请核对网卡与路由状态"
-                            .to_string(),
-                        owned_by_session: true,
-                        modified_externally: false,
-                    });
+                    items.push(tun_recovery_item());
                 }
 
                 Ok((!items.is_empty(), now, items))
             }
         }
     }
-    async fn verify_recovery(&self) -> Result<(bool, i64, Vec<RecoveryItem>), AppError> {
+    async fn verify_recovery(
+        &self,
+        allow_elevation: bool,
+    ) -> Result<(bool, i64, Vec<RecoveryItem>), AppError> {
         if self.active_helper.lock().unwrap().is_some() {
             return Err(stale_session());
         }
@@ -670,6 +681,12 @@ impl KernelRuntime for WindowsKernelRuntime {
                 let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
                 let tun_ledger = PathBuf::from(pd).join("Chengliu").join("recovery.json");
                 if !matches!(tun_ledger.try_exists(), Ok(false)) {
+                    // A new ledger may appear after the UI last inspected recovery.
+                    // Report it first so a plain recheck never unexpectedly raises UAC.
+                    if !allow_elevation {
+                        all_items.push(tun_recovery_item());
+                        return Ok((true, now, all_items));
+                    }
                     let mode = self.mode.clone();
                     let store = self.store.clone();
                     let (_, _, mut tun_items) = tokio::task::spawn_blocking(move || {
@@ -687,6 +704,11 @@ impl KernelRuntime for WindowsKernelRuntime {
                     })
                     .await
                     .map_err(|_| stale_session())??;
+                    for item in &mut tun_items {
+                        if item.category == "ledger" {
+                            item.category = "tun_ledger".into();
+                        }
+                    }
                     all_items.append(&mut tun_items);
                 }
 
@@ -751,24 +773,25 @@ impl KernelRuntime for FakeKernelRuntime {
         Ok(())
     }
 
-    async fn install_core_in_helper(
+    async fn start_session(
         &self,
-        _zip_path: &Path,
-        _expected_zip_sha256: &str,
-        _version: &str,
-        _arch: &str,
-        _elevate: bool,
-    ) -> Result<(), AppError> {
-        Ok(())
-    }
-
-    async fn start_session(&self, args: StartSessionArgs) -> Result<StartedSessionInfo, AppError> {
+        args: StartSessionArgs,
+        ready: StartGate,
+    ) -> Result<StartedSessionInfo, AppError> {
+        // Local proxy has no authorization wait. For TUN the injected delay
+        // models an outstanding UAC prompt, including denial or cancellation.
+        if args.proxy_mode == ProxyMode::LocalProxy {
+            ready()?;
+        }
         let delay = *self.start_delay_ms.lock().unwrap();
         if delay > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         }
         if let Some(err) = self.fail_start.lock().unwrap().clone() {
             return Err(err);
+        }
+        if args.proxy_mode == ProxyMode::Tun {
+            ready()?;
         }
         let raw = std::fs::read(&args.raw_config_path).map_err(|_| {
             AppError::new(ErrorCode::ValidationFailed, ErrorStage::Launch, "缺少配置")

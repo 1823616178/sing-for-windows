@@ -6,7 +6,9 @@ param(
     [switch]$InstallWix,
     [ValidatePattern('^$|^[A-Fa-f0-9]{40}$')]
     [string]$CertificateThumbprint = '',
-    [string]$Culture = 'zh-CN'
+    [string]$Culture = 'zh-CN',
+    [ValidateSet('CurrentUser', 'LocalMachine')]
+    [string]$CertificateStore = 'CurrentUser'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +27,15 @@ Add-PathIfExists (Join-Path $env:USERPROFILE '.cargo\bin')
 Add-PathIfExists (Join-Path $env:USERPROFILE '.dotnet\tools')
 
 $root = Split-Path -Parent $PSScriptRoot
+if (!$PSBoundParameters.ContainsKey('CertificateThumbprint') -and (Test-Path -LiteralPath (Join-Path $root '.git'))) {
+    $configured = git -C $root config --local --get chengliu.signingThumbprint
+    if ($LASTEXITCODE -eq 0) {
+        if ($configured -notmatch '^[0-9a-fA-F]{40}$') { throw 'Invalid local signing thumbprint.' }
+        $CertificateThumbprint = $configured
+    } elseif ($LASTEXITCODE -ne 1) {
+        throw 'Failed to read local signing configuration.'
+    }
+}
 $clientDir = Join-Path $root 'apps/client'
 $releaseDir = Join-Path $clientDir 'build/windows/x64/runner/Release'
 $installerDir = Join-Path $clientDir 'windows/installer'
@@ -112,6 +123,18 @@ if (-not (Test-Path -LiteralPath $iconInStage)) {
     Copy-Item -LiteralPath (Join-Path $clientDir 'windows/runner/resources/chengliu.ico') -Destination $iconInStage -Force
 }
 
+$signScript = Join-Path $PSScriptRoot 'Sign-WindowsArtifacts.ps1'
+if ($CertificateThumbprint) {
+    $signParams = @{ CertificateThumbprint = $CertificateThumbprint; CertificateStore = $CertificateStore }
+    $nativeFiles = @('chengliu-helper.exe', 'chengliu_bridge.dll') |
+        ForEach-Object { Join-Path $stageDir $_ }
+    & $signScript -Path $nativeFiles @signParams
+}
+& (Join-Path $PSScriptRoot 'Set-HelperDigest.ps1') -BundleDirectory $stageDir
+if ($CertificateThumbprint) {
+    & $signScript -Path (Join-Path $stageDir 'chengliu.exe') @signParams
+}
+
 # Locate or install WiX Toolset (v5+ required for <Files Include=...>).
 $wixCmd = Get-Command wix -ErrorAction SilentlyContinue
 if (-not $wixCmd) {
@@ -167,17 +190,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "wix build failed with exit code $LASTEXITCODE"
 }
 
-if (-not [string]::IsNullOrWhiteSpace($CertificateThumbprint)) {
-    $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" -ErrorAction SilentlyContinue |
-        Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
-    if (-not $signtool) {
-        throw 'signtool.exe not found in Windows SDK.'
-    }
+if ($CertificateThumbprint) {
     Write-Host "==> Signing $msiName..."
-    & $signtool.FullName sign /fd SHA256 /sha1 $CertificateThumbprint /tr http://timestamp.digicert.com /td SHA256 $msiPath
-    if ($LASTEXITCODE -ne 0) { throw 'MSI signing failed.' }
-    & $signtool.FullName verify /pa $msiPath
-    if ($LASTEXITCODE -ne 0) { throw 'MSI signature verification failed.' }
+    & $signScript -Path $msiPath -CertificateThumbprint $CertificateThumbprint -CertificateStore $CertificateStore
 }
 
 # Validate generated MSI file magic header (OLE Compound File: D0 CF 11 E0 A1 B1 1A E1).

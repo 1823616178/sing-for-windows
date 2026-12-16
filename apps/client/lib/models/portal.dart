@@ -1,3 +1,17 @@
+class PortalActivity {
+  PortalActivity.fromJson(Map<String, dynamic> json)
+    : live = json['live'] == true,
+      items = [
+        for (final row in json['items'] as List)
+          (
+            time: PortalOverview._date(row['ts'])!,
+            action: row['action'] as String,
+          ),
+      ];
+  final bool live;
+  final List<({DateTime time, String action})> items;
+}
+
 class PortalDevice {
   PortalDevice.fromJson(Map<String, dynamic> j)
     : id = j['id'] as String,
@@ -215,7 +229,9 @@ class PortalOverview {
     'node_pending' => '节点正在发布，稍后将重新检查',
     'node_stale' => '节点回执过期，请联系管理员',
     'node_failed' => '节点发布失败，请联系管理员',
-    _ => configReady == false ? '中心暂未准备好可下载配置' : null,
+    _ when configReady == false => '中心暂未准备好可下载配置',
+    _ when effectiveRouting == 'cn' && !rulesReady => '中心分流规则尚未就绪，可切换到全局代理',
+    _ => null,
   };
   static DateTime? _date(Object? seconds) => seconds == null
       ? null

@@ -214,3 +214,21 @@ async fn preferences_port_validation_and_persistence() {
     assert!(!reloaded.auto_set_system_proxy);
     assert!(!reloaded.bypass_local_addresses);
 }
+
+#[tokio::test]
+async fn cancel_during_tun_authorization_prevents_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = setup_service(&dir).await;
+    svc.update_preferences(UserPreferences {
+        proxy_mode: ProxyMode::Tun,
+        ..Default::default()
+    })
+    .unwrap();
+    *rt.start_delay_ms.lock().unwrap() = 150;
+    let op = svc.connect(id, 1).await.unwrap();
+    tokio::task::yield_now().await;
+    assert_eq!(svc.get_snapshot().phase, ConnectionPhase::AwaitingElevation);
+    let cancelled = svc.cancel_operation(op).await.unwrap();
+    assert_eq!(cancelled.phase, ConnectionPhase::Disconnected);
+    assert!(rt.running_session.lock().unwrap().is_none());
+}

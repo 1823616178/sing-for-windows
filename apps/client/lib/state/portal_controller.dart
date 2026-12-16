@@ -57,6 +57,7 @@ class PortalController extends StateNotifier<PortalState> {
   final String? _id;
   int? _revision;
   Timer? _timer;
+  Timer? _afterRotation;
 
   void onRevision(int next) {
     if (!mounted || next == _revision) return;
@@ -87,6 +88,48 @@ class PortalController extends StateNotifier<PortalState> {
     }
   }
 
+  Stream<PortalActivity> activity() {
+    if (!mounted || _id == null || state.expired) {
+      return Stream.error(StateError('请重新登录'));
+    }
+    return _backend
+        .portalActivity(_id)
+        .takeWhile((_) => mounted && !state.expired)
+        .handleError((Object e) {
+          if (mounted && _authError(e)) {
+            state = PortalState(expired: true, message: e.toString());
+          }
+          throw e;
+        });
+  }
+
+  bool _rotating = false;
+  Future<void> rotate(String password) async {
+    if (_rotating) throw StateError('已在提交轮换');
+    _rotating = true;
+    try {
+      await _authenticated((id) => _backend.portalRotate(id, password));
+      if (!mounted || state.expired) return;
+      _afterRotation?.cancel();
+      // Wait for agent receipts. Only retry reads, never the rotation.
+      _afterRotation = Timer.periodic(const Duration(seconds: 15), (
+        timer,
+      ) async {
+        if (!mounted || state.expired || timer.tick > 8) {
+          timer.cancel();
+          return;
+        }
+        if (state.busy) return;
+        await refresh();
+        if (!mounted || state.expired || state.update != null) timer.cancel();
+      });
+      await refresh();
+      if (mounted && state.update != null) _afterRotation?.cancel();
+    } finally {
+      _rotating = false;
+    }
+  }
+
   Future<List<PortalDevice>> devices() =>
       _authenticated(_backend.portalDevices);
   Future<void> revoke(String device) =>
@@ -102,13 +145,8 @@ class PortalController extends StateNotifier<PortalState> {
     int? maxAccess,
     String? routing,
   }) => _authenticated(
-    (id) => _backend.portalLink(
-      id,
-      operation,
-      days,
-      maxAccess,
-      routing: routing,
-    ),
+    (id) =>
+        _backend.portalLink(id, operation, days, maxAccess, routing: routing),
   );
   Future<void> rename(String display) async {
     await _authenticated((id) => _backend.portalProfile(id, display));
@@ -183,6 +221,7 @@ class PortalController extends StateNotifier<PortalState> {
   @override
   void dispose() {
     _timer?.cancel();
+    _afterRotation?.cancel();
     super.dispose();
   }
 }

@@ -64,10 +64,7 @@ Future<void> showManualUpdateDialog(
       ],
     ),
     actions: [
-      OrbitButton(
-        label: '关闭',
-        onPressed: () => Navigator.of(context).pop(),
-      ),
+      OrbitButton(label: '关闭', onPressed: () => Navigator.of(context).pop()),
       OrbitButton(
         label: '复制链接',
         icon: LucideIcons.copy,
@@ -117,10 +114,7 @@ class _AppUpdateModal extends ConsumerStatefulWidget {
 class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
   bool _launchingInstaller = false;
 
-  Future<void> _installNow(
-    ClientUiState uiState,
-    ClientController ctrl,
-  ) async {
+  Future<void> _installNow(ClientUiState uiState, ClientController ctrl) async {
     if (_launchingInstaller) return;
     setState(() => _launchingInstaller = true);
     try {
@@ -221,7 +215,9 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                     const SizedBox(width: 6),
                     IconButton(
                       tooltip: '关闭',
-                      onPressed: busy ? null : () => Navigator.of(context).pop(),
+                      onPressed: busy
+                          ? null
+                          : () => Navigator.of(context).pop(),
                       icon: Icon(
                         LucideIcons.x,
                         size: 16,
@@ -282,7 +278,8 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                                 update.message!,
                                 style: TextStyle(
                                   fontSize: 12.5,
-                                  color: update.status == UpdateCheckStatus.error
+                                  color:
+                                      update.status == UpdateCheckStatus.error
                                       ? t.error
                                       : t.textSecondary,
                                 ),
@@ -368,12 +365,13 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                           ),
                         ),
                       ],
-                      if (update.isDownloaded &&
-                          snap.phase.isConnectedOrDegraded) ...[
+                      if (update.isDownloaded) ...[
                         const SizedBox(height: 12),
-                        const OrbitBanner(
+                        OrbitBanner(
                           tone: OrbitBannerTone.notice,
-                          message: '点击安装后将先安全断开当前连接并恢复系统代理，再启动 MSI 升级向导。',
+                          message: snap.phase.isConnectedOrDegraded
+                              ? '安装前会先断开并恢复网络设置。Windows 安装程序可能请求管理员权限。'
+                              : 'Windows 安装程序可能请求管理员权限。',
                         ),
                       ],
                     ],
@@ -406,7 +404,9 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                     ),
                     if (update.canDownload)
                       OrbitButton(
-                        label: uiState.downloadingUpdate ? '下载中…' : '下载 MSI 安装包',
+                        label: uiState.downloadingUpdate
+                            ? '下载中…'
+                            : '下载 MSI 安装包',
                         icon: LucideIcons.download,
                         style: OrbitButtonStyle.primary,
                         onPressed: busy ? null : ctrl.downloadAppUpdate,

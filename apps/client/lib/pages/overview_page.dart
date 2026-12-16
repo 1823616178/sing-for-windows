@@ -67,10 +67,12 @@ class OverviewPage extends StatelessWidget {
                   ),
                 ),
                 OrbitButton(
-                  label: '重新检查',
+                  label: needsTunRecovery(snap.recoveryItems)
+                      ? '检查 TUN 残留…'
+                      : '重新检查',
                   compact: true,
                   style: OrbitButtonStyle.primary,
-                  onPressed: controller.recheckRecovery,
+                  onPressed: () => requestRecoveryCheck(context, controller),
                 ),
               ],
             ),
@@ -92,7 +94,9 @@ class OverviewPage extends StatelessWidget {
         ] else if (uiState.reconnectPending) ...[
           OrbitBanner(
             tone: OrbitBannerTone.warning,
-            message: '内核异常退出，网络已清理。5 秒后将尝试重新连接一次。',
+            message: snap.effectiveProxyMode == ProxyMode.tun
+                ? '内核异常退出，${uiState.reconnectSeconds} 秒后将提示确认 TUN 重连，需要管理员权限。'
+                : '内核异常退出，网络已清理。${uiState.reconnectSeconds} 秒后将尝试重新连接一次。',
             trailing: OrbitButton(
               label: '取消重连',
               compact: true,
@@ -400,10 +404,7 @@ class _ProxyModeCard extends StatelessWidget {
         : snap.preferences.autoSetSystemProxy;
 
     return OrbitBox(
-      padding: EdgeInsets.symmetric(
-        horizontal: narrow ? 12 : 14,
-        vertical: 8,
-      ),
+      padding: EdgeInsets.symmetric(horizontal: narrow ? 12 : 14, vertical: 8),
       borderColor: connected ? t.accentPrimaryRing : t.border,
       child: Wrap(
         spacing: 10,
@@ -497,9 +498,7 @@ class _ProxyModeCard extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  connected
-                      ? (sysProxyOn ? '系统代理已开启' : '系统代理已关闭')
-                      : '自动系统代理',
+                  connected ? (sysProxyOn ? '系统代理已开启' : '系统代理已关闭') : '自动系统代理',
                   style: TextStyle(
                     fontSize: 12,
                     color: connected && sysProxyOn

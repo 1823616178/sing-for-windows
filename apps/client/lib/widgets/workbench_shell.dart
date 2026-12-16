@@ -205,7 +205,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           s.downloadingUpdate,
           s.updateBannerDismissed,
           s.busyAction,
-          s.reconnectPending,
+          s.reconnectSeconds,
           s.modeRestore,
         ),
       ),
@@ -594,7 +594,8 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           onPressed: ctrl.dismissModeRestore,
         ),
         OrbitButton(
-          label: '恢复原模式',
+          label: previous.mode == ProxyMode.tun ? '授权并恢复 TUN' : '恢复原模式',
+          icon: previous.mode == ProxyMode.tun ? LucideIcons.shield : null,
           compact: true,
           style: OrbitButtonStyle.primary,
           onPressed: ctrl.restorePreviousMode,
@@ -602,7 +603,9 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
       ],
     );
     final banner = OrbitBanner(
-      message: '切换未完成。可用${previous.mode.label}重新连接。',
+      message: previous.mode == ProxyMode.tun
+          ? '切换未完成。恢复 TUN 时，澄流助手将申请管理员权限设置虚拟网卡和路由。'
+          : '切换未完成。可用${previous.mode.label}重新连接。',
       trailing: narrow ? null : actions,
     );
     if (!narrow) return banner;

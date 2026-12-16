@@ -63,11 +63,14 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
         : '${widget.profile!.sourceIsHttp ? 'http' : 'https'}://${widget.profile!.sourceHost}',
   );
   final _name = TextEditingController();
+  final _scope = TextEditingController();
+  bool _singleServer = false;
   final _password = TextEditingController();
   final _confirm = TextEditingController();
   final _display = TextEditingController();
   final _invite = TextEditingController();
   bool _register = false;
+  String? _routing;
   String? _notice;
   String? _error;
   bool _busy = false;
@@ -77,6 +80,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
   void dispose() {
     _server.dispose();
     _name.dispose();
+    _scope.dispose();
     _password.dispose();
     _confirm.dispose();
     _display.dispose();
@@ -152,6 +156,11 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
       setState(() => _error = '请填写用户名和密码');
       return;
     }
+    if (!_register && _singleServer &&
+        !RegExp(r'^[a-z0-9_-]{1,32}$').hasMatch(_scope.text.trim())) {
+      setState(() => _error = '服务器 ID 限 1–32 位小写字母、数字、下划线或短横线');
+      return;
+    }
     if (_register) {
       if (_display.text.trim().runes.length > 64) {
         setState(() => _error = '昵称最多 64 个字符');
@@ -203,7 +212,8 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
         userName: userName,
         password: _password.text,
         profileId: widget.profile?.id,
-        server: widget.server,
+        server: _singleServer ? _scope.text.trim() : widget.server,
+        routing: _routing,
       );
       if (!mounted) return;
       _password.clear();
@@ -384,6 +394,62 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
               onSubmitted: (_) => _submit(),
             ),
           ),
+        if (!_register) ...[
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('分流模式', style: TextStyle(fontSize: 12, color: t.textSecondary)),
+              if (canSwitchMode)
+                OrbitButton(
+                  label: _singleServer ? '恢复全部服务器' : '指定服务器',
+                  compact: true,
+                  style: OrbitButtonStyle.link,
+                  onPressed: _busy ? null : () => setState(() {
+                    _singleServer = !_singleServer;
+                    _error = null;
+                  }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final mode in <(String?, String)>[
+                if (refresh) (null, '保留原模式'),
+                ('', '跟随分组'),
+                ('global', '全局代理'),
+                ('cn', '中外分流'),
+                ('direct', '全局直连'),
+              ])
+                OrbitButton(
+                  label: mode.$2,
+                  compact: true,
+                  style: (_routing ?? (refresh ? null : '')) == mode.$1
+                      ? OrbitButtonStyle.tinted
+                      : OrbitButtonStyle.secondary,
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() => _routing = mode.$1),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (!_register && _singleServer) ...[
+          OrbitTextField(
+            label: '仅导入此服务器',
+            controller: _scope,
+            hintText: '输入中心服务器 ID，例如 hk1',
+            enabled: !_busy,
+            prefixIcon: LucideIcons.server,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _submit(),
+          ),
+          const SizedBox(height: 12),
+        ],
         if (_notice != null) ...[
           OrbitBanner(tone: OrbitBannerTone.notice, message: _notice!),
           const SizedBox(height: 12),

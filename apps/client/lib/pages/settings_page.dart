@@ -153,7 +153,8 @@ class SettingsPage extends StatelessWidget {
                           '以本地代理模式启动时自动写入当前用户 Internet Settings，断开或退出时自动恢复原设置',
                       showTopBorder: true,
                       trailing: OrbitSwitch(
-                        value: snap.phase == ConnectionPhase.connected &&
+                        value:
+                            snap.phase == ConnectionPhase.connected &&
                                 snap.effectiveProxyMode == ProxyMode.localProxy
                             ? snap.systemProxyActive
                             : prefs.autoSetSystemProxy,
@@ -206,7 +207,7 @@ class SettingsPage extends StatelessWidget {
                   OrbitRowLine(
                     title: '内核异常退出后自动重连',
                     subtitle:
-                        '网络清理完成后等待 5 秒重连一次，可能弹出管理员授权。5 分钟内不重复尝试。主动断开不会重连。',
+                        '清理后等待 5 秒。本地代理自动重连，TUN 需确认管理员授权，后台时通过托盘提醒。5 分钟内只尝试一次。',
                     showTopBorder: true,
                     trailing: OrbitSwitch(
                       value: prefs.autoReconnect,
@@ -410,10 +411,12 @@ class SettingsPage extends StatelessWidget {
                             ),
                           ),
                         OrbitButton(
-                          label: '重新检查',
+                          label: needsTunRecovery(snap.recoveryItems)
+                              ? '检查 TUN 残留…'
+                              : '重新检查',
                           compact: true,
                           onPressed: snap.sessionId == null
-                              ? controller.recheckRecovery
+                              ? () => requestRecoveryCheck(context, controller)
                               : null,
                         ),
                       ],
@@ -643,8 +646,7 @@ class _LocalProxyPortEditorState extends State<_LocalProxyPortEditor> {
   @override
   void didUpdateWidget(covariant _LocalProxyPortEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.port != widget.port &&
-        _ctrl.text != widget.port.toString()) {
+    if (oldWidget.port != widget.port && _ctrl.text != widget.port.toString()) {
       _ctrl.text = widget.port.toString();
     }
   }

@@ -1,18 +1,28 @@
 use crate::pipe_client::HelperPipeClient;
 use crate::storage::ProfileStore;
 use chengliu_contract::{AppError, ErrorCode, ErrorStage};
-use chengliu_windows_helper::win_sec::{current_user_sid_string, to_wide_null};
+use chengliu_windows_helper::win_sec::{
+    current_user_sid_string, reject_reparse_points, to_wide_null,
+};
 use rand::RngCore;
+use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
+use std::fs::{File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED};
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+use windows::Win32::System::LibraryLoader::{
+    FindResourceW, LoadResource, LockResource, SizeofResource,
+};
+use windows::Win32::System::Threading::GetProcessId;
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
+const RT_RCDATA: PCWSTR = PCWSTR(10u16 as _);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone)]
@@ -36,11 +46,7 @@ pub struct LaunchedHelper {
 pub fn locate_helper_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    let candidate = dir.join("chengliu-helper.exe");
-    if candidate.is_file() {
-        return Some(candidate);
-    }
-    None
+    Some(dir.join("chengliu-helper.exe"))
 }
 
 /// Spawn a short-lived helper instance, pass a one-time 32-byte nonce via user-private file,
@@ -62,6 +68,14 @@ pub fn launch_helper_with_privilege(
     session_id: &str,
     elevate: bool,
 ) -> Result<LaunchedHelper, AppError> {
+    // Hold a read-only sharing lock through process creation and authentication.
+    let _helper_guard = match mode {
+        HelperLaunchMode::ElevatedUac { helper_exe } => Some(verify_helper(helper_exe)?),
+        HelperLaunchMode::DirectForTests { helper_exe, .. } => {
+            ensure_helper_exists(helper_exe)?;
+            None
+        }
+    };
     let mut nonce = [0u8; 32];
     rand::rng().fill_bytes(&mut nonce);
     let nonce_hex = hex::encode(nonce);
@@ -78,9 +92,8 @@ pub fn launch_helper_with_privilege(
     let nonce_file = store
         .write_ephemeral_handoff_file(&format!("nonce-{safe_sid}.txt"), nonce_hex.as_bytes())?;
 
-    match mode {
+    let launch = match mode {
         HelperLaunchMode::ElevatedUac { helper_exe } if elevate => {
-            ensure_helper_exists(helper_exe)?;
             let params = format!(
                 "--pipe \"{}\" --session-id \"{}\" --nonce-file \"{}\" --owner-sid \"{}\" --expected-pid {}",
                 pipe_name,
@@ -89,43 +102,39 @@ pub fn launch_helper_with_privilege(
                 owner_sid,
                 my_pid
             );
-            spawn_uac_elevated(helper_exe, &params).inspect_err(|_e| {
-                let _ = std::fs::remove_file(&nonce_file);
-            })?;
+            spawn_uac_elevated(helper_exe, &params)
         }
-        HelperLaunchMode::ElevatedUac { helper_exe } => {
-            ensure_helper_exists(helper_exe)?;
-            spawn_direct_helper(
-                helper_exe,
-                &pipe_name,
-                session_id,
-                &nonce_file,
-                &owner_sid,
-                my_pid,
-                store.root(),
-            )?;
-        }
+        HelperLaunchMode::ElevatedUac { helper_exe } => spawn_direct_helper(
+            helper_exe,
+            &pipe_name,
+            session_id,
+            &nonce_file,
+            &owner_sid,
+            my_pid,
+            store.root(),
+        ),
         HelperLaunchMode::DirectForTests {
             helper_exe,
             protected_root,
-        } => {
-            ensure_helper_exists(helper_exe)?;
-            spawn_direct_helper(
-                helper_exe,
-                &pipe_name,
-                session_id,
-                &nonce_file,
-                &owner_sid,
-                my_pid,
-                protected_root,
-            )?;
-        }
-    }
+        } => spawn_direct_helper(
+            helper_exe,
+            &pipe_name,
+            session_id,
+            &nonce_file,
+            &owner_sid,
+            my_pid,
+            protected_root,
+        ),
+    };
+    let pid = launch.inspect_err(|_| {
+        let _ = std::fs::remove_file(&nonce_file);
+    })?;
 
     let client = HelperPipeClient::connect_and_handshake(
         &pipe_name,
         session_id,
         &nonce_hex,
+        pid,
         Duration::from_secs(12),
     );
     let _ = std::fs::remove_file(&nonce_file);
@@ -146,7 +155,7 @@ fn spawn_direct_helper(
     owner_sid: &str,
     my_pid: u32,
     protected_root: &Path,
-) -> Result<(), AppError> {
+) -> Result<u32, AppError> {
     let mut cmd = Command::new(helper_exe);
     cmd.args([
         "--pipe",
@@ -163,15 +172,57 @@ fn spawn_direct_helper(
         &protected_root.to_string_lossy(),
     ])
     .creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn().map_err(|_| {
-        let _ = std::fs::remove_file(nonce_file);
+    cmd.spawn().map(|child| child.id()).map_err(|_| {
         AppError::new(
             ErrorCode::ElevationFailed,
             ErrorStage::Privilege,
             "无法启动本地助手进程",
         )
-    })?;
-    Ok(())
+    })
+}
+
+fn integrity_error() -> AppError {
+    AppError::new(
+        ErrorCode::CoreIntegrityFailed,
+        ErrorStage::Privilege,
+        "澄流助手与当前客户端不匹配，请从官方安装包重新安装。",
+    )
+}
+
+// The installer embeds the final (possibly signed) helper SHA-256 in the
+// runner's RCDATA. NULL selects the host executable, never a sidecar file.
+fn embedded_helper_digest() -> Option<[u8; 32]> {
+    unsafe {
+        let resource = FindResourceW(None, windows::core::w!("CHENGLIU_HELPER_SHA256"), RT_RCDATA);
+        if resource.is_invalid() || SizeofResource(None, resource) != 32 {
+            return None;
+        }
+        let bytes = LockResource(LoadResource(None, resource).ok()?).cast::<[u8; 32]>();
+        bytes.as_ref().copied()
+    }
+}
+
+fn verify_helper(path: &Path) -> Result<File, AppError> {
+    ensure_helper_exists(path)?;
+    if !path.is_absolute() || locate_helper_exe().as_deref() != Some(path) {
+        return Err(integrity_error());
+    }
+    reject_reparse_points(path)?;
+    lock_and_check_digest(path, embedded_helper_digest().ok_or_else(integrity_error)?)
+}
+
+fn lock_and_check_digest(path: &Path, expected: [u8; 32]) -> Result<File, AppError> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(1) // FILE_SHARE_READ
+        .open(path)
+        .map_err(|_| integrity_error())?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).map_err(|_| integrity_error())?;
+    if <[u8; 32]>::from(hash.finalize()) != expected {
+        return Err(integrity_error());
+    }
+    Ok(file)
 }
 
 fn ensure_helper_exists(path: &Path) -> Result<(), AppError> {
@@ -185,7 +236,7 @@ fn ensure_helper_exists(path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-fn spawn_uac_elevated(exe: &Path, params: &str) -> Result<(), AppError> {
+fn spawn_uac_elevated(exe: &Path, params: &str) -> Result<u32, AppError> {
     let verb = to_wide_null(OsStr::new("runas"));
     let file = to_wide_null(exe.as_os_str());
     let args = to_wide_null(OsStr::new(params));
@@ -206,27 +257,52 @@ fn spawn_uac_elevated(exe: &Path, params: &str) -> Result<(), AppError> {
             ..Default::default()
         };
 
-        if ShellExecuteExW(&mut sei).is_err() {
-            let err = GetLastError();
-            if err == ERROR_CANCELLED {
+        if let Err(err) = ShellExecuteExW(&mut sei) {
+            if err.code() == ERROR_CANCELLED.to_hresult() {
                 return Err(AppError::new(
                     ErrorCode::ElevationDenied,
                     ErrorStage::Privilege,
-                    "未获得创建虚拟网卡的权限。网络设置未更改。",
+                    "已取消管理员授权，本次操作已停止。",
                 )
                 .retryable(true));
             }
             return Err(AppError::new(
                 ErrorCode::ElevationFailed,
                 ErrorStage::Privilege,
-                "请求管理员权限启动助手失败，网络设置未更改。",
+                "无法以管理员权限启动澄流助手，请检查 Windows 权限设置。",
             )
             .retryable(true));
         }
 
-        if !sei.hProcess.is_invalid() {
-            let _ = CloseHandle(sei.hProcess);
+        if sei.hProcess.is_invalid() {
+            return Err(integrity_error());
         }
-        Ok(())
+        let pid = GetProcessId(sei.hProcess);
+        let _ = CloseHandle(sei.hProcess);
+        if pid == 0 {
+            return Err(integrity_error());
+        }
+        Ok(pid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helper_is_pinned_and_cannot_be_overwritten_during_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("helper.exe");
+        std::fs::write(&path, b"original").unwrap();
+        let digest = Sha256::digest(b"original").into();
+        let guard = lock_and_check_digest(&path, digest).unwrap();
+        assert!(std::fs::write(&path, b"substitute").is_err());
+        drop(guard);
+        std::fs::write(&path, b"substitute").unwrap();
+        assert_eq!(
+            lock_and_check_digest(&path, digest).unwrap_err().code,
+            ErrorCode::CoreIntegrityFailed
+        );
     }
 }

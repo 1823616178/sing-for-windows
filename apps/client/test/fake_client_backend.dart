@@ -46,6 +46,8 @@ class FakeClientBackend implements ClientBackend {
   @override
   Future<Map<String, dynamic>> portalStatistics(String id, int days) async => {
     'source': 'statistics',
+    'previous': {'total': '2048'},
+    'delayed': true,
     'current': {'up': '1024', 'down': '2048', 'conns': '23'},
   };
 
@@ -468,6 +470,22 @@ class FakeClientBackend implements ClientBackend {
   }
 
   int loginCount = 0;
+  String? loginRouting;
+  int rotations = 0;
+  @override
+  Future<void> portalRotate(String id, String password) async {
+    rotations++;
+  }
+
+  @override
+  Stream<PortalActivity> portalActivity(String id) => Stream.value(
+    PortalActivity.fromJson({
+      'live': false,
+      'items': [
+        {'ts': 1700000000, 'action': 'provision_rotate'},
+      ],
+    }),
+  );
 
   @override
   Future<ImportPreview> previewPortalLogin({
@@ -476,8 +494,10 @@ class FakeClientBackend implements ClientBackend {
     required String password,
     String? profileId,
     String? server,
+    String? routing,
   }) async {
     loginCount++;
+    loginRouting = routing;
     if ((baseUrl != 'https://panel.example.test' &&
             baseUrl != 'http://panel.example.test') ||
         userName != 'alice' ||
@@ -992,7 +1012,8 @@ class FakeClientBackend implements ClientBackend {
       assetDownloadUrl: cur.assetDownloadUrl,
       assetSizeBytes: cur.assetSizeBytes ?? 18 * 1024 * 1024,
       assetSha256: cur.assetSha256 ?? 'a' * 64,
-      downloadedPath: r'C:\Users\demo\AppData\Local\Chengliu\staging\updates\Chengliu-0.3.0-x64.msi',
+      downloadedPath:
+          r'C:\Users\demo\AppData\Local\Chengliu\staging\updates\Chengliu-0.3.0-x64.msi',
       message: '新版本 v${cur.latestVersion ?? '0.3.0'} 安装包已下载并校验通过',
     );
     _snapshot = _snapshot.copyWith(seq: ++_seq, appUpdate: downloaded);

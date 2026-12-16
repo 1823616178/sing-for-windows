@@ -201,37 +201,67 @@ impl AppService {
             if let Some(current) = metrics(&body["summary"])
                 .or_else(|| metrics(&body["current"]))
                 .or_else(|| metrics(&body))
+                .or_else(|| hourly_metrics(&body["hours"]))
             {
-                return Ok(
-                    json!({"current":current,"previous":metrics(&body["previous"]),"source":"statistics","effective_from":body["effective_from"].as_i64(),"partial":body["effective_from"].as_i64().is_some_and(|v|v>from)}),
-                );
+                let start = body["effective_from"]
+                    .as_i64()
+                    .or_else(|| body["from"].as_i64());
+                let previous = metrics(&body["previous"])
+                    .or_else(|| decimal(&body["previous"]).map(|total| json!({"total":total})));
+                return Ok(json!({
+                    "current": current, "previous": previous, "source":"statistics",
+                    "effective_from": start, "delayed": body["delayed"] == true,
+                    "partial": body["truncated"] == true || start.is_some_and(|v| v > from)
+                }));
             }
         }
         // Older centers expose only the documented traffic summary.
         let h = self.portal_traffic(id, days).await?;
-        Ok(
-            json!({"current":{"up":h.summary.up,"down":h.summary.down},"source":"traffic","partial":h.effective_from>from}),
-        )
+        Ok(json!({
+            "current": {
+                "up": h.summary.up, "down": h.summary.down,
+                "conns": h.summary.conns.and_then(|n|decimal(&Value::String(n)))
+            },
+            "source":"traffic", "partial":h.effective_from > from
+        }))
     }
 }
 
-fn ack(bytes: &[u8]) -> Result<account::Ack, AppError> {
+pub(super) fn ack(bytes: &[u8]) -> Result<account::Ack, AppError> {
     serde_json::from_slice::<account::Ack>(bytes)
         .ok()
         .filter(|a| a.ok)
         .ok_or_else(invalid_response)
 }
 
+fn decimal(field: &Value) -> Option<String> {
+    let s = field
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| field.as_u64().map(|n| n.to_string()))?;
+    (!s.is_empty() && s.len() <= 65 && s.bytes().all(|b| b.is_ascii_digit())).then_some(s)
+}
+
 fn metrics(v: &Value) -> Option<Value> {
-    let count = |key: &str, alias: &str| {
-        let field = v.get(key).or_else(|| v.get(alias))?;
-        let s = field
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| field.as_u64().map(|n| n.to_string()))?;
-        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then_some(s)
-    };
+    let count = |key: &str, alias: &str| decimal(v.get(key).or_else(|| v.get(alias))?);
     Some(
         json!({"up":count("up","up_bytes")?,"down":count("down","down_bytes")?,"conns":count("conns","connections")}),
+    )
+}
+
+fn hourly_metrics(hours: &Value) -> Option<Value> {
+    // Sum decimal counters as integers, never via floating point. Missing
+    // connection counts must not appear as a partial sum.
+    let mut up = 0u128;
+    let mut down = 0u128;
+    let mut conns = Some(0u128);
+    for hour in hours.as_array()? {
+        let number = |key: &str| decimal(&hour[key])?.parse::<u128>().ok();
+        up = up.checked_add(number("up")?)?;
+        down = down.checked_add(number("down")?)?;
+        conns = conns.and_then(|n| n.checked_add(number("conns")?));
+    }
+    Some(
+        json!({"up": up.to_string(), "down": down.to_string(), "conns": conns.map(|n|n.to_string())}),
     )
 }

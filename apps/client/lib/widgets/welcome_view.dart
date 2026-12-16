@@ -108,10 +108,13 @@ class UnauthenticatedWelcomeView extends StatelessWidget {
                                 ),
                               ),
                               OrbitButton(
-                                label: '重新检查',
+                                label: needsTunRecovery(snap.recoveryItems)
+                                    ? '检查 TUN 残留…'
+                                    : '重新检查',
                                 compact: true,
                                 style: OrbitButtonStyle.primary,
-                                onPressed: controller.recheckRecovery,
+                                onPressed: () =>
+                                    requestRecoveryCheck(context, controller),
                               ),
                             ],
                           ),

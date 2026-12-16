@@ -1,5 +1,9 @@
 #include "flutter_window.h"
 
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+#include <shellapi.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -25,6 +29,30 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  flutter::MethodChannel<flutter::EncodableValue> notifications(
+      flutter_controller_->engine()->messenger(), "chengliu/notifications",
+      &flutter::StandardMethodCodec::GetInstance());
+  notifications.SetMethodCallHandler([this](const auto& call, auto result) {
+    if (call.method_name() != "notifyTunReconnect") {
+      result->NotImplemented();
+      return;
+    }
+    // Match tray_manager's existing icon and callback. Clicking a reminder
+    // only opens the window, so an old notification cannot start a session.
+    NOTIFYICONDATAW info{};
+    info.cbSize = sizeof(info);
+    info.hWnd = GetHandle();
+    info.uID = 1;
+    info.uFlags = NIF_INFO;
+    info.dwInfoFlags = NIIF_INFO;
+    wcscpy_s(info.szInfoTitle, L"澄流 · TUN 已断开");
+    wcscpy_s(info.szInfo, L"内核异常退出。点击返回澄流，确认重连后再授权。");
+    if (Shell_NotifyIconW(NIM_MODIFY, &info)) {
+      result->Success();
+    } else {
+      result->Error("notify_failed", "Unable to show tray reminder");
+    }
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -51,6 +79,11 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_USER + 1 && wparam == 1 && lparam == NIN_BALLOONUSERCLICK) {
+    ShowWindow(hwnd, SW_RESTORE);
+    SetForegroundWindow(hwnd);
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

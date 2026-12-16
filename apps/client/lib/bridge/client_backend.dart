@@ -15,6 +15,8 @@ abstract class ClientBackend {
   Future<String> portalHealth(String base);
   Future<void> portalProfile(String id, String display);
   Future<void> portalPassword(String id, String old, String next);
+  Future<void> portalRotate(String id, String password);
+  Stream<PortalActivity> portalActivity(String id);
   Future<Map<String, dynamic>> portalLink(
     String id,
     String operation,
@@ -55,6 +57,7 @@ abstract class ClientBackend {
     required String password,
     String? profileId,
     String? server,
+    String? routing,
   });
   Future<ImportPreview> previewPortalRouting(
     String profileId, {
@@ -135,6 +138,29 @@ class RustClientBackend implements ClientBackend {
     (_) {},
   );
   @override
+  Future<void> portalRotate(String id, String password) => _call<void>(
+    () => rust_api.portalRotate(profileId: id, password: password),
+    (_) {},
+  );
+
+  @override
+  Stream<PortalActivity> portalActivity(String id) async* {
+    await _ensureRustInit();
+    try {
+      yield* rust_api
+          .portalActivity(profileId: id)
+          .where((raw) => raw.isNotEmpty)
+          .map(
+            (raw) => PortalActivity.fromJson(
+              jsonDecode(raw) as Map<String, dynamic>,
+            ),
+          );
+    } catch (e) {
+      throw ClientError.parseFromBridge(e);
+    }
+  }
+
+  @override
   Future<void> portalPassword(String id, String old, String next) =>
       _call<void>(
         () => rust_api.portalPassword(
@@ -185,56 +211,55 @@ class RustClientBackend implements ClientBackend {
   ExternalLibrary? _resolveNativeLibrary() {
     if (!Platform.isWindows) return null;
     final exeDir = p.dirname(Platform.resolvedExecutable);
-    final candidates =
-        <String>[
-          p.join(exeDir, 'chengliu_bridge.dll'),
-          p.normalize(
-            p.join(
-              exeDir,
-              '..',
-              '..',
-              '..',
-              '..',
-              '..',
-              'target',
-              'release',
-              'chengliu_bridge.dll',
-            ),
-          ),
-          p.normalize(
-            p.join(
-              exeDir,
-              '..',
-              '..',
-              '..',
-              '..',
-              '..',
-              'target',
-              'debug',
-              'chengliu_bridge.dll',
-            ),
-          ),
-          p.normalize(
-            p.join(
-              Directory.current.path,
-              '..',
-              '..',
-              'target',
-              'release',
-              'chengliu_bridge.dll',
-            ),
-          ),
-          p.normalize(
-            p.join(
-              Directory.current.path,
-              '..',
-              '..',
-              'target',
-              'debug',
-              'chengliu_bridge.dll',
-            ),
-          ),
-        ];
+    final candidates = <String>[
+      p.join(exeDir, 'chengliu_bridge.dll'),
+      p.normalize(
+        p.join(
+          exeDir,
+          '..',
+          '..',
+          '..',
+          '..',
+          '..',
+          'target',
+          'release',
+          'chengliu_bridge.dll',
+        ),
+      ),
+      p.normalize(
+        p.join(
+          exeDir,
+          '..',
+          '..',
+          '..',
+          '..',
+          '..',
+          'target',
+          'debug',
+          'chengliu_bridge.dll',
+        ),
+      ),
+      p.normalize(
+        p.join(
+          Directory.current.path,
+          '..',
+          '..',
+          'target',
+          'release',
+          'chengliu_bridge.dll',
+        ),
+      ),
+      p.normalize(
+        p.join(
+          Directory.current.path,
+          '..',
+          '..',
+          'target',
+          'debug',
+          'chengliu_bridge.dll',
+        ),
+      ),
+    ];
     for (final path in candidates) {
       if (File(path).existsSync()) {
         return ExternalLibrary.open(path);
@@ -368,6 +393,7 @@ class RustClientBackend implements ClientBackend {
     required String password,
     String? profileId,
     String? server,
+    String? routing,
   }) => _call(
     () => rust_api.previewPortalLogin(
       baseUrl: baseUrl,
@@ -375,6 +401,7 @@ class RustClientBackend implements ClientBackend {
       password: password,
       profileId: profileId,
       server: server,
+      routing: routing,
     ),
     ImportPreview.fromJson,
   );
@@ -384,10 +411,7 @@ class RustClientBackend implements ClientBackend {
     String profileId, {
     String? routing,
   }) => _call(
-    () => rust_api.previewPortalRouting(
-      profileId: profileId,
-      routing: routing,
-    ),
+    () => rust_api.previewPortalRouting(profileId: profileId, routing: routing),
     ImportPreview.fromJson,
   );
 
@@ -580,8 +604,10 @@ class RustClientBackend implements ClientBackend {
       _call(rust_api.downloadAppUpdate, AppUpdateInfo.fromJson);
 
   @override
-  Future<String> launchAppUpdateInstaller() =>
-      _call(rust_api.launchAppUpdateInstaller, (j) => (j['path'] as String?) ?? '');
+  Future<String> launchAppUpdateInstaller() => _call(
+    rust_api.launchAppUpdateInstaller,
+    (j) => (j['path'] as String?) ?? '',
+  );
 
   @override
   Future<String> openReleasePage() =>

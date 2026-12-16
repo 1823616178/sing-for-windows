@@ -203,7 +203,7 @@ enum ConnectionPhase {
     profileNeedsReview => '配置待确认',
     disconnected => '已断开',
     preparing => '准备中',
-    awaitingElevation => '等待授权',
+    awaitingElevation => '等待管理员授权',
     starting => '启动中',
     connected => '已连接',
     controlApiLost => '控制接口失联',

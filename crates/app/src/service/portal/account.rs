@@ -47,6 +47,7 @@ pub struct Totals {
     pub up: String,
     pub down: String,
     pub total: String,
+    pub conns: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]

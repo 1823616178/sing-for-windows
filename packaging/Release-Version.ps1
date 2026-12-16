@@ -6,7 +6,11 @@ param(
     [string]$Remote = 'origin',
     [string]$Notes = '',
     [switch]$SkipTests,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [ValidatePattern('^$|^[A-Fa-f0-9]{40}$')]
+    [string]$CertificateThumbprint = '',
+    [ValidateSet('CurrentUser', 'LocalMachine')]
+    [string]$CertificateStore = 'CurrentUser'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -129,7 +133,11 @@ try {
 
     # 3. Build Release & MSI installer BEFORE creating commit/tag so build failures never pollute git history.
     Write-Host "==> Building Windows MSI for $tag..." -ForegroundColor Cyan
-    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'Build-MsiInstaller.ps1') -Version $nextVer -InstallWix
+    $buildArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Build-MsiInstaller.ps1'), '-Version', $nextVer, '-InstallWix')
+    if ($CertificateThumbprint) {
+        $buildArgs += @('-CertificateThumbprint', $CertificateThumbprint, '-CertificateStore', $CertificateStore)
+    }
+    & pwsh @buildArgs
     if ($LASTEXITCODE -ne 0) { throw 'MSI build failed.' }
 
     # 4. Commit version bump & create tag.

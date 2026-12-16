@@ -54,6 +54,17 @@ Future<String> portalRegister({
 Future<String> portalLogout({required String profileId}) =>
     ChengliuRustLib.instance.api.crateApiPortalLogout(profileId: profileId);
 
+Future<String> portalRotate({
+  required String profileId,
+  required String password,
+}) => ChengliuRustLib.instance.api.crateApiPortalRotate(
+  profileId: profileId,
+  password: password,
+);
+
+Stream<String> portalActivity({required String profileId}) =>
+    ChengliuRustLib.instance.api.crateApiPortalActivity(profileId: profileId);
+
 Future<String> portalDevices({required String profileId}) =>
     ChengliuRustLib.instance.api.crateApiPortalDevices(profileId: profileId);
 
@@ -88,12 +99,14 @@ Future<String> previewPortalLogin({
   required String password,
   String? profileId,
   String? server,
+  String? routing,
 }) => ChengliuRustLib.instance.api.crateApiPreviewPortalLogin(
   baseUrl: baseUrl,
   userName: userName,
   password: password,
   profileId: profileId,
   server: server,
+  routing: routing,
 );
 
 Future<String> previewPortalRouting({

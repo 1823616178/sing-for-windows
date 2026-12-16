@@ -54,6 +54,14 @@ pub struct Node {
     pub status: String,
 }
 
+impl Node {
+    fn selected(&self, server: Option<&str>) -> bool {
+        self.enabled
+            && matches!(self.protocol.as_str(), "tuic" | "vless" | "hysteria2")
+            && server.is_none_or(|id| id == self.server_id)
+    }
+}
+
 #[derive(Deserialize)]
 struct Nodes {
     config_ready: Option<bool>,
@@ -99,17 +107,27 @@ impl Overview {
             Some("node_stale") => "节点回执过期，请联系管理员",
             Some("node_failed") => "节点发布失败，请联系管理员",
             _ if self.account.config_ready == Some(false) => "中心暂未准备好可下载配置",
-            _ if !self.nodes.iter().any(|n| {
-                n.enabled
-                    && n.status == "applied"
-                    && matches!(n.protocol.as_str(), "tuic" | "vless" | "hysteria2")
-                    && self.server.as_ref().is_none_or(|s| s == &n.server_id)
-            }) =>
+            _ if !self
+                .nodes
+                .iter()
+                .any(|n| n.selected(self.server.as_deref()) && n.status == "applied") =>
             {
                 "没有已生效且兼容的节点，请检查用户组授权和发布状态"
             }
             _ => return Ok(()),
         };
+        if self.server.is_none() && matches!(self.account.config_blocked_reason.as_deref(),
+            Some("node_pending" | "node_stale" | "node_failed"))
+        {
+            let ready = self.nodes.iter().filter(|n| n.selected(None) && n.status == "applied")
+                .map(|n| n.server_id.as_str()).collect::<std::collections::BTreeSet<_>>();
+            let blocked = self.nodes.iter().filter(|n| n.selected(None) && n.status != "applied")
+                .map(|n| n.server_id.as_str()).collect::<std::collections::BTreeSet<_>>();
+            let ids = ready.difference(&blocked).copied().take(5).collect::<Vec<_>>();
+            if !ids.is_empty() {
+                return Err(error(&format!("{reason}。可在新登录时指定已就绪的服务器 ID，例如 {}", ids.join("、"))));
+            }
+        }
         Err(error(reason))
     }
 }
@@ -139,8 +157,38 @@ impl Portal<'_> {
         if nodes.config_ready == Some(false) || account.config_ready.is_none() {
             account.config_ready = nodes.config_ready;
         }
-        if account.config_blocked_reason.is_none() {
+        // Both endpoints report account-wide readiness. Export checks node
+        // receipts only for the requested server and protocols. Keep account
+        // restrictions and unknown denials intact, even across racing reads.
+        let node_issue = |r: &str| matches!(r, "node_pending" | "node_stale" | "node_failed");
+        if account.config_blocked_reason.is_none()
+            || (account
+                .config_blocked_reason
+                .as_deref()
+                .is_some_and(node_issue)
+                && nodes
+                    .config_blocked_reason
+                    .as_deref()
+                    .is_some_and(|r| !node_issue(r)))
+        {
             account.config_blocked_reason = nodes.config_blocked_reason;
+        }
+        if account
+            .config_blocked_reason
+            .as_deref()
+            .is_some_and(node_issue)
+        {
+            let selected = |n: &&Node| n.selected(session.server.as_deref());
+            let mut scoped = nodes.items.iter().filter(selected).peekable();
+            if scoped.peek().is_some()
+                && scoped.all(|n| n.status == "applied")
+                && nodes.items.iter().any(|n| {
+                    n.enabled && !n.selected(session.server.as_deref()) && n.status != "applied"
+                })
+            {
+                account.config_ready = Some(true);
+                account.config_blocked_reason = None;
+            }
         }
         let rules_manifest = if account.rules_ready == Some(true) {
             self.rules_manifest().await
@@ -224,19 +272,23 @@ impl AppService {
             .await
             .map_err(network)?;
         if response.status() == StatusCode::NOT_MODIFIED {
-            return Ok(if self.rules_manifest_changed(&portal, id, revision).await {
-                SyncResult::Review
-            } else {
-                SyncResult::Unchanged
-            });
+            return Ok(
+                if self.rules_manifest_changed(&portal, id, revision).await {
+                    SyncResult::Review
+                } else {
+                    SyncResult::Unchanged
+                },
+            );
         }
         let raw = portal.read(&session, response).await?;
         if hex::encode(Sha256::digest(&raw)) == profile.raw_sha256 {
-            return Ok(if self.rules_manifest_changed(&portal, id, revision).await {
-                SyncResult::Review
-            } else {
-                SyncResult::Unchanged
-            });
+            return Ok(
+                if self.rules_manifest_changed(&portal, id, revision).await {
+                    SyncResult::Review
+                } else {
+                    SyncResult::Unchanged
+                },
+            );
         }
 
         {

@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'fake_client_backend.dart';
 
 class EventBackend extends FakeClientBackend {
+  EventBackend({super.initial});
+
   final stream = StreamController<Map<String, dynamic>>.broadcast(sync: true);
   @override
   Stream<Map<String, dynamic>> subscribeEvents() => stream.stream;
@@ -61,6 +63,49 @@ void main() {
       expect(controller.modeRestore != null, isFalse);
     });
   }
+
+  testWidgets(
+    'TUN reconnect requests confirmation without launching the helper',
+    (tester) async {
+      final backend = EventBackend(
+        initial: FakeClientBackend.createSampleConnectedSnapshot(
+          preferences: const UserPreferences(
+            proxyMode: ProxyMode.tun,
+            autoReconnect: true,
+          ),
+        ),
+      );
+      final controller = ClientController(backend);
+      final prompts = <String>[];
+      controller.onTunReconnect = (profile) async {
+        prompts.add(profile.id);
+      };
+      await controller.initialize();
+      backend.stream.add({
+        'kind': 'snapshot',
+        'seq': 11,
+        'snapshot': {
+          'seq': 11,
+          'core': {'verified': true},
+          'active_profile_id': 'prf-daily',
+          'phase': 'failed',
+          'profiles': [
+            {'id': 'prf-daily', 'revision': 3, 'can_activate': true},
+          ],
+          'last_error': {'code': 'kernel_exited'},
+          'preferences': {'auto_reconnect': true, 'proxy_mode': 'tun'},
+        },
+      });
+      await tester.pump(const Duration(seconds: 4));
+      expect(prompts, isEmpty);
+      expect(controller.state.reconnectSeconds, 1);
+      await tester.pump(const Duration(seconds: 2));
+      expect(prompts, ['prf-daily']);
+      expect(backend.connectCount, 0);
+      controller.dispose();
+      await backend.stream.close();
+    },
+  );
 
   for (final mode in [
     'success',

@@ -116,3 +116,17 @@ install(FILES
   DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime
   OPTIONAL)
+
+# Pin the unmodified helper in standalone builds. MSI staging repeats this
+# after signing the helper, before signing the runner.
+install(CODE "
+  if(EXISTS \"${INSTALL_BUNDLE_LIB_DIR}/chengliu-helper.exe\")
+    execute_process(
+      COMMAND pwsh -NoProfile -File \"${CMAKE_CURRENT_SOURCE_DIR}/../../../packaging/Set-HelperDigest.ps1\"
+              -BundleDirectory \"${INSTALL_BUNDLE_LIB_DIR}\"
+      RESULT_VARIABLE digest_status)
+    if(NOT digest_status STREQUAL \"0\")
+      message(FATAL_ERROR \"Could not embed the Chengliu helper digest\")
+    endif()
+  endif()
+" COMPONENT Runtime)

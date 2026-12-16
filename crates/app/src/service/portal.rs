@@ -7,6 +7,7 @@ const API: &str = "/api/v1/portal";
 const CONFIG: &str = "config?format=windows-tun&protocols=tuic,vless,hysteria2";
 
 mod account;
+mod activity;
 mod management;
 mod sync;
 
@@ -311,14 +312,28 @@ impl AppService {
         user_name: String,
         password: String,
         profile_id: Option<String>,
+        server: Option<String>,
+    ) -> Result<ImportPreview, AppError> {
+        self.preview_login_with_routing(base_url, user_name, password, profile_id, server, None)
+            .await
+    }
+
+    pub async fn preview_login_with_routing(
+        &self,
+        base_url: String,
+        user_name: String,
+        password: String,
+        profile_id: Option<String>,
         mut server: Option<String>,
+        requested: Option<String>,
     ) -> Result<ImportPreview, AppError> {
         let portal = Portal::new(&base_url)?;
         let name = user_name.trim();
         if name.is_empty() || password.is_empty() {
             return Err(error("请填写用户名和密码"));
         }
-        let mut routing = None;
+        let keep_routing = requested.is_none();
+        let mut routing = normalize_routing(requested)?;
         let title = if let Some(id) = &profile_id {
             let title = {
                 let inner = self.inner.lock().unwrap();
@@ -336,7 +351,10 @@ impl AppService {
                 return Err(error("请使用原中心和账号重新登录，切换账号请添加新配置"));
             }
             server = old.server;
-            routing = old.routing;
+            // Omitted on re-login preserves the previous choice. Empty means inherit.
+            if keep_routing {
+                routing = old.routing;
+            }
             title
         } else {
             let host = portal.origin.split_once("://").unwrap().1;
@@ -345,6 +363,12 @@ impl AppService {
                 None => format!("SBM · {host}"),
             }
         };
+        if server.as_ref().is_some_and(|id| {
+            !(1..=32).contains(&id.len()) || !id.bytes().all(|b|
+               b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        }) {
+            return Err(error("服务器 ID 限 1–32 位小写字母、数字、下划线或短横线"));
+        }
         let mut session = portal.login(name, &password).await?;
         session.server = server;
         session.routing = routing;

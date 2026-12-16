@@ -59,7 +59,13 @@ fn init_service_internal(data_dir: Option<String>) -> Result<Arc<AppService>, St
         .map(PathBuf::from)
         .unwrap_or_else(ProfileStore::default_root);
     let store = ProfileStore::new(root).map_err(serialize_err)?;
-    let helper_exe = locate_helper_exe().unwrap_or_else(|| PathBuf::from("chengliu-helper.exe"));
+    let helper_exe = locate_helper_exe().ok_or_else(|| {
+        serialize_err(AppError::new(
+            ErrorCode::ElevationFailed,
+            ErrorStage::Privilege,
+            "安装目录中缺少 chengliu-helper.exe，请重新安装澄流",
+        ))
+    })?;
     let runtime = Arc::new(WindowsKernelRuntime::new(
         HelperLaunchMode::ElevatedUac { helper_exe },
         store.clone(),
@@ -178,6 +184,31 @@ pub async fn portal_logout(profile_id: String) -> Result<String, String> {
     serialize_ok(&result)
 }
 
+pub async fn portal_rotate(profile_id: String, password: String) -> Result<String, String> {
+    serialize_ok(
+        &get_service()?
+            .portal_rotate(&profile_id, &password)
+            .await
+            .map_err(serialize_err)?,
+    )
+}
+
+pub async fn portal_activity(profile_id: String, sink: StreamSink<String>) -> Result<(), String> {
+    // The generated Dart method does not await the task future. Deliver
+    // failures through the same stream as the activity snapshots.
+    let result = match get_service() {
+        Ok(svc) => svc
+            .portal_activity(&profile_id, |frame| sink.add(frame).is_ok())
+            .await
+            .map_err(serialize_err),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        let _ = sink.add_error(e);
+    }
+    Ok(())
+}
+
 pub async fn portal_devices(profile_id: String) -> Result<String, String> {
     let result = get_service()?
         .portal_devices(&profile_id)
@@ -227,9 +258,10 @@ pub async fn preview_portal_login(
     password: String,
     profile_id: Option<String>,
     server: Option<String>,
+    routing: Option<String>,
 ) -> Result<String, String> {
     let preview = get_service()?
-        .preview_scoped_login(base_url, user_name, password, profile_id, server)
+        .preview_login_with_routing(base_url, user_name, password, profile_id, server, routing)
         .await
         .map_err(serialize_err)?;
     serialize_ok(&preview)
@@ -378,19 +410,13 @@ pub async fn set_routing_mode(mode: String) -> Result<String, String> {
             "无效的分流模式参数",
         ))
     })?;
-    let snap = svc
-        .set_routing_mode(parsed)
-        .await
-        .map_err(serialize_err)?;
+    let snap = svc.set_routing_mode(parsed).await.map_err(serialize_err)?;
     serialize_ok(&snap)
 }
 
 pub async fn set_system_proxy(enabled: bool) -> Result<String, String> {
     let svc = get_service()?;
-    let snap = svc
-        .set_system_proxy(enabled)
-        .await
-        .map_err(serialize_err)?;
+    let snap = svc.set_system_proxy(enabled).await.map_err(serialize_err)?;
     serialize_ok(&snap)
 }
 

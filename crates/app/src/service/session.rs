@@ -139,7 +139,8 @@ impl AppService {
                                 })
                             {
                                 let mut index = inner.index.clone();
-                                if let Some(r) = index.profiles.iter_mut().find(|p| p.id == active_pid)
+                                if let Some(r) =
+                                    index.profiles.iter_mut().find(|p| p.id == active_pid)
                                 {
                                     r.preferred_node = Some(sel.active_node.clone());
                                     match self.store.save_index(&index) {
@@ -483,16 +484,22 @@ impl AppService {
     }
     async fn recovery(&self, passive: bool) -> Result<AppSnapshot, AppError> {
         let _permit = self.lifecycle.lock().await;
-        {
+        let allow_elevation = {
             let inner = self.inner.lock().unwrap();
             if inner.coordinator.state().active_session_id.is_some() {
                 return Ok(build_snapshot(&inner));
             }
-        }
+            inner.recovery_items.iter().any(|item| {
+                matches!(
+                    item.category.as_str(),
+                    "tun_ledger" | "adapter" | "route" | "network"
+                )
+            })
+        };
         let (pending, checked_at_ms, items) = if passive {
             self.runtime.check_recovery().await?
         } else {
-            self.runtime.verify_recovery().await?
+            self.runtime.verify_recovery(allow_elevation).await?
         };
         {
             let mut inner = self.inner.lock().unwrap();

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
@@ -33,6 +34,50 @@ class DesktopHost with WindowListener, TrayListener {
     }
   }
 
+  Future<void> _promptTunReconnect(ProfileSummary profile) async {
+    if (_quitting || _confirming) return;
+    try {
+      final foreground =
+          await windowManager.isVisible() &&
+          !await windowManager.isMinimized() &&
+          await windowManager.isFocused();
+      if (_quitting || _confirming || !controller.mounted) return;
+      final snap = controller.currentSnapshot;
+      if (snap.phase != ConnectionPhase.failed ||
+          snap.lastError?.code != 'kernel_exited' ||
+          snap.effectiveProxyMode != ProxyMode.tun ||
+          !snap.preferences.autoReconnect ||
+          snap.activeProfile?.id != profile.id ||
+          snap.activeProfile?.revision != profile.revision) {
+        return;
+      }
+      if (!foreground) {
+        if (_trayReady) {
+          await const MethodChannel(
+            'chengliu/notifications',
+          ).invokeMethod<void>('notifyTunReconnect');
+        }
+        return;
+      }
+      final context = navigatorKey.currentState?.overlay?.context;
+      if (context == null ||
+          !context.mounted ||
+          navigatorKey.currentState!.canPop()) {
+        return;
+      }
+      _confirming = true;
+      try {
+        await confirmConnection(context, controller, profile);
+      } finally {
+        _confirming = false;
+      }
+    } on PlatformException {
+      // The normal reconnect button remains available after a notification fails.
+    } on MissingPluginException {
+      // Older hosts may not provide tray notifications.
+    }
+  }
+
   Future<void> initWindowAndTray() async {
     if (!Platform.isWindows) return;
     await windowManager.ensureInitialized();
@@ -50,6 +95,7 @@ class DesktopHost with WindowListener, TrayListener {
       await windowManager.focus();
     });
     windowManager.addListener(this);
+    controller.onTunReconnect = _promptTunReconnect;
 
     try {
       final iconPath = _resolveTrayIconPath();
@@ -372,6 +418,7 @@ class DesktopHost with WindowListener, TrayListener {
   }
 
   void dispose() {
+    controller.onTunReconnect = null;
     if (Platform.isWindows) {
       windowManager.removeListener(this);
       if (_trayReady) {

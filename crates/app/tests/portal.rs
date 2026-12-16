@@ -144,6 +144,9 @@ async fn mock(script: Vec<(&'static str, u16, String)>) -> (String, JoinHandle<(
                         .unwrap()
                         .to_string();
                 }
+                if expected.starts_with("POST /api/v1/portal/rotate ") {
+                    assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(), json!({"password":" synthetic "}));
+                }
                 if expected.starts_with("POST /api/v1/portal/devices ") {
                     assert_eq!(
                         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
@@ -155,7 +158,8 @@ async fn mock(script: Vec<(&'static str, u16, String)>) -> (String, JoinHandle<(
                 "{CENTER}",
                 &format!("http://{}", stream.get_ref().local_addr().unwrap()),
             );
-            let reply = format!("HTTP/1.1 {status} OK\r\nRetry-After: 300\r\nLocation: /redirected\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+            let mime = if body.starts_with("data:") { "text/event-stream; charset=utf-8" } else { "application/json" };
+            let reply = format!("HTTP/1.1 {status} OK\r\nRetry-After: 300\r\nLocation: /redirected\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
             stream.write_all(reply.as_bytes()).await.unwrap();
         }
     });
@@ -940,4 +944,183 @@ async fn portal_routing_rules_manifest_switch_and_trusted_origin() {
     assert_eq!(link_routing_seen.lock().unwrap().as_deref(), Some("cn"));
 
     server.abort();
+}
+
+#[tokio::test]
+async fn scoped_routing_respects_account_denials_and_excludes_unrelated_receipts() {
+    const HK: &str = "GET /api/v1/portal/config?format=windows-tun&protocols=tuic,vless,hysteria2&server=hk&routing=global HTTP/1.1";
+    let me = json!({
+        "user_name":"alice","display_name":"","limit_bytes":"0","used_bytes":"0",
+        "routing":"cn","rules_ready":false,"config_ready":false,"config_blocked_reason":"node_pending"
+    });
+    let nodes = json!({"config_ready":false,"config_blocked_reason":"node_pending","items":[
+        {"server_id":"hk","server_name":"HK","inbound_tag":"a","protocol":"tuic","enabled":true,"status":"applied"},
+        {"server_id":"jp","server_name":"JP","inbound_tag":"b","protocol":"vless","enabled":true,"status":"pending"},
+        {"server_id":"hk","server_name":"HK","inbound_tag":"c","protocol":"hysteria","enabled":true,"status":"stale"}
+    ]});
+    let mut quota = me.clone();
+    quota["config_blocked_reason"] = json!("quota");
+    let (base, task) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, me.to_string()),
+        (NODES, 200, nodes.to_string()),
+        (HK, 200, VALID.into()),
+        (ME, 200, me.to_string()),
+        (NODES, 200, nodes.to_string()),
+        (HK, 304, String::new()),
+        (ME, 200, quota.to_string()),
+        (NODES, 200, nodes.to_string()),
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, me.to_string()),
+        (NODES, 200, nodes.to_string()),
+        ("POST /api/v1/portal/logout HTTP/1.1", 200, "{}".into()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let p = svc
+        .preview_login_with_routing(
+            base.clone(),
+            "alice".into(),
+            " test ".into(),
+            None,
+            Some("hk".into()),
+            Some("global".into()),
+        )
+        .await
+        .unwrap();
+    let s = svc
+        .stage_rules(p.preview_id, p.raw_sha256, false)
+        .await
+        .unwrap();
+    let id = svc
+        .commit_profile(s.staged_id, "HK".into(), None, true)
+        .unwrap()
+        .id;
+    let o = svc.portal_overview(&id).await.unwrap();
+    assert_eq!(o.account.config_ready, Some(true));
+    assert!(o.account.config_blocked_reason.is_none());
+    assert_eq!(o.routing.as_deref(), Some("global"));
+    svc.sync_portal_config(&id, 1).await.unwrap();
+    let err = svc
+        .preview_portal_routing(id, Some("direct".into()))
+        .await
+        .unwrap_err();
+    assert!(err.user_message.contains("流量"));
+    let err = svc
+        .preview_login_with_routing(
+            base,
+            "alice".into(),
+            " test ".into(),
+            None,
+            None,
+            Some("global".into()),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.user_message.contains("发布"));
+    assert!(err.user_message.contains("hk"));
+    assert!(!err.user_message.contains("jp"));
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn hourly_stats_activity_and_rotation_match_center() {
+    const EVENTS: &str = "GET /api/v1/portal/events HTTP/1.1";
+    const ROTATE: &str = "POST /api/v1/portal/rotate HTTP/1.1";
+    let events = json!([{"ts":1700000000,"action":"user_login","detail":TOKEN}]);
+    let (base, task) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (CONFIG, 200, VALID.into()),
+        (
+            "GET /api/v1/portal/statistics",
+            200,
+            json!({"hours":[
+            {"up":"18446744073709551616","down":"20","conns":"4"},
+            {"up":"3","down":"5","conns":"2"}
+        ],"previous":"25","truncated":true,"delayed":true,"servers":[TOKEN]})
+            .to_string(),
+        ),
+        (
+            "GET /api/v1/portal/statistics",
+            200,
+            json!({"hours":[],"previous":null}).to_string(),
+        ),
+        (EVENTS, 200, events.to_string()),
+        (
+            EVENTS,
+            200,
+            format!("data: {events}\r\n\r\n: ping\n\ndata: []\n\n"),
+        ),
+        (CONFIG, 200, VALID.into()),
+        (ROTATE, 403, TOKEN.into()),
+        (ROTATE, 409, TOKEN.into()),
+        (ROTATE, 200, json!({"ok":true}).to_string()),
+        (EVENTS, 401, TOKEN.into()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let p = svc
+        .preview_portal_login(base, "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    let s = svc
+        .stage_rules(p.preview_id, p.raw_sha256, false)
+        .await
+        .unwrap();
+    let id = svc
+        .commit_profile(s.staged_id, "Test".into(), None, true)
+        .unwrap()
+        .id;
+    let stats = svc.portal_statistics(&id, 7).await.unwrap();
+    assert_eq!(
+        stats["current"],
+        json!({"up":"18446744073709551619","down":"25","conns":"6"})
+    );
+    assert_eq!(stats["previous"]["total"], "25");
+    assert_eq!(stats["source"], "statistics");
+    assert_eq!(stats["delayed"], true);
+    assert_eq!(stats["partial"], true);
+    assert!(!stats.to_string().contains(TOKEN));
+    let empty = svc.portal_statistics(&id, 30).await.unwrap();
+    assert_eq!(empty["current"]["up"], "0");
+    assert!(empty["previous"].is_null());
+    let mut frames = Vec::new();
+    for _ in 0..2 {
+        svc.portal_activity(&id, |frame| {
+            frames.push(frame);
+            true
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(frames.len(), 4);
+    assert!(!frames.join("").contains(TOKEN));
+    assert!(frames[0].contains("\"live\":false"));
+    assert!(frames[1].contains("\"live\":true"));
+    assert!(frames[2].is_empty());
+    assert!(frames[3].contains("\"items\":[]"));
+    let p = svc
+        .refresh_profile_preview(id.clone(), false)
+        .await
+        .unwrap();
+    for msg in ["密码", "节点"] {
+        let err = svc.portal_rotate(&id, " synthetic ").await.err().unwrap();
+        assert!(err.user_message.contains(msg));
+        assert!(!err.user_message.contains(TOKEN));
+    }
+    assert!(svc.portal_rotate(&id, " synthetic ").await.unwrap().ok);
+    assert!(svc
+        .stage_rules(p.preview_id, p.raw_sha256, false)
+        .await
+        .is_err());
+    let err = svc.portal_activity(&id, |_| true).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::PortalSessionExpired);
+    task.await.unwrap();
 }

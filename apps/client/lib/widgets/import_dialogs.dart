@@ -165,10 +165,7 @@ Future<void> _showUrlInputModal(
   if (!context.mounted || rawUrl == null || rawUrl.isEmpty) return;
 
   try {
-    final preview = await controller.previewImportUrl(
-      rawUrl,
-      allowHttp: true,
-    );
+    final preview = await controller.previewImportUrl(rawUrl, allowHttp: true);
     if (!context.mounted) return;
     await _showPreviewAndStageModal(context, controller, preview);
   } catch (e) {
@@ -362,10 +359,8 @@ Future<void> _showPreviewAndStageModal(
                                   runSpacing: 5,
                                   children: s.ruleSources
                                       .map(
-                                        (r) => OrbitTag(
-                                          label: r.tag,
-                                          muted: true,
-                                        ),
+                                        (r) =>
+                                            OrbitTag(label: r.tag, muted: true),
                                       )
                                       .toList(growable: false),
                                 ),
@@ -588,25 +583,48 @@ Future<void> confirmConnection(
   final proxyMode = snap.capabilities.supportsLocalProxy
       ? snap.preferences.proxyMode
       : ProxyMode.tun;
-  if (!await showConnectConfirmDialog(
+  ctrl.cancelReconnect();
+  bool stillCurrent(ProxyMode mode) {
+    final current = ctrl.currentSnapshot;
+    return _sameProxyPreferences(
+          snap.preferences.copyWith(proxyMode: mode),
+          current.preferences,
+        ) &&
+        current.activeProfile?.id == profile.id &&
+        current.activeProfile?.revision == profile.revision &&
+        current.sessionId == null &&
+        current.operationId == null &&
+        current.recoveryItems.isEmpty &&
+        current.capabilities.supportsLocalProxy ==
+            snap.capabilities.supportsLocalProxy;
+  }
+
+  Future<ProxyMode?> confirm(ProxyMode mode) => showConnectConfirmDialog(
     context,
     profile,
-    proxyMode: proxyMode,
+    proxyMode: mode,
+    allowLocalProxy: snap.capabilities.supportsLocalProxy,
     routingMode: snap.preferences.localProxyRoutingMode,
     localProxyPort: snap.preferences.localProxyPort,
     autoSetSystemProxy: snap.preferences.autoSetSystemProxy,
     bypassLocalAddresses: snap.preferences.bypassLocalAddresses,
-  )) {
-    return;
-  }
-  final current = ctrl.currentSnapshot;
-  if (!_sameProxyPreferences(snap.preferences, current.preferences) ||
-      current.activeProfile?.id != profile.id ||
-      current.activeProfile?.revision != profile.revision ||
-      current.sessionId != null ||
-      current.operationId != null) {
+  );
+
+  final selected = await confirm(proxyMode);
+  if (selected == null || !context.mounted) return;
+  if (!stillCurrent(snap.preferences.proxyMode)) {
     ctrl.showToast('配置或会话已变化，请重新确认');
     return;
+  }
+  if (selected != proxyMode) {
+    // Show the proposed system proxy changes before saving the new mode.
+    if (await confirm(selected) != selected || !context.mounted) return;
+    if (!stillCurrent(snap.preferences.proxyMode)) {
+      ctrl.showToast('配置或会话已变化，请重新确认');
+      return;
+    }
+    if (!await ctrl.setProxyMode(selected)) return;
+    if (!context.mounted || !stillCurrent(selected)) return;
   }
   await ctrl.connectActive();
 }
@@ -652,7 +670,7 @@ Future<void> confirmSwitchProxyMode(
       children: [
         Text(
           targetMode == ProxyMode.tun
-              ? '将先安全断开当前本地代理并恢复 Windows 系统代理，随后以 TUN 虚拟网卡重新连接。系统会弹出 UAC 管理员权限确认。'
+              ? '将先安全断开当前本地代理并恢复 Windows 系统代理，随后以 TUN 虚拟网卡重新连接。Windows 可能要求授权 chengliu-helper.exe 设置网卡、路由和 DNS。取消授权后可恢复本地代理。'
               : '将先安全断开当前 TUN 虚拟网卡，随后在本机 127.0.0.1:$targetPort 启动本地代理，使用${(routing ?? before.preferences.localProxyRoutingMode).label}（无需管理员权限）。',
           style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
         ),
@@ -681,6 +699,7 @@ Future<void> confirmSwitchProxyMode(
       ),
       OrbitButton(
         label: '断开并切换',
+        icon: targetMode == ProxyMode.tun ? LucideIcons.shield : null,
         style: OrbitButtonStyle.primary,
         onPressed: () => Navigator.of(context).pop(true),
       ),
@@ -751,17 +770,18 @@ Future<bool> showSwitchNodeConfirmDialog(
   return ok == true;
 }
 
-Future<bool> showConnectConfirmDialog(
+Future<ProxyMode?> showConnectConfirmDialog(
   BuildContext context,
   ProfileSummary profile, {
   ProxyMode proxyMode = ProxyMode.tun,
+  bool allowLocalProxy = false,
   LocalProxyRoutingMode routingMode = LocalProxyRoutingMode.rule,
   int localProxyPort = defaultLocalProxyPort,
   bool autoSetSystemProxy = true,
   bool bypassLocalAddresses = true,
 }) async {
   if (proxyMode == ProxyMode.localProxy) {
-    final ok = await showOrbitModal<bool>(
+    final ok = await showOrbitModal<ProxyMode>(
       context: context,
       title: '准备启动本地代理',
       icon: LucideIcons.globe,
@@ -787,29 +807,26 @@ Future<bool> showConnectConfirmDialog(
         ],
       ),
       actions: [
-        OrbitButton(
-          label: '取消',
-          onPressed: () => Navigator.of(context).pop(false),
-        ),
+        OrbitButton(label: '取消', onPressed: () => Navigator.of(context).pop()),
         OrbitButton(
           label: '启动本地代理',
           style: OrbitButtonStyle.primary,
-          onPressed: () => Navigator.of(context).pop(true),
+          onPressed: () => Navigator.of(context).pop(ProxyMode.localProxy),
         ),
       ],
     );
-    return ok == true;
+    return ok;
   }
 
-  final ok = await showOrbitModal<bool>(
+  final ok = await showOrbitModal<ProxyMode>(
     context: context,
-    title: '准备建立 TUN 隧道',
+    title: '开启 TUN 需要管理员权限',
     icon: LucideIcons.shield,
     body: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          '本次连接将创建虚拟网卡（${profile.tunInterfaceName ?? "TUN"}）、接管系统路由并按「${profile.name}」执行 DNS 分流。需要时系统会弹出 UAC 权限确认。',
+          '澄流助手 chengliu-helper.exe 将创建虚拟网卡（${profile.tunInterfaceName ?? "TUN"}）、接管系统路由并按「${profile.name}」执行 DNS 分流。Windows 可能会请求授权。断开连接后助手将退出。',
           style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
         ),
         if (!profile.strictRoute) ...[
@@ -822,18 +839,21 @@ Future<bool> showConnectConfirmDialog(
       ],
     ),
     actions: [
+      OrbitButton(label: '取消', onPressed: () => Navigator.of(context).pop()),
+      if (allowLocalProxy)
+        OrbitButton(
+          label: '使用本地代理',
+          onPressed: () => Navigator.of(context).pop(ProxyMode.localProxy),
+        ),
       OrbitButton(
-        label: '取消',
-        onPressed: () => Navigator.of(context).pop(false),
-      ),
-      OrbitButton(
-        label: '继续并连接',
+        label: '授权并连接',
+        icon: LucideIcons.shield,
         style: OrbitButtonStyle.primary,
-        onPressed: () => Navigator.of(context).pop(true),
+        onPressed: () => Navigator.of(context).pop(ProxyMode.tun),
       ),
     ],
   );
-  return ok == true;
+  return ok;
 }
 
 Future<void> showProfileDetailDialog(
@@ -970,11 +990,28 @@ Future<void> showProfileDetailDialog(
   );
 }
 
+bool needsTunRecovery(List<RecoveryItem> items) => items.any(
+  (item) => const {
+    'tun_ledger',
+    'adapter',
+    'route',
+    'network',
+  }.contains(item.category),
+);
+
+Future<void> requestRecoveryCheck(BuildContext context, ClientController ctrl) {
+  final items = ctrl.currentSnapshot.recoveryItems;
+  return needsTunRecovery(items)
+      ? showRecoveryDialog(context, ctrl, items)
+      : ctrl.recheckRecovery();
+}
+
 Future<void> showRecoveryDialog(
   BuildContext context,
   ClientController controller,
   List<RecoveryItem> items,
 ) {
+  final elevated = needsTunRecovery(items);
   return showOrbitModal<void>(
     context: context,
     title: '网络恢复诊断',
@@ -987,6 +1024,12 @@ Future<void> showRecoveryDialog(
           message: '仅自动清理可证明归属本会话且未被外部改写的项目，其他网络变更将保留。',
         ),
         const SizedBox(height: 12),
+        if (elevated) ...[
+          const Text(
+            '检查 TUN 网卡、路由并清理上次会话的受保护文件时，Windows 可能请求授权澄流助手 chengliu-helper.exe。',
+          ),
+          const SizedBox(height: 12),
+        ],
         if (items.isEmpty)
           Text(
             '当前未检测到残留项。',
@@ -1011,10 +1054,16 @@ Future<void> showRecoveryDialog(
     actions: [
       OrbitButton(label: '关闭', onPressed: () => Navigator.of(context).pop()),
       OrbitButton(
-        label: '重新检查',
+        label: elevated ? '授权并检查' : '重新检查',
+        icon: elevated ? LucideIcons.shield : null,
         style: OrbitButtonStyle.primary,
         onPressed: () async {
           Navigator.of(context).pop();
+          if (needsTunRecovery(controller.currentSnapshot.recoveryItems) !=
+              elevated) {
+            controller.showToast('恢复记录已变化，请重新检查');
+            return;
+          }
           await controller.recheckRecovery();
         },
       ),

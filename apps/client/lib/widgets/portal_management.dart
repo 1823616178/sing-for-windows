@@ -133,6 +133,16 @@ class _Stats extends StatefulWidget {
 class _StatsState extends State<_Stats> {
   int days = 7;
   late Future<Map<String, dynamic>> future = widget.controller.statistics(days);
+  String _comparison(Map current, BigInt previous) {
+    final delta =
+        Usage.fromJson(Map<String, dynamic>.from(current)).total - previous;
+    if (delta == BigInt.zero) return '与上一时段持平';
+    final percent = previous == BigInt.zero
+        ? ''
+        : '（${(delta.abs() * BigInt.from(100) / previous).toStringAsFixed(1)}%）';
+    return '本期${delta.isNegative ? '减少' : '增加'} ${PortalOverview.bytes(delta.abs())}$percent';
+  }
+
   Widget summary(String title, Map values, {bool showTopBorder = true}) {
     final usage = Usage.fromJson(Map<String, dynamic>.from(values));
     final conns = values['conns'];
@@ -184,13 +194,25 @@ class _StatsState extends State<_Stats> {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                summary(
-                  '当前时段',
-                  data['current'] as Map,
-                  showTopBorder: false,
-                ),
-                if (data['previous'] is Map)
+                summary('当前时段', data['current'] as Map, showTopBorder: false),
+                if (data['previous'] case {'total': final String total})
+                  OrbitRowLine(
+                    title:
+                        '上一时段 · ${PortalOverview.bytes(BigInt.parse(total))}',
+                    subtitle: _comparison(
+                      data['current'] as Map,
+                      BigInt.parse(total),
+                    ),
+                  )
+                else if (data['previous'] is Map)
                   summary('上一时段', data['previous'] as Map),
+                if (data['delayed'] == true) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '部分节点上报延迟，当前统计可能偏低',
+                    style: TextStyle(fontSize: 12, color: t.warning),
+                  ),
+                ],
                 if (data['partial'] == true) ...[
                   const SizedBox(height: 8),
                   Text(

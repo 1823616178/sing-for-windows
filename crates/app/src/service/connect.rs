@@ -19,7 +19,7 @@ impl AppService {
         }
         // Hold the permit across the spawned task, including cleanup of a late start.
         let permit = self.lifecycle.clone().lock_owned().await;
-        let (op_id, start_args, staged_zip_for_helper) = {
+        let (op_id, start_args) = {
             let mut inner = self.inner.lock().unwrap();
             recompute_prerequisites(&mut inner);
 
@@ -119,12 +119,14 @@ impl AppService {
 
             let manifest = current_manifest();
             let staged_zip = self.store.core_zip_staging_path(manifest.zip_name);
-            let staged_zip_opt = staged_zip.is_file().then_some((
-                staged_zip,
-                manifest.zip_sha256.to_string(),
-                manifest.version.to_string(),
-                manifest.arch.to_string(),
-            ));
+            let staged_core = staged_zip
+                .is_file()
+                .then(|| crate::runtime_trait::StagedCore {
+                    zip_path: staged_zip,
+                    sha256: manifest.zip_sha256.to_string(),
+                    version: manifest.version.to_string(),
+                    arch: manifest.arch.to_string(),
+                });
 
             inner.running = saved_summary(&inner, &rec);
             inner.last_error = None;
@@ -153,8 +155,9 @@ impl AppService {
                     rec.source_is_http,
                 ),
                 test_no_tun: self.cfg.test_no_tun,
+                staged_core,
             };
-            (op_id, args, staged_zip_opt)
+            (op_id, args)
         };
 
         self.push_log(
@@ -170,32 +173,17 @@ impl AppService {
         let op_clone = op_id.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            svc.execute_connect_flow(op_clone, start_args, staged_zip_for_helper)
-                .await;
+            svc.execute_connect_flow(op_clone, start_args).await;
         });
 
         Ok(op_id)
     }
 
-    fn is_current(&self, op: &str) -> bool {
-        self.inner
-            .lock()
-            .unwrap()
-            .coordinator
-            .state()
-            .active_operation_id
-            .as_deref()
-            == Some(op)
-    }
-
-    async fn execute_connect_flow(
-        self: &Arc<Self>,
-        op_id: String,
-        args: StartSessionArgs,
-        staged_zip: Option<(PathBuf, String, String, String)>,
-    ) {
+    async fn execute_connect_flow(self: &Arc<Self>, op_id: String, args: StartSessionArgs) {
         let handoff_path = args.raw_config_path.clone();
         let sid = args.session_id.clone();
+        let profile_id = args.profile_id.clone();
+        let revision = args.revision;
 
         // Advance to AwaitingElevation only when TUN mode needs UAC elevation.
         if args.proxy_mode == ProxyMode::Tun {
@@ -209,42 +197,21 @@ impl AppService {
             self.emit_snapshot();
         }
 
-        // Advance to Starting.
-        {
-            let mut inner = self.inner.lock().unwrap();
-            if inner.coordinator.advance_to_starting(&op_id).is_err() {
-                let _ = fs::remove_file(&handoff_path);
-                return;
+        let svc = Arc::clone(self);
+        let op = op_id.clone();
+        let ready = Box::new(move || {
+            let changed = {
+                let mut inner = svc.inner.lock().unwrap();
+                let changed = inner.coordinator.state().phase != ConnectionPhase::Starting;
+                inner.coordinator.advance_to_starting(&op)?;
+                changed
+            };
+            if changed {
+                svc.emit_snapshot();
             }
-        }
-        self.emit_snapshot();
-
-        let mut start_res = self.runtime.start_session(args.clone()).await;
-
-        // If the protected helper directory hasn't installed the verified core yet, install it once and retry.
-        if let Err(ref e) = start_res {
-            if e.code == ErrorCode::CoreMissing && self.is_current(&op_id) {
-                if let Some((zip_path, zip_sha, ver, arch)) = staged_zip {
-                    match self
-                        .runtime
-                        .install_core_in_helper(
-                            &zip_path,
-                            &zip_sha,
-                            &ver,
-                            &arch,
-                            args.proxy_mode == ProxyMode::Tun,
-                        )
-                        .await
-                    {
-                        Ok(()) if self.is_current(&op_id) => {
-                            start_res = self.runtime.start_session(args.clone()).await
-                        }
-                        Err(err) => start_res = Err(err),
-                        _ => {}
-                    }
-                }
-            }
-        }
+            Ok(())
+        });
+        let start_res = self.runtime.start_session(args, ready).await;
 
         // Promptly remove temporary handoff raw config file!
         let _ = fs::remove_file(&handoff_path);
@@ -299,12 +266,12 @@ impl AppService {
                         .index
                         .profiles
                         .iter()
-                        .find(|p| p.id == args.profile_id)
-                        .is_some_and(|p| p.last_good_revision != Some(args.revision))
+                        .find(|p| p.id == profile_id)
+                        .is_some_and(|p| p.last_good_revision != Some(revision))
                     {
                         let mut index = inner.index.clone();
-                        if let Some(rec) = index.profiles.iter_mut().find(|p| p.id == args.profile_id) {
-                            rec.last_good_revision = Some(args.revision);
+                        if let Some(rec) = index.profiles.iter_mut().find(|p| p.id == profile_id) {
+                            rec.last_good_revision = Some(revision);
                             match self.store.save_index(&index) {
                                 Ok(()) => inner.index = index,
                                 Err(e) => inner.last_error = Some(e),
@@ -353,10 +320,14 @@ impl AppService {
                         inner.last_error = Some(err.clone());
                     }
                 }
-                self.push_log(
-                    LogLevel::Error,
-                    Diagnostic::StartFailure(err.stage, err.code),
-                );
+                if is_elevation_denied {
+                    self.push_log(LogLevel::Info, "已取消管理员授权，TUN 未连接");
+                } else {
+                    self.push_log(
+                        LogLevel::Error,
+                        Diagnostic::StartFailure(err.stage, err.code),
+                    );
+                }
                 self.emit_snapshot();
 
                 if !is_elevation_denied {

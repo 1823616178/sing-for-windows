@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +11,7 @@ import '../theme/orbit_theme.dart';
 import 'orbit_ui.dart';
 
 part 'portal_management.dart';
+part 'portal_activity.dart';
 
 Future<bool> _confirm(
   BuildContext context,
@@ -187,11 +189,8 @@ class _PortalActionsState extends State<PortalActions> {
                 label: '个人统计',
                 icon: LucideIcons.trendingUp,
                 compact: true,
-                onPressed: () => open(
-                  '个人统计',
-                  LucideIcons.trendingUp,
-                  _Stats(controller),
-                ),
+                onPressed: () =>
+                    open('个人统计', LucideIcons.trendingUp, _Stats(controller)),
               ),
               OrbitButton(
                 label: '登录设备',
@@ -202,6 +201,25 @@ class _PortalActionsState extends State<PortalActions> {
                   LucideIcons.monitor,
                   _Devices(controller: controller),
                 ),
+              ),
+              OrbitButton(
+                label: '账号活动',
+                icon: LucideIcons.history,
+                compact: true,
+                onPressed: () =>
+                    open('账号活动', LucideIcons.history, _Activity(controller)),
+              ),
+              OrbitButton(
+                label: '轮换凭据',
+                icon: LucideIcons.keyRound,
+                compact: true,
+                onPressed: busy
+                    ? null
+                    : () => open(
+                        '轮换代理凭据',
+                        LucideIcons.keyRound,
+                        _Rotate(controller),
+                      ),
               ),
               OrbitButton(
                 label: '订阅链接',
@@ -395,7 +413,10 @@ class _HistoryState extends State<_History> {
                 OrbitSegmentOption(value: 30, label: '近 30 天'),
               ],
             ),
-            Text('按北京时间统计，含今天', style: TextStyle(fontSize: 11.5, color: t.textMuted)),
+            Text(
+              '按北京时间统计，含今天',
+              style: TextStyle(fontSize: 11.5, color: t.textMuted),
+            ),
           ],
         ),
         const SizedBox(height: 16),

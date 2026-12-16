@@ -48,7 +48,7 @@ class ClientUiState {
     this.downloadingUpdate = false,
     this.updateBannerDismissed = false,
     this.busyAction = false,
-    this.reconnectPending = false,
+    this.reconnectSeconds = 0,
     this.modeRestore,
   });
 
@@ -68,7 +68,8 @@ class ClientUiState {
   final bool downloadingUpdate;
   final bool updateBannerDismissed;
   final bool busyAction;
-  final bool reconnectPending;
+  final int reconnectSeconds;
+  bool get reconnectPending => reconnectSeconds > 0;
   final ModeRestore? modeRestore;
 
   ClientUiState copyWith({
@@ -88,7 +89,7 @@ class ClientUiState {
     bool? downloadingUpdate,
     bool? updateBannerDismissed,
     bool? busyAction,
-    bool? reconnectPending,
+    int? reconnectSeconds,
     ModeRestore? Function()? modeRestore,
   }) => ClientUiState(
     snapshot: snapshot ?? this.snapshot,
@@ -113,7 +114,7 @@ class ClientUiState {
     downloadingUpdate: downloadingUpdate ?? this.downloadingUpdate,
     updateBannerDismissed: updateBannerDismissed ?? this.updateBannerDismissed,
     busyAction: busyAction ?? this.busyAction,
-    reconnectPending: reconnectPending ?? this.reconnectPending,
+    reconnectSeconds: reconnectSeconds ?? this.reconnectSeconds,
     modeRestore: modeRestore == null ? this.modeRestore : modeRestore(),
   );
 }
@@ -140,6 +141,8 @@ class ClientController extends StateNotifier<ClientUiState> {
   Timer? _toastTimer;
   Timer? _reconnect;
   Timer? _cooldown;
+  Future<void> Function(ProfileSummary)? onTunReconnect;
+  bool _checkingRecovery = false;
   bool _stopping = false;
   bool _switchingMode = false;
   ModeRestore? _pendingSwitch;
@@ -151,7 +154,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     _reconnect?.cancel();
     _reconnect = null;
     if (mounted && state.reconnectPending) {
-      state = state.copyWith(reconnectPending: false);
+      state = state.copyWith(reconnectSeconds: 0);
     }
   }
 
@@ -185,8 +188,15 @@ class ClientController extends StateNotifier<ClientUiState> {
         _reconnect != null) {
       return;
     }
-    state = state.copyWith(reconnectPending: true);
-    _reconnect = Timer(const Duration(seconds: 5), () {
+    final mode = before.effectiveProxyMode;
+    if (after.effectiveProxyMode != mode) return;
+    const delaySeconds = 5;
+    state = state.copyWith(reconnectSeconds: delaySeconds);
+    _reconnect = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (timer.tick < delaySeconds) {
+        state = state.copyWith(reconnectSeconds: delaySeconds - timer.tick);
+        return;
+      }
       cancelReconnect();
       if (!mounted || _stopping) return;
       final now = state.snapshot;
@@ -195,13 +205,23 @@ class ClientController extends StateNotifier<ClientUiState> {
           now.savedProfile?.id != profile.id ||
           now.savedProfile?.revision != profile.revision ||
           now.recoveryItems.isNotEmpty ||
+          now.sessionId != null ||
+          now.operationId != null ||
+          now.effectiveProxyMode != mode ||
+          !now.core.verified ||
+          !now.savedProfile!.canActivate ||
           !now.preferences.autoReconnect) {
         return;
       }
       _cooldown = Timer(const Duration(minutes: 5), () {
         _cooldown = null;
       });
-      unawaited(connectActive());
+      if (mode == ProxyMode.tun) {
+        // Only a fresh user action may launch an elevated process.
+        unawaited(onTunReconnect?.call(profile));
+      } else {
+        unawaited(connectActive());
+      }
     });
   }
 
@@ -419,7 +439,10 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   Future<bool> _savePreferences(UserPreferences prefs) async {
-    if (!prefs.autoReconnect) cancelReconnect();
+    if (!prefs.autoReconnect ||
+        prefs.proxyMode != state.snapshot.preferences.proxyMode) {
+      cancelReconnect();
+    }
     final previous = state.snapshot.preferences;
     // Optimistically update UI immediately, then persist in Rust.
     state = state.copyWith(
@@ -472,22 +495,23 @@ class ClientController extends StateNotifier<ClientUiState> {
     state.snapshot.preferences.copyWith(closeNoticeShown: true),
   );
 
-  Future<void> setProxyMode(
+  Future<bool> setProxyMode(
     ProxyMode mode, {
     LocalProxyRoutingMode? routing,
   }) async {
     final prefs = state.snapshot.preferences;
     if (prefs.proxyMode == mode &&
         (routing == null || prefs.localProxyRoutingMode == routing)) {
-      return;
+      return true;
     }
     if (!await _savePreferences(
       prefs.copyWith(proxyMode: mode, localProxyRoutingMode: routing),
     )) {
-      return;
+      return false;
     }
     dismissModeRestore();
     showToast('已设为${mode.label}，下次连接时生效');
+    return true;
   }
 
   void dismissModeRestore() {
@@ -747,6 +771,8 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   Future<void> recheckRecovery() async {
+    if (_checkingRecovery || _stopping) return;
+    _checkingRecovery = true;
     try {
       final snap = await _backend.recheckRecovery();
       _acceptSnapshot(snap);
@@ -757,6 +783,8 @@ class ClientController extends StateNotifier<ClientUiState> {
       );
     } catch (e) {
       showToast(e.toString());
+    } finally {
+      _checkingRecovery = false;
     }
   }
 
@@ -809,12 +837,14 @@ class ClientController extends StateNotifier<ClientUiState> {
     required String password,
     String? profileId,
     String? server,
+    String? routing,
   }) => _backend.previewPortalLogin(
     baseUrl: baseUrl,
     userName: userName,
     password: password,
     profileId: profileId,
     server: server,
+    routing: routing,
   );
 
   Future<ImportPreview> previewPortalRouting(
