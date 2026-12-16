@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -25,6 +26,69 @@ String formatPublishedAt(String? raw) {
   String two(int n) => n.toString().padLeft(2, '0');
   return '${parsed.year}-${two(parsed.month)}-${two(parsed.day)} '
       '${two(parsed.hour)}:${two(parsed.minute)}';
+}
+
+/// Modal directing users to manually download a specific release from CNB Releases.
+Future<void> showManualUpdateDialog(
+  BuildContext context,
+  ClientController controller,
+) {
+  return showOrbitModal<void>(
+    context: context,
+    title: '手动更新',
+    icon: LucideIcons.download,
+    body: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          '手动更新请自行前往 $defaultReleasePageUrl 下载对应的版本',
+          style: TextStyle(
+            fontSize: 13,
+            height: 1.55,
+            color: context.orbit.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 12),
+        OrbitBox(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          backgroundColor: context.orbit.appBg,
+          child: SelectableText(
+            defaultReleasePageUrl,
+            style: OrbitFonts.mono(
+              context,
+              size: 12,
+              color: context.orbit.accentPrimary,
+            ),
+          ),
+        ),
+      ],
+    ),
+    actions: [
+      OrbitButton(
+        label: '关闭',
+        onPressed: () => Navigator.of(context).pop(),
+      ),
+      OrbitButton(
+        label: '复制链接',
+        icon: LucideIcons.copy,
+        onPressed: () async {
+          await Clipboard.setData(
+            const ClipboardData(text: defaultReleasePageUrl),
+          );
+          controller.showToast('已复制发布页链接');
+        },
+      ),
+      OrbitButton(
+        label: '前往下载页',
+        icon: LucideIcons.externalLink,
+        style: OrbitButtonStyle.primary,
+        onPressed: () async {
+          await controller.openReleasePage();
+          if (context.mounted) Navigator.of(context).pop();
+        },
+      ),
+    ],
+  );
 }
 
 /// Interactive Obsidian Gold modal for checking, reviewing release notes,
@@ -330,10 +394,10 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                   runSpacing: 8,
                   children: [
                     OrbitButton(
-                      label: '打开发布页',
+                      label: '手动更新',
                       icon: LucideIcons.externalLink,
                       style: OrbitButtonStyle.link,
-                      onPressed: ctrl.openReleasePage,
+                      onPressed: () => showManualUpdateDialog(context, ctrl),
                     ),
                     OrbitButton(
                       label: uiState.checkingUpdate ? '检查中…' : '重新检查',

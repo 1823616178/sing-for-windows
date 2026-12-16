@@ -109,4 +109,44 @@ void main() {
 
     expect(backend.updateCheckCount, 0);
   });
+
+  testWidgets('Manual update button shows CNB releases modal and opens page', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 740);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final backend = FakeClientBackend(
+      initial: FakeClientBackend.createSampleConnectedSnapshot(
+        preferences: const UserPreferences(autoCheckUpdates: false),
+      ),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [clientBackendProvider.overrideWithValue(backend)],
+        child: const ChengliuApp(enableDesktopHost: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('手动更新'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('手动更新'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(
+        '手动更新请自行前往 https://cnb.cool/kakusun/sing-box-windows/-/releases 下载对应的版本',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('复制链接'), findsOneWidget);
+    await tester.tap(find.text('前往下载页'));
+    await tester.pumpAndSettle();
+    expect(backend.openReleasePageCount, 1);
+  });
 }

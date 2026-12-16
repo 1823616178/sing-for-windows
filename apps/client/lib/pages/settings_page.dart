@@ -573,6 +573,11 @@ class _AppUpdateCard extends StatelessWidget {
                       : OrbitButtonStyle.tinted,
                   onPressed: busy ? null : () => controller.checkAppUpdate(),
                 ),
+                OrbitButton(
+                  label: '手动更新',
+                  icon: LucideIcons.externalLink,
+                  onPressed: () => showManualUpdateDialog(context, controller),
+                ),
                 if (update.canDownload)
                   OrbitButton(
                     label: uiState.downloadingUpdate ? '下载中…' : '下载 MSI 更新',
@@ -601,12 +606,6 @@ class _AppUpdateCard extends StatelessWidget {
                       onExitForUpdate: onExitForUpdate,
                     ),
                   ),
-                OrbitButton(
-                  label: '打开发布页',
-                  icon: LucideIcons.externalLink,
-                  style: OrbitButtonStyle.link,
-                  onPressed: controller.openReleasePage,
-                ),
               ],
             ),
           ),
