@@ -333,9 +333,9 @@ void main() {
       expect(backend.loginCount, 2);
       expect(find.text('导入预览'), findsOneWidget);
       expect(find.text('SBM · panel.example.test'), findsOneWidget);
-      await tester.ensureVisible(find.byType(CheckboxListTile));
-      await tester.tap(find.byType(CheckboxListTile));
-      await tester.pumpAndSettle();
+      expect(find.byType(CheckboxListTile), findsNothing);
+      expect(find.textContaining('明文'), findsNothing);
+      expect(find.textContaining('风险'), findsNothing);
       await tester.tap(find.text('确认并检查'));
       await tester.pumpAndSettle();
       expect(find.text('检查完成'), findsOneWidget);
@@ -386,7 +386,8 @@ void main() {
       await tester.tap(find.byTooltip('配置'));
       await tester.pumpAndSettle();
       expect(find.text('配置管理'), findsOneWidget);
-      expect(find.text('当前配置包含 HTTP 来源'), findsOneWidget);
+      expect(find.text('当前配置包含 HTTP 来源'), findsNothing);
+      expect(find.text('含 HTTP 规则'), findsNothing);
 
       // Navigate to Logs page
       await tester.tap(find.byTooltip('日志'));
@@ -565,6 +566,172 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已连接'), findsOneWidget);
       expect(find.text('127.0.0.1:7890'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'HTTP URL import, HTTP profile refresh, and Profiles page do not prompt risk warnings',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final backend = FakeClientBackend();
+      await tester.pumpWidget(_buildTestApp(backend));
+      await tester.pumpAndSettle();
+
+      // 1. Add config -> URL import with http:// skips plaintext risk modal and goes directly to preview
+      await tester.tap(find.byTooltip('添加配置'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('风险'), findsNothing);
+      await tester.tap(find.text('从 URL 导入'));
+      await tester.pumpAndSettle();
+      final urlField = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(urlField, 'http://config.example.test/sub.json');
+      await tester.tap(find.text('下一步'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('确认明文来源'), findsNothing);
+      expect(find.text('了解风险并继续'), findsNothing);
+      expect(find.text('导入预览'), findsOneWidget);
+      expect(find.byType(CheckboxListTile), findsNothing);
+      expect(find.textContaining('明文'), findsNothing);
+      expect(find.textContaining('风险'), findsNothing);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      // 2. Profiles page: HTTP profile shows neutral tag and refreshes directly without risk modal
+      await tester.tap(find.byTooltip('配置'));
+      await tester.pumpAndSettle();
+      expect(find.text('当前配置包含 HTTP 来源'), findsNothing);
+      expect(find.text('含 HTTP 规则'), findsNothing);
+      expect(find.text('HTTP 订阅'), findsOneWidget);
+
+      await tester.tap(find.text('预览更新'));
+      await tester.pumpAndSettle();
+      expect(find.text('确认刷新明文来源'), findsNothing);
+      expect(find.text('了解风险并预览'), findsNothing);
+      expect(find.text('更新预览'), findsOneWidget);
+      expect(find.byType(CheckboxListTile), findsNothing);
+      expect(find.textContaining('明文'), findsNothing);
+      expect(find.textContaining('风险'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Top-right title bar displays logged-in username and logout button across all pages',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // Non-portal profile must not show top-right logout button or username
+      final nonPortal = FakeClientBackend();
+      await tester.pumpWidget(
+        KeyedSubtree(
+          key: const ValueKey('non-portal'),
+          child: _buildTestApp(nonPortal),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('退出登录'), findsNothing);
+      expect(find.text('alice'), findsNothing);
+
+      // Portal profile shows username and logout button on every page
+      final backend = FakeClientBackend(
+        initial: FakeClientBackend.createSampleConnectedSnapshot(portal: true),
+      );
+      await tester.pumpWidget(
+        KeyedSubtree(
+          key: const ValueKey('portal'),
+          child: _buildTestApp(backend),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      for (final tooltip in ['概览', '节点', '配置', '日志', '设置']) {
+        await tester.tap(find.byTooltip(tooltip));
+        await tester.pumpAndSettle();
+        expect(find.text('alice'), findsOneWidget);
+        expect(find.text('退出登录'), findsOneWidget);
+      }
+
+      // Click top-right logout button from Settings page -> confirm -> hides username & button
+      await tester.tap(find.text('退出登录'));
+      await tester.pumpAndSettle();
+      expect(find.text('退出 SBM 登录？'), findsOneWidget);
+      await tester.tap(find.text('确认退出'));
+      await tester.pumpAndSettle();
+
+      expect(backend.loggedOut, isTrue);
+      expect(find.text('alice'), findsNothing);
+      expect(find.text('退出登录'), findsNothing);
+      expect(find.text('已退出 SBM 登录'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'SBM portal routing strategy switch, rules manifest dialog, and link routing selection',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final backend = FakeClientBackend(
+        initial: FakeClientBackend.createSampleConnectedSnapshot(portal: true),
+      );
+      await tester.pumpWidget(_buildTestApp(backend));
+      await tester.pumpAndSettle();
+
+      // Displays inherited routing strategy and ready badge
+      expect(find.text('分流策略 · 跟随分组（中外分流）'), findsOneWidget);
+      expect(find.text('规则集已就绪'), findsOneWidget);
+
+      // Open rules manifest modal and verify rule file list
+      await tester.ensureVisible(find.text('规则明细'));
+      await tester.tap(find.text('规则明细'));
+      await tester.pumpAndSettle();
+      expect(find.text('中心分流规则集'), findsOneWidget);
+      expect(find.text('国内域名 (geosite-cn)'), findsOneWidget);
+      expect(find.text('国内 IP (geoip-cn)'), findsOneWidget);
+      expect(find.text('广告拦截 (ads)'), findsOneWidget);
+      await tester.tap(find.text('知道了'));
+      await tester.pumpAndSettle();
+
+      // Switch routing mode to global -> preview -> stage -> save
+      await tester.ensureVisible(find.text('全局代理'));
+      await tester.tap(find.text('全局代理'));
+      await tester.pumpAndSettle();
+      expect(find.text('更新预览'), findsOneWidget);
+      await tester.tap(find.text('确认并检查'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存配置'));
+      await tester.pumpAndSettle();
+      expect(backend.selectedRouting, 'global');
+
+      // Open subscription link dialog and select routing=cn before creating
+      await tester.ensureVisible(find.text('订阅链接'));
+      await tester.tap(find.text('订阅链接'));
+      await tester.pumpAndSettle();
+      final modalCn = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.text('中外分流'),
+      );
+      await tester.ensureVisible(modalCn);
+      await tester.tap(modalCn);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('生成订阅链接'));
+      await tester.tap(find.text('生成订阅链接'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认生成'));
+      await tester.pumpAndSettle();
+      expect(backend.lastLinkRouting, 'cn');
     },
   );
 }

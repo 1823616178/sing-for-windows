@@ -73,7 +73,8 @@ impl AppService {
                         "目标配置已不存在",
                     )
                 })?;
-            if staged.source_kind == ProfileSourceKind::SbmPortal && staged.source_secret.is_none()
+            if staged.source_kind == ProfileSourceKind::SbmPortal
+                && !matches!(staged.source_secret, Some(SourceSecret::Portal(_)))
             {
                 self.ensure_portal_login(tid)?;
             }

@@ -147,6 +147,11 @@ impl AppService {
                 local_proxy_port,
                 auto_set_system_proxy: inner.preferences.auto_set_system_proxy,
                 bypass_local_addresses: inner.preferences.bypass_local_addresses,
+                trusted_rule_origin: portal_trusted_origin(
+                    rec.source_kind,
+                    rec.source_host.as_deref(),
+                    rec.source_is_http,
+                ),
                 test_no_tun: self.cfg.test_no_tun,
             };
             (op_id, args, staged_zip_opt)

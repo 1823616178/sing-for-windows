@@ -19,8 +19,9 @@ abstract class ClientBackend {
     String id,
     String operation,
     int days,
-    int? maxAccess,
-  );
+    int? maxAccess, {
+    String? routing,
+  });
   Future<Map<String, dynamic>> portalStatistics(String id, int days);
   Future<List<int?>> probeNodes(String sessionId, List<String> members);
   Future<bool> portalRegister({
@@ -54,6 +55,10 @@ abstract class ClientBackend {
     required String password,
     String? profileId,
     String? server,
+  });
+  Future<ImportPreview> previewPortalRouting(
+    String profileId, {
+    String? routing,
   });
   Future<ImportPreview> previewImportUrl(
     String rawUrl, {
@@ -144,13 +149,15 @@ class RustClientBackend implements ClientBackend {
     String id,
     String operation,
     int days,
-    int? maxAccess,
-  ) => _call(
+    int? maxAccess, {
+    String? routing,
+  }) => _call(
     () => rust_api.portalLink(
       profileId: id,
       operation: operation,
       days: days,
       maxAccess: maxAccess,
+      routing: routing,
     ),
     (j) => j,
   );
@@ -368,6 +375,18 @@ class RustClientBackend implements ClientBackend {
       password: password,
       profileId: profileId,
       server: server,
+    ),
+    ImportPreview.fromJson,
+  );
+
+  @override
+  Future<ImportPreview> previewPortalRouting(
+    String profileId, {
+    String? routing,
+  }) => _call(
+    () => rust_api.previewPortalRouting(
+      profileId: profileId,
+      routing: routing,
     ),
     ImportPreview.fromJson,
   );

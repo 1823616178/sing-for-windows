@@ -100,8 +100,15 @@ class PortalController extends StateNotifier<PortalState> {
     String operation, {
     int days = 30,
     int? maxAccess,
+    String? routing,
   }) => _authenticated(
-    (id) => _backend.portalLink(id, operation, days, maxAccess),
+    (id) => _backend.portalLink(
+      id,
+      operation,
+      days,
+      maxAccess,
+      routing: routing,
+    ),
   );
   Future<void> rename(String display) async {
     await _authenticated((id) => _backend.portalProfile(id, display));

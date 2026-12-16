@@ -17,6 +17,7 @@ impl HelperController {
         local_proxy_port: u16,
         auto_set_system_proxy: bool,
         bypass_local_addresses: bool,
+        trusted_rule_origin: Option<String>,
         test_no_tun: bool,
     ) -> Result<HelperResponse, AppError> {
         if self.active.is_some() {
@@ -91,7 +92,11 @@ impl HelperController {
         }
 
         // 3. Independent strict parse + reference + whitelist validation inside helper!
-        let analyzed = analyze_config_bytes(&raw_bytes, test_no_tun)?;
+        let analyzed = analyze_config_bytes_with_trusted_origin(
+            &raw_bytes,
+            test_no_tun,
+            trusted_rule_origin.as_deref(),
+        )?;
         if !analyzed.can_activate() {
             let first = &analyzed.blocking_issues[0];
             return Err(AppError::new(

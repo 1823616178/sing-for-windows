@@ -1,6 +1,9 @@
 use chengliu_contract::{AppError, ErrorCode, ErrorStage, RuleHashEntry};
 use chengliu_domain::config::RemoteRulePlan;
-use chengliu_domain::{is_forbidden_ip, validate_redirect, validate_url_syntax};
+use chengliu_domain::{
+    is_forbidden_ip, validate_redirect_with_trusted_origin,
+    validate_url_syntax_with_trusted_origin,
+};
 use chengliu_windows_runtime::ProfileStore;
 use futures_util::StreamExt;
 use std::net::SocketAddr;
@@ -17,7 +20,6 @@ pub const MAX_TOTAL_RULE_BYTES: usize = 128 * 1024 * 1024;
 pub const RULE_DOWNLOAD_CONCURRENCY: usize = 3;
 
 /// Safely fetch bytes from an untrusted HTTP(S) URL with:
-/// - Explicit HTTP consent enforcement
 /// - Userinfo & non-HTTP(S) rejection
 /// - Max 3 redirects, no HTTPS -> HTTP downgrade
 /// - Per-hop DNS resolution + SSRF IP blocking + resolved-IP pinning (prevents DNS rebinding)
@@ -27,24 +29,44 @@ pub async fn fetch_safe_bytes(
     max_bytes: usize,
     timeout: Duration,
     stage: ErrorStage,
-    allow_http_consent: bool,
+    _allow_http_consent: bool,
     allow_loopback_for_tests: bool,
 ) -> Result<Vec<u8>, AppError> {
-    let mut current = validate_url_syntax(raw_url, stage, None, allow_loopback_for_tests)?;
-    if current.is_http && !allow_http_consent {
-        return Err(AppError::new(
-            ErrorCode::UrlPlaintextRequiresConsent,
-            stage,
-            "HTTP 内容可能被读取或替换。建议改用可信 HTTPS 地址或本地文件。",
-        ));
-    }
+    fetch_safe_bytes_with_trusted_origin(
+        raw_url,
+        max_bytes,
+        timeout,
+        stage,
+        allow_loopback_for_tests,
+        None,
+    )
+    .await
+}
+
+pub async fn fetch_safe_bytes_with_trusted_origin(
+    raw_url: &str,
+    max_bytes: usize,
+    timeout: Duration,
+    stage: ErrorStage,
+    allow_loopback_for_tests: bool,
+    trusted_origin: Option<&str>,
+) -> Result<Vec<u8>, AppError> {
+    let mut current = validate_url_syntax_with_trusted_origin(
+        raw_url,
+        stage,
+        None,
+        allow_loopback_for_tests,
+        trusted_origin,
+    )?;
 
     for hop in 0..=MAX_REDIRECTS {
+        let is_trusted_origin = trusted_origin.is_some_and(|trusted| trusted == current.origin);
         let resolved = resolve_and_validate_host(
             &current.host,
             current.port,
             stage,
             allow_loopback_for_tests,
+            is_trusted_origin,
         )
         .await?;
 
@@ -92,14 +114,13 @@ pub async fn fetch_safe_bytes(
                 AppError::new(ErrorCode::UrlInvalid, stage, "无法解析跳转目标地址")
             })?;
 
-            let next = validate_redirect(&current, joined.as_str(), stage, allow_loopback_for_tests)?;
-            if next.is_http && !allow_http_consent {
-                return Err(AppError::new(
-                    ErrorCode::UrlPlaintextRequiresConsent,
-                    stage,
-                    "跳转目标为明文 HTTP，未获授权已中止",
-                ));
-            }
+            let next = validate_redirect_with_trusted_origin(
+                &current,
+                joined.as_str(),
+                stage,
+                allow_loopback_for_tests,
+                trusted_origin,
+            )?;
             current = next;
             continue;
         }
@@ -174,6 +195,7 @@ async fn resolve_and_validate_host(
     port: u16,
     stage: ErrorStage,
     allow_loopback_for_tests: bool,
+    allow_private_for_trusted_origin: bool,
 ) -> Result<SocketAddr, AppError> {
     let addrs = tokio::net::lookup_host((host, port))
         .await
@@ -189,7 +211,10 @@ async fn resolve_and_validate_host(
     let mut chosen: Option<SocketAddr> = None;
     for addr in addrs {
         let ip = addr.ip();
-        if is_forbidden_ip(ip) && !(allow_loopback_for_tests && ip.is_loopback()) {
+        if is_forbidden_ip(ip)
+            && !allow_private_for_trusted_origin
+            && !(allow_loopback_for_tests && ip.is_loopback())
+        {
             return Err(AppError::new(
                 ErrorCode::UrlSsrfBlocked,
                 stage,
@@ -225,8 +250,9 @@ pub struct StagedRuleOutcome {
 pub async fn stage_rule_sets<F>(
     rules: &[RemoteRulePlan],
     store: &ProfileStore,
-    allow_http_consent: bool,
+    _allow_http_consent: bool,
     allow_loopback_for_tests: bool,
+    trusted_origin: Option<String>,
     on_progress: F,
 ) -> Result<Vec<StagedRuleOutcome>, AppError>
 where
@@ -240,13 +266,6 @@ where
                 format!("规则集 `{}` 依赖代理策略，无法由普通权限下载器等价快照", rule.tag),
             ));
         }
-        if rule.is_http && !allow_http_consent {
-            return Err(AppError::new(
-                ErrorCode::UrlPlaintextRequiresConsent,
-                ErrorStage::RuleStage,
-                "规则集包含明文 HTTP 来源，必须先明确同意后再下载",
-            ));
-        }
     }
 
     let total = rules.len() as u32;
@@ -254,6 +273,7 @@ where
     let progress_cb = Arc::new(on_progress);
     let completed = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let total_bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let trusted_origin = trusted_origin.map(Arc::new);
 
     let mut handles = Vec::with_capacity(rules.len());
     for (idx, rule) in rules.iter().cloned().enumerate() {
@@ -262,6 +282,7 @@ where
         let progress_cb = Arc::clone(&progress_cb);
         let completed = Arc::clone(&completed);
         let total_bytes = Arc::clone(&total_bytes);
+        let trusted_origin = trusted_origin.clone();
 
         handles.push(tokio::spawn(async move {
             let _permit = sem.acquire_owned().await.map_err(|_| {
@@ -272,13 +293,13 @@ where
                 )
             })?;
 
-            let bytes = fetch_safe_bytes(
+            let bytes = fetch_safe_bytes_with_trusted_origin(
                 &rule.raw_url,
                 MAX_SINGLE_RULE_BYTES,
                 DEFAULT_FETCH_TIMEOUT,
                 ErrorStage::RuleStage,
-                allow_http_consent,
                 allow_loopback_for_tests,
+                trusted_origin.as_deref().map(String::as_str),
             )
             .await
             .map_err(|e| {

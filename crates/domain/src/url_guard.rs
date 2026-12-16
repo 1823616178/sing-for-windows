@@ -5,6 +5,7 @@ use url::{Host, Url};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidatedUrl {
     pub normalized: String,
+    pub origin: String,
     pub scheme: String,
     pub is_http: bool,
     pub host: String,
@@ -17,6 +18,19 @@ pub fn validate_url_syntax(
     stage: ErrorStage,
     field_path: Option<&str>,
     allow_loopback_for_tests: bool,
+) -> Result<ValidatedUrl, AppError> {
+    validate_url_syntax_with_trusted_origin(raw, stage, field_path, allow_loopback_for_tests, None)
+}
+
+/// Validate URL syntax while allowing an explicitly authenticated same-origin host
+/// (e.g. a LAN/self-hosted SBM center serving `/api/v1/rules/*.srs`) to bypass
+/// private-IP SSRF blocks without relaxing checks for any other destination.
+pub fn validate_url_syntax_with_trusted_origin(
+    raw: &str,
+    stage: ErrorStage,
+    field_path: Option<&str>,
+    allow_loopback_for_tests: bool,
+    trusted_origin: Option<&str>,
 ) -> Result<ValidatedUrl, AppError> {
     let trimmed = raw.trim();
     let parsed = Url::parse(trimmed).map_err(|_| {
@@ -60,10 +74,14 @@ pub fn validate_url_syntax(
         return Err(e);
     };
 
+    let origin = parsed.origin().ascii_serialization();
+    let is_trusted_origin = trusted_origin.is_some_and(|trusted| trusted == origin);
+
     let host_str = match &host_parsed {
         Host::Domain(d) => {
             let lower = d.to_ascii_lowercase();
             if !allow_loopback_for_tests
+                && !is_trusted_origin
                 && (lower == "localhost"
                     || lower.ends_with(".localhost")
                     || lower.ends_with(".local")
@@ -83,6 +101,7 @@ pub fn validate_url_syntax(
         }
         Host::Ipv4(v4) => {
             if is_forbidden_ip(IpAddr::V4(*v4))
+                && !is_trusted_origin
                 && !(allow_loopback_for_tests && v4.is_loopback())
             {
                 let mut e = AppError::new(
@@ -99,6 +118,7 @@ pub fn validate_url_syntax(
         }
         Host::Ipv6(v6) => {
             if is_forbidden_ip(IpAddr::V6(*v6))
+                && !is_trusted_origin
                 && !(allow_loopback_for_tests && v6.is_loopback())
             {
                 let mut e = AppError::new(
@@ -119,6 +139,7 @@ pub fn validate_url_syntax(
 
     Ok(ValidatedUrl {
         normalized: parsed.to_string(),
+        origin,
         is_http: scheme == "http",
         scheme,
         host: host_str,
@@ -133,7 +154,23 @@ pub fn validate_redirect(
     stage: ErrorStage,
     allow_loopback_for_tests: bool,
 ) -> Result<ValidatedUrl, AppError> {
-    let next = validate_url_syntax(next_raw, stage, None, allow_loopback_for_tests)?;
+    validate_redirect_with_trusted_origin(previous, next_raw, stage, allow_loopback_for_tests, None)
+}
+
+pub fn validate_redirect_with_trusted_origin(
+    previous: &ValidatedUrl,
+    next_raw: &str,
+    stage: ErrorStage,
+    allow_loopback_for_tests: bool,
+    trusted_origin: Option<&str>,
+) -> Result<ValidatedUrl, AppError> {
+    let next = validate_url_syntax_with_trusted_origin(
+        next_raw,
+        stage,
+        None,
+        allow_loopback_for_tests,
+        trusted_origin,
+    )?;
     if !previous.is_http && next.is_http {
         return Err(AppError::new(
             ErrorCode::UrlHttpsDowngrade,

@@ -26,6 +26,7 @@ pub struct StartSessionArgs {
     pub local_proxy_port: u16,
     pub auto_set_system_proxy: bool,
     pub bypass_local_addresses: bool,
+    pub trusted_rule_origin: Option<String>,
     pub test_no_tun: bool,
 }
 
@@ -305,6 +306,7 @@ impl KernelRuntime for WindowsKernelRuntime {
                 local_proxy_port: args.local_proxy_port,
                 auto_set_system_proxy: args.auto_set_system_proxy,
                 bypass_local_addresses: args.bypass_local_addresses,
+                trusted_rule_origin: args.trusted_rule_origin,
                 test_no_tun: args.test_no_tun,
             };
             let resp = launched.client.send_request(&req)?;
@@ -771,7 +773,11 @@ impl KernelRuntime for FakeKernelRuntime {
         let raw = std::fs::read(&args.raw_config_path).map_err(|_| {
             AppError::new(ErrorCode::ValidationFailed, ErrorStage::Launch, "缺少配置")
         })?;
-        let analyzed = chengliu_domain::analyze_config_bytes(&raw, true)?;
+        let analyzed = chengliu_domain::analyze_config_bytes_with_trusted_origin(
+            &raw,
+            true,
+            args.trusted_rule_origin.as_deref(),
+        )?;
         let group = analyzed.selector_tag.unwrap_or_else(|| "pick".to_string());
         let members: Vec<String> = analyzed.nodes.iter().map(|n| n.tag.clone()).collect();
         let active = args

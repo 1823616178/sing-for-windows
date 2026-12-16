@@ -17,6 +17,7 @@ import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
 import 'import_dialogs.dart';
 import 'orbit_ui.dart';
+import 'portal_account.dart';
 import 'update_dialog.dart';
 import 'welcome_view.dart';
 
@@ -142,10 +143,37 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
     await selectWithConsent(context, ctrl, node);
   }
 
+  Future<void> _handlePortalLogout(
+    ProfileSummary portalProfile,
+    ClientController ctrl,
+    NavPage currentPage,
+  ) async {
+    final portalCtrl = ref.read(portalProvider.notifier);
+    final confirmed = await confirmPortalLogout(
+      context,
+      portalCtrl,
+      portalProfile.name,
+    );
+    if (!confirmed || !mounted) return;
+    final msg = ref.read(portalProvider).message;
+    if (msg != null && currentPage != NavPage.overview) {
+      ctrl.showToast(msg);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // Keep the current account in sync even while other pages are open.
-    ref.watch(portalProvider.select((state) => state.expired));
+    final portalState = ref.watch(
+      portalProvider.select(
+        (state) => (
+          user: state.data?.user,
+          displayName: state.data?.displayName,
+          busy: state.busy,
+          expired: state.expired,
+        ),
+      ),
+    );
     // Incremental traffic and log events preserve the profile list.
     ref.watch(
       clientControllerProvider.select(
@@ -224,6 +252,18 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                         page: uiState.page,
                         statusColor: _statusColor(t, snap.phase),
                         enableWindowChrome: widget.enableWindowChrome,
+                        showPortalAccount:
+                            snap.portalProfile != null && !portalState.expired,
+                        portalUser: portalState.user,
+                        portalDisplayName: portalState.displayName,
+                        portalBusy: portalState.busy,
+                        onPortalLogout: snap.portalProfile == null
+                            ? null
+                            : () => _handlePortalLogout(
+                                snap.portalProfile!,
+                                ctrl,
+                                uiState.page,
+                              ),
                         onOpenDrawer: () =>
                             ctrl.setMobileDrawer(!uiState.mobileDrawerOpen),
                         onTapTab: () => ctrl.setPage(NavPage.overview),

@@ -171,6 +171,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: false,
             bypass_local_addresses: true,
+            trusted_rule_origin: None,
             test_no_tun: true,
         })
         .unwrap();
@@ -199,6 +200,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: false,
             bypass_local_addresses: true,
+            trusted_rule_origin: None,
             test_no_tun: true,
         })
         .unwrap();
@@ -306,6 +308,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: false,
             bypass_local_addresses: true,
+            trusted_rule_origin: None,
             test_no_tun: true,
         })
         .unwrap();
@@ -355,6 +358,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             local_proxy_port: proxy_port,
             auto_set_system_proxy: true,
             bypass_local_addresses: true,
+            trusted_rule_origin: None,
             test_no_tun: true,
         })
         .unwrap();

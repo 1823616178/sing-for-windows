@@ -43,18 +43,35 @@ Future<bool> _confirm(
     ) ??
     false;
 
+Future<bool> confirmPortalLogout(
+  BuildContext context,
+  PortalController controller,
+  String profileName,
+) async {
+  final ok = await _confirm(
+    context,
+    '退出 SBM 登录？',
+    '将清除「$profileName」的登录令牌并请求中心撤销会话，停止账号同步。已保存的节点配置和当前连接会保留。',
+    '确认退出',
+  );
+  if (!ok) return false;
+  await controller.logout();
+  return true;
+}
+
 class PortalActions extends StatefulWidget {
   const PortalActions({
     super.key,
     required this.controller,
     required this.busy,
-    required this.profile,
     required this.announcement,
     required this.display,
+    this.overview,
   });
   final PortalController controller;
   final bool busy;
-  final String profile, announcement, display;
+  final String announcement, display;
+  final PortalOverview? overview;
   @override
   State<PortalActions> createState() => _PortalActionsState();
 }
@@ -62,7 +79,6 @@ class PortalActions extends StatefulWidget {
 class _PortalActionsState extends State<PortalActions> {
   bool expanded = true;
   String get announcement => widget.announcement;
-  String get profile => widget.profile;
   bool get busy => widget.busy;
   PortalController get controller => widget.controller;
 
@@ -149,24 +165,6 @@ class _PortalActionsState extends State<PortalActions> {
                 ),
               ),
             ),
-            const Spacer(),
-            OrbitButton(
-              label: '退出登录',
-              icon: LucideIcons.logOut,
-              style: OrbitButtonStyle.link,
-              compact: true,
-              onPressed: busy
-                  ? null
-                  : () async {
-                      final ok = await _confirm(
-                        context,
-                        '退出 SBM 登录？',
-                        '将清除「$profile」的登录令牌并请求中心撤销会话，停止账号同步。已保存的节点配置和当前连接会保留。',
-                        '确认退出',
-                      );
-                      if (ok) await controller.logout();
-                    },
-            ),
           ],
         ),
         if (expanded) ...[
@@ -214,7 +212,7 @@ class _PortalActionsState extends State<PortalActions> {
                     : () => open(
                         '订阅链接',
                         LucideIcons.link,
-                        _Subscription(controller),
+                        _Subscription(controller, overview: widget.overview),
                       ),
               ),
               OrbitButton(

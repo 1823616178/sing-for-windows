@@ -448,7 +448,14 @@ async fn plain_http_center_is_accepted_and_flagged_as_http_source() {
         .await
         .unwrap();
     assert!(preview.source_is_http);
-    assert!(preview.risks.iter().any(|r| r.contains("明文 HTTP")));
+    assert!(!preview.risks.iter().any(|r| r.contains("HTTP") || r.contains("明文")));
+    assert!(
+        !preview
+            .summary
+            .warnings
+            .iter()
+            .any(|w| w.contains("HTTP") || w.contains("明文"))
+    );
     assert_eq!(
         preview.summary.source_host.as_deref(),
         base.strip_prefix("http://")
@@ -603,17 +610,17 @@ async fn scoped_sync_account_management_and_deactivation() {
     );
     assert!(svc.portal_devices(&id).await.unwrap().items.is_empty());
     for op in ["create", "status"] {
-        let result = svc.portal_link(&id, op, 7, Some(5)).await.unwrap();
+        let result = svc.portal_link(&id, op, 7, Some(5), None).await.unwrap();
         assert!(result.get("sub_url").is_none());
     }
     assert!(
-        svc.portal_link(&id, "copy", 7, None).await.unwrap()["sub_url"]
+        svc.portal_link(&id, "copy", 7, None, None).await.unwrap()["sub_url"]
             .as_str()
             .is_some()
     );
-    assert!(svc.portal_link(&id, "copy", 7, None).await.is_err());
+    assert!(svc.portal_link(&id, "copy", 7, None, None).await.is_err());
     assert_eq!(
-        svc.portal_link(&id, "revoke", 7, None).await.unwrap()["active"],
+        svc.portal_link(&id, "revoke", 7, None, None).await.unwrap()["active"],
         false
     );
     assert!(svc
@@ -639,4 +646,298 @@ async fn scoped_sync_account_management_and_deactivation() {
         .is_none());
     assert!(svc.delete_profile(id).unwrap().profiles.is_empty());
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn portal_routing_rules_manifest_switch_and_trusted_origin() {
+    use sha2::{Digest, Sha256};
+
+    let srs_geo_v1 = b"SRS\x01geosite-cn-v1".to_vec();
+    let srs_ip_v1 = b"SRS\x01geoip-cn-v1".to_vec();
+    let srs_ads_v1 = b"SRS\x01ads-v1".to_vec();
+    let sha_geo_v1 = hex::encode(Sha256::digest(&srs_geo_v1));
+    let sha_ip_v1 = hex::encode(Sha256::digest(&srs_ip_v1));
+    let sha_ads_v1 = hex::encode(Sha256::digest(&srs_ads_v1));
+    let sha_geo_v2 = hex::encode(Sha256::digest(b"SRS\x01geosite-cn-v2"));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let origin_for_srv = origin.clone();
+
+    let cn_config = serde_json::json!({
+        "log": {"level": "info", "timestamp": true},
+        "http_clients": [{"tag": "rules-http", "domain_resolver": "dns-direct"}],
+        "dns": {
+            "servers": [
+                {"type": "udp", "tag": "dns-direct", "server": "223.5.5.5"},
+                {"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"},
+                {"type": "local", "tag": "dns-local"}
+            ],
+            "rules": [
+                {"domain_suffix": ["localhost", "local", "lan", "home.arpa"], "server": "dns-local"},
+                {"rule_set": "ads", "action": "reject"},
+                {"rule_set": "geosite-cn", "server": "dns-direct"}
+            ],
+            "final": "dns-remote",
+            "strategy": "ipv4_only"
+        },
+        "inbounds": [{
+            "type": "tun", "tag": "tun-in", "interface_name": "singbox-tun",
+            "address": ["172.19.0.1/30"], "auto_route": true, "strict_route": true
+        }],
+        "outbounds": [
+            {"type": "selector", "tag": "proxy", "outbounds": ["hk1-tuic-alice"], "default": "hk1-tuic-alice", "interrupt_exist_connections": true},
+            {"type": "tuic", "tag": "hk1-tuic-alice", "server": "192.0.2.1", "server_port": 443, "uuid": "00000000-0000-4000-8000-000000000001", "password": "pw", "tls": {"enabled": true, "server_name": "hk.example.invalid"}},
+            {"type": "direct", "tag": "direct"}
+        ],
+        "route": {
+            "default_domain_resolver": "dns-direct",
+            "rule_set": [
+                {"tag": "geosite-cn", "type": "remote", "format": "binary", "url": format!("{origin}/api/v1/rules/geosite-cn.srs"), "http_client": "rules-http", "update_interval": "1d"},
+                {"tag": "geoip-cn", "type": "remote", "format": "binary", "url": format!("{origin}/api/v1/rules/geoip-cn.srs"), "http_client": "rules-http", "update_interval": "1d"},
+                {"tag": "ads", "type": "remote", "format": "binary", "url": format!("{origin}/api/v1/rules/ads.srs"), "http_client": "rules-http", "update_interval": "1d"}
+            ],
+            "rules": [
+                {"action": "sniff"},
+                {"protocol": "dns", "action": "hijack-dns"},
+                {"ip_is_private": true, "outbound": "direct"},
+                {"rule_set": "ads", "action": "reject"},
+                {"rule_set": "geosite-cn", "outbound": "direct"},
+                {"rule_set": "geoip-cn", "outbound": "direct"}
+            ],
+            "final": "proxy",
+            "auto_detect_interface": true
+        },
+        "experimental": {"cache_file": {"enabled": true}}
+    })
+    .to_string();
+
+    let direct_config = serde_json::json!({
+        "log": {"level": "info", "timestamp": true},
+        "dns": {
+            "servers": [{"type": "udp", "tag": "dns-direct", "server": "223.5.5.5"}],
+            "final": "dns-direct",
+            "strategy": "ipv4_only"
+        },
+        "inbounds": [{
+            "type": "tun", "tag": "tun-in", "interface_name": "singbox-tun",
+            "address": ["172.19.0.1/30"], "auto_route": true, "strict_route": true
+        }],
+        "outbounds": [
+            {"type": "selector", "tag": "proxy", "outbounds": ["hk1-tuic-alice"], "default": "hk1-tuic-alice", "interrupt_exist_connections": true},
+            {"type": "tuic", "tag": "hk1-tuic-alice", "server": "192.0.2.1", "server_port": 443, "uuid": "00000000-0000-4000-8000-000000000001", "password": "pw", "tls": {"enabled": true, "server_name": "hk.example.invalid"}},
+            {"type": "direct", "tag": "direct"}
+        ],
+        "route": {
+            "default_domain_resolver": "dns-direct",
+            "rules": [{"action": "sniff"}, {"protocol": "dns", "action": "hijack-dns"}, {"ip_is_private": true, "outbound": "direct"}],
+            "final": "direct",
+            "auto_detect_interface": true
+        },
+        "experimental": {"cache_file": {"enabled": true}}
+    })
+    .to_string();
+
+    let manifest_v1 = json!({
+        "success_ts": 1797300000,
+        "files": [
+            {"tag": "geosite-cn", "path": "/api/v1/rules/geosite-cn.srs", "sha256": sha_geo_v1, "bytes": srs_geo_v1.len(), "updated_ts": 1797300000},
+            {"tag": "geoip-cn", "path": "/api/v1/rules/geoip-cn.srs", "sha256": sha_ip_v1, "bytes": srs_ip_v1.len(), "updated_ts": 1797300000},
+            {"tag": "ads", "path": "/api/v1/rules/ads.srs", "sha256": sha_ads_v1, "bytes": srs_ads_v1.len(), "updated_ts": 1797300000}
+        ]
+    })
+    .to_string();
+    let manifest_v2 = json!({
+        "success_ts": 1797386400,
+        "files": [
+            {"tag": "geosite-cn", "path": "/api/v1/rules/geosite-cn.srs", "sha256": sha_geo_v2, "bytes": 20, "updated_ts": 1797386400},
+            {"tag": "geoip-cn", "path": "/api/v1/rules/geoip-cn.srs", "sha256": sha_ip_v1, "bytes": srs_ip_v1.len(), "updated_ts": 1797300000},
+            {"tag": "ads", "path": "/api/v1/rules/ads.srs", "sha256": sha_ads_v1, "bytes": srs_ads_v1.len(), "updated_ts": 1797300000}
+        ]
+    })
+    .to_string();
+
+    let me_ready = json!({
+        "user_name": "alice", "display_name": "Alice", "groups": ["Office"],
+        "limit_bytes": "0", "used_bytes": "0", "remaining_bytes": null,
+        "expires_ts": null, "period_end_ts": 2000000000,
+        "config_ready": true, "config_blocked_reason": null,
+        "routing": "cn", "rules_ready": true, "routing_revision": "rev-cn-1"
+    })
+    .to_string();
+    let me_not_ready = json!({
+        "user_name": "alice", "display_name": "Alice", "groups": ["Office"],
+        "limit_bytes": "0", "used_bytes": "0", "remaining_bytes": null,
+        "expires_ts": null, "period_end_ts": 2000000000,
+        "config_ready": true, "config_blocked_reason": null,
+        "routing": "global", "rules_ready": false, "routing_revision": "rev-cn-0"
+    })
+    .to_string();
+
+    let manifest_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let me_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let link_routing_seen = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let manifest_calls_srv = manifest_calls.clone();
+    let me_calls_srv = me_calls.clone();
+    let link_routing_srv = link_routing_seen.clone();
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut stream = BufReader::new(socket);
+            let mut line = String::new();
+            if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let req_line = line.trim().to_string();
+            let mut size = 0usize;
+            let mut has_etag = false;
+            loop {
+                line.clear();
+                if stream.read_line(&mut line).await.unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    match k.to_ascii_lowercase().as_str() {
+                        "content-length" => size = v.trim().parse().unwrap_or(0),
+                        "if-none-match" => has_etag = true,
+                        _ => (),
+                    }
+                }
+            }
+            let mut body_in = vec![0u8; size];
+            if size > 0 {
+                stream.read_exact(&mut body_in).await.unwrap();
+            }
+
+            let (status, ct, body): (u16, &str, Vec<u8>) = match req_line.as_str() {
+                CHECK => (200, "application/json", STATUS.as_bytes().to_vec()),
+                LOGIN => (200, "application/json", login_reply().into_bytes()),
+                ME => {
+                    let n = me_calls_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let payload = if n == 3 { &me_not_ready } else { &me_ready };
+                    (200, "application/json", payload.as_bytes().to_vec())
+                }
+                NODES => (200, "application/json", node_reply().into_bytes()),
+                "GET /api/v1/rules/manifest HTTP/1.1" => {
+                    let n = manifest_calls_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let payload = if n >= 2 { &manifest_v2 } else { &manifest_v1 };
+                    (200, "application/json", payload.as_bytes().to_vec())
+                }
+                "GET /api/v1/rules/geosite-cn.srs HTTP/1.1" => {
+                    (200, "application/octet-stream", srs_geo_v1.clone())
+                }
+                "GET /api/v1/rules/geoip-cn.srs HTTP/1.1" => {
+                    (200, "application/octet-stream", srs_ip_v1.clone())
+                }
+                "GET /api/v1/rules/ads.srs HTTP/1.1" => {
+                    (200, "application/octet-stream", srs_ads_v1.clone())
+                }
+                CONFIG if has_etag => (304, "application/json", Vec::new()),
+                CONFIG => (200, "application/json", cn_config.as_bytes().to_vec()),
+                "GET /api/v1/portal/config?format=windows-tun&protocols=tuic,vless,hysteria2&routing=direct HTTP/1.1" => {
+                    (200, "application/json", direct_config.as_bytes().to_vec())
+                }
+                "POST /api/v1/portal/config-link HTTP/1.1" => {
+                    let posted: serde_json::Value = serde_json::from_slice(&body_in).unwrap();
+                    *link_routing_srv.lock().unwrap() =
+                        posted.get("routing").and_then(|v| v.as_str()).map(str::to_owned);
+                    let reply = json!({
+                        "active": true, "access_count": 0,
+                        "sub_url": format!("{origin_for_srv}/api/v1/portal/sub/0123456789012345678901234567890123456789012")
+                    })
+                    .to_string();
+                    (200, "application/json", reply.into_bytes())
+                }
+                other => panic!("unexpected request: {other}"),
+            };
+            let head = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream.write_all(&body).await.unwrap();
+        }
+    });
+
+    // Production security config (allow_loopback_urls_for_tests = false):
+    // trusted same-origin SBM rule files on 127.0.0.1 MUST still download & reload cleanly!
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service_with(&dir, false);
+    let preview = svc
+        .preview_portal_login(origin.clone(), "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    assert!(preview.can_stage_rules);
+    assert_eq!(preview.summary.rule_set_count, 3);
+    assert!(preview.risks.iter().all(|r| !r.contains("HTTP")));
+
+    let staged = svc
+        .stage_rules(preview.preview_id, preview.raw_sha256, false)
+        .await
+        .unwrap();
+    assert_eq!(staged.staged_count, 3);
+    let saved = svc
+        .commit_profile(staged.staged_id, "SBM · CN".into(), None, true)
+        .unwrap();
+    assert_eq!(saved.rule_set_count, 3);
+
+    // Reload from disk with allow_loopback=false to verify snapshot load uses trusted origin.
+    drop(svc);
+    let svc = service_with(&dir, false);
+    assert_eq!(svc.get_snapshot().profiles.len(), 1);
+
+    // Sync #1: config 304 + manifest v1 matches staged SHA -> Unchanged!
+    assert_eq!(
+        serde_json::to_value(svc.sync_portal_config(&saved.id, 1).await.unwrap()).unwrap()
+            ["status"],
+        "unchanged"
+    );
+    // Sync #2: config 304 + manifest v2 SHA changed -> Review!
+    assert_eq!(
+        serde_json::to_value(svc.sync_portal_config(&saved.id, 1).await.unwrap()).unwrap()
+            ["status"],
+        "review"
+    );
+
+    // Switch routing mode to "direct" via preview_portal_routing -> commit persists Session.routing!
+    let direct_prev = svc
+        .preview_portal_routing(saved.id.clone(), Some("direct".into()))
+        .await
+        .unwrap();
+    assert_eq!(direct_prev.summary.rule_set_count, 0);
+    let direct_staged = svc
+        .stage_rules(direct_prev.preview_id, direct_prev.raw_sha256, false)
+        .await
+        .unwrap();
+    let updated = svc
+        .commit_profile(direct_staged.staged_id, "SBM · CN".into(), Some(1), false)
+        .unwrap();
+    assert_eq!(updated.revision, 2);
+
+    // Overview now reports selected routing = "direct" AND manifest files.
+    let overview = svc.portal_overview(&saved.id).await.unwrap();
+    assert_eq!(overview.routing.as_deref(), Some("direct"));
+    assert_eq!(overview.account.routing.as_deref(), Some("cn"));
+    assert_eq!(overview.account.rules_ready, Some(true));
+    assert_eq!(overview.rules_manifest.as_ref().unwrap().files.len(), 3);
+
+    // Attempting to switch to "cn" when rules_ready=false returns a clear error.
+    let err = svc
+        .preview_portal_routing(saved.id.clone(), Some("cn".into()))
+        .await
+        .unwrap_err();
+    assert!(err.user_message.contains("规则集尚未就绪"));
+
+    // Creating a subscription link with explicit routing passes `"routing": "cn"`.
+    let link_res = svc
+        .portal_link(&saved.id, "create", 7, Some(5), Some("cn".into()))
+        .await
+        .unwrap();
+    assert_eq!(link_res["active"], true);
+    assert_eq!(link_routing_seen.lock().unwrap().as_deref(), Some("cn"));
+
+    server.abort();
 }

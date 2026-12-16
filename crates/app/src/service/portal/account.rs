@@ -189,6 +189,7 @@ impl AppService {
                 Ok(bytes) => {
                     let mut next = portal.decode_session(&session.user_name, &bytes)?;
                     next.server.clone_from(&session.server);
+                    next.routing.clone_from(&session.routing);
                     let inner = self.inner.lock().unwrap();
                     if !inner.index.profiles.iter().any(|p| p.id == id)
                         || self.store.read_portal_session::<Session>(id)?.access_token

@@ -14,7 +14,9 @@ use chengliu_core_dist::{
     manifest_for, run_kernel_check, sha256_file, verify_and_extract_zip, verify_installed_binary,
     version_install_dir,
 };
-use chengliu_domain::{analyze_config_bytes, materialize_runtime_config, RuntimeMaterializePlan};
+use chengliu_domain::{
+    analyze_config_bytes_with_trusted_origin, materialize_runtime_config, RuntimeMaterializePlan,
+};
 use chrono::Utc;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -202,6 +204,7 @@ impl HelperController {
                 local_proxy_port,
                 auto_set_system_proxy,
                 bypass_local_addresses,
+                trusted_rule_origin,
                 test_no_tun,
             } => {
                 self.start_session(
@@ -218,6 +221,7 @@ impl HelperController {
                     local_proxy_port,
                     auto_set_system_proxy,
                     bypass_local_addresses,
+                    trusted_rule_origin,
                     test_no_tun,
                 )
                 .await

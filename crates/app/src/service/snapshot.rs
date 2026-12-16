@@ -23,7 +23,16 @@ pub(super) fn load_summary(
     allow_loopback: bool,
 ) -> Result<ProfileSummary, AppError> {
     let raw = store.read_raw_config(&rec.id, rec.current_revision)?;
-    let analyzed = analyze_config_bytes(&raw, allow_loopback)?;
+    let trusted_origin = portal_trusted_origin(
+        rec.source_kind,
+        rec.source_host.as_deref(),
+        rec.source_is_http,
+    );
+    let analyzed = analyze_config_bytes_with_trusted_origin(
+        &raw,
+        allow_loopback,
+        trusted_origin.as_deref(),
+    )?;
     if !rec
         .revisions
         .iter()

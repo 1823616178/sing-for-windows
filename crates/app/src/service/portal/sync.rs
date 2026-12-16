@@ -18,6 +18,29 @@ pub struct Account {
     pub recommended_server: Option<String>,
     pub config_ready: Option<bool>,
     pub config_blocked_reason: Option<String>,
+    #[serde(default)]
+    pub routing: Option<String>,
+    #[serde(default)]
+    pub rules_ready: Option<bool>,
+    #[serde(default)]
+    pub routing_revision: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RuleFileMeta {
+    pub tag: String,
+    #[serde(default)]
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub updated_ts: i64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RulesManifest {
+    #[serde(default)]
+    pub files: Vec<RuleFileMeta>,
+    pub success_ts: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -41,6 +64,8 @@ struct Nodes {
 #[derive(Serialize)]
 pub struct Overview {
     pub server: Option<String>,
+    pub routing: Option<String>,
+    pub rules_manifest: Option<RulesManifest>,
     pub account: Account,
     pub nodes: Vec<Node>,
 }
@@ -55,6 +80,16 @@ pub enum SyncResult {
 
 impl Overview {
     pub(super) fn check_ready(&self) -> Result<(), AppError> {
+        let effective_routing = self
+            .routing
+            .as_deref()
+            .or(self.account.routing.as_deref())
+            .unwrap_or("global");
+        if effective_routing == "cn" && self.account.rules_ready == Some(false) {
+            return Err(error(
+                "中心分流规则集尚未就绪，请联系管理员同步，或切换为全局代理",
+            ));
+        }
         let reason = match self.account.config_blocked_reason.as_deref() {
             Some("disabled" | "retiring" | "retired") => "账号已停用，请联系管理员",
             Some("expired") => "账号已到期，请续期后重试",
@@ -79,6 +114,22 @@ impl Overview {
     }
 }
 impl Portal<'_> {
+    pub(super) async fn rules_manifest(&self) -> Option<RulesManifest> {
+        let resp = self
+            .client
+            .get(format!("{}/api/v1/rules/manifest", self.origin))
+            .header("Accept", "application/json")
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?;
+        if resp.status() != StatusCode::OK {
+            return None;
+        }
+        let bytes = read_response(resp, false).await.ok()?;
+        serde_json::from_slice::<RulesManifest>(&bytes).ok()
+    }
+
     pub(super) async fn overview(&self, session: &Session) -> Result<Overview, AppError> {
         let mut account: Account = self.get(session, "me").await?;
         if account.user_name != session.user_name {
@@ -91,10 +142,17 @@ impl Portal<'_> {
         if account.config_blocked_reason.is_none() {
             account.config_blocked_reason = nodes.config_blocked_reason;
         }
+        let rules_manifest = if account.rules_ready == Some(true) {
+            self.rules_manifest().await
+        } else {
+            None
+        };
         Ok(Overview {
             account,
             nodes: nodes.items,
             server: session.server.clone(),
+            routing: session.routing.clone(),
+            rules_manifest,
         })
     }
 }
@@ -120,6 +178,35 @@ impl AppService {
         portal.overview(&session).await
     }
 
+    fn saved_rule_hashes(&self, id: &str, revision: u64) -> Vec<RuleHashEntry> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .index
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.revisions.iter().find(|r| r.revision == revision))
+            .map(|r| r.rule_hashes.clone())
+            .unwrap_or_default()
+    }
+
+    async fn rules_manifest_changed(&self, portal: &Portal<'_>, id: &str, revision: u64) -> bool {
+        let saved = self.saved_rule_hashes(id, revision);
+        if saved.is_empty() {
+            return false;
+        }
+        let Some(manifest) = portal.rules_manifest().await else {
+            return false;
+        };
+        saved.iter().any(|rh| {
+            manifest
+                .files
+                .iter()
+                .find(|f| f.tag == rh.tag)
+                .is_some_and(|f| f.sha256 != rh.sha256)
+        })
+    }
+
     pub async fn sync_portal_config(
         &self,
         id: &str,
@@ -137,11 +224,19 @@ impl AppService {
             .await
             .map_err(network)?;
         if response.status() == StatusCode::NOT_MODIFIED {
-            return Ok(SyncResult::Unchanged);
+            return Ok(if self.rules_manifest_changed(&portal, id, revision).await {
+                SyncResult::Review
+            } else {
+                SyncResult::Unchanged
+            });
         }
         let raw = portal.read(&session, response).await?;
         if hex::encode(Sha256::digest(&raw)) == profile.raw_sha256 {
-            return Ok(SyncResult::Unchanged);
+            return Ok(if self.rules_manifest_changed(&portal, id, revision).await {
+                SyncResult::Review
+            } else {
+                SyncResult::Unchanged
+            });
         }
 
         {
@@ -157,12 +252,20 @@ impl AppService {
             }
         }
         // Only allow outbound-only changes. New TUN, DNS, routing, or rule sources need consent.
-        let mut next = analyze_config_bytes(&raw, self.cfg.allow_loopback_urls_for_tests)?;
+        let mut next = analyze_config_bytes_with_trusted_origin(
+            &raw,
+            self.cfg.allow_loopback_urls_for_tests,
+            Some(&portal.origin),
+        )?;
         if !next.can_activate() || !next.remote_rules.is_empty() || next.nodes.is_empty() {
             return Ok(SyncResult::Review);
         }
         let prior = self.store.read_raw_config(id, revision)?;
-        let mut current = analyze_config_bytes(&prior, self.cfg.allow_loopback_urls_for_tests)?;
+        let mut current = analyze_config_bytes_with_trusted_origin(
+            &prior,
+            self.cfg.allow_loopback_urls_for_tests,
+            Some(&portal.origin),
+        )?;
         if next.root == current.root {
             return Ok(SyncResult::Unchanged);
         }
@@ -177,7 +280,7 @@ impl AppService {
             ProfileSourceKind::SbmPortal,
             None,
             profile.source_host,
-            false,
+            profile.source_is_http,
             Some(id.to_owned()),
         )?;
         let staged = self

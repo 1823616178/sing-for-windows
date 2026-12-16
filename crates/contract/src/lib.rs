@@ -636,6 +636,9 @@ pub enum HelperRequest {
         auto_set_system_proxy: bool,
         #[serde(default = "default_true")]
         bypass_local_addresses: bool,
+        /// Optional authenticated same-origin host (e.g. SBM center) trusted for rule_set URLs.
+        #[serde(default)]
+        trusted_rule_origin: Option<String>,
         /// Only for non-elevated automated tests (skips Wintun / real HKCU system proxy).
         #[serde(default)]
         test_no_tun: bool,

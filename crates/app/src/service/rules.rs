@@ -7,7 +7,7 @@ impl AppService {
         &self,
         preview_id: String,
         consent_raw_sha256: String,
-        consent_http_rules: bool,
+        _consent_http_rules: bool,
     ) -> Result<StageResult, AppError> {
         let preview = {
             let inner = self.inner.lock().unwrap();
@@ -59,11 +59,14 @@ impl AppService {
         let inner_arc = Arc::clone(&self.inner);
         let pid_clone = preview_id.clone();
 
+        let trusted_origin =
+            portal_trusted_origin(source_kind, source_host.as_deref(), source_is_http);
         let staged_outcomes = stage_rule_sets(
             &analyzed.remote_rules,
             &self.store,
-            consent_http_rules,
+            true,
             self.cfg.allow_loopback_urls_for_tests,
+            trusted_origin,
             move |completed, total, current_tag| {
                 let seq = {
                     let mut g = inner_arc.lock().unwrap();

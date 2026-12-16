@@ -1,6 +1,6 @@
 use crate::json_strict::parse_strict_json_object;
 use crate::sanitize::redact_url_for_display;
-use crate::url_guard::validate_url_syntax;
+use crate::url_guard::validate_url_syntax_with_trusted_origin;
 use chengliu_contract::{
     AppError, ErrorCode, ErrorStage, LocalProxyRoutingMode, NodeSummary, ProfileSourceKind,
     ProfileSummary, ProxyMode, RuleSourceSummary, RuleStageStatus, ValidationIssue,
@@ -184,6 +184,14 @@ impl AnalyzedConfig {
 pub fn analyze_config_bytes(
     bytes: &[u8],
     allow_loopback_urls_for_tests: bool,
+) -> Result<AnalyzedConfig, AppError> {
+    analyze_config_bytes_with_trusted_origin(bytes, allow_loopback_urls_for_tests, None)
+}
+
+pub fn analyze_config_bytes_with_trusted_origin(
+    bytes: &[u8],
+    allow_loopback_urls_for_tests: bool,
+    trusted_rule_origin: Option<&str>,
 ) -> Result<AnalyzedConfig, AppError> {
     let raw_sha256 = hex::encode(Sha256::digest(bytes));
     let root = parse_strict_json_object(bytes)?;
@@ -534,7 +542,84 @@ pub fn analyze_config_bytes(
         default_node = def;
     }
 
-    // 7. Analyze http_clients.
+    // 7. Analyze DNS servers & bootstrap cycles first so `http_clients[i].domain_resolver` can
+    //    verify whether the resolver is direct (no detour).
+    let mut dns_server_tags: HashSet<String> = HashSet::new();
+    let mut dns_server_plain_direct: HashMap<String, bool> = HashMap::new();
+    let mut dns_edges: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut dns_server_count = 0u32;
+
+    if let Some(dns_val) = root.get("dns") {
+        let dns_obj = expect_object(dns_val, "dns")?;
+        if let Some(servers_val) = dns_obj.get("servers") {
+            let servers_arr = expect_array(servers_val, "dns.servers")?;
+            dns_server_count = servers_arr.len() as u32;
+            for (i, item) in servers_arr.iter().enumerate() {
+                let fp = format!("dns.servers[{i}]");
+                let obj = expect_object(item, &fp)?;
+                let tag = expect_non_empty_string(obj, "tag", &format!("{fp}.tag"))?;
+                if !dns_server_tags.insert(tag.clone()) {
+                    return Err(AppError::new(
+                        ErrorCode::ValidationFailed,
+                        ErrorStage::Validate,
+                        format!("DNS 服务器 tag `{tag}` 重复"),
+                    )
+                    .with_field(format!("{fp}.tag")));
+                }
+                if let Some(typ) = optional_string(obj, "type", &format!("{fp}.type"))? {
+                    if !ALLOWED_DNS_SERVER_TYPES.contains(&typ.as_str()) {
+                        blocking_issues.push(ValidationIssue {
+                            field_path: format!("{fp}.type"),
+                            blocking: true,
+                            message: format!("不支持的 DNS 服务器类型 `{typ}`"),
+                        });
+                    }
+                }
+            }
+            for (i, item) in servers_arr.iter().enumerate() {
+                let fp = format!("dns.servers[{i}]");
+                let obj = item.as_object().unwrap();
+                let tag = obj["tag"].as_str().unwrap().to_string();
+                let edges = dns_edges.entry(tag.clone()).or_default();
+                let detour = optional_string(obj, "detour", &format!("{fp}.detour"))?;
+                if let Some(ref detour) = detour {
+                    if !outbound_meta.contains_key(detour) {
+                        return Err(AppError::new(
+                            ErrorCode::ValidationFailed,
+                            ErrorStage::Validate,
+                            format!("DNS 服务器引用了不存在的 detour `{detour}`"),
+                        )
+                        .with_field(format!("{fp}.detour")));
+                    }
+                }
+                let is_direct_dns = detour.is_none();
+                dns_server_plain_direct.insert(tag, is_direct_dns);
+                if let Some(dr) =
+                    optional_string(obj, "domain_resolver", &format!("{fp}.domain_resolver"))?
+                {
+                    if !dns_server_tags.contains(&dr) {
+                        return Err(AppError::new(
+                            ErrorCode::ValidationFailed,
+                            ErrorStage::Validate,
+                            format!("DNS 引导解析器 `{dr}` 不存在"),
+                        )
+                        .with_field(format!("{fp}.domain_resolver")));
+                    }
+                    edges.push((dr, format!("{fp}.domain_resolver")));
+                }
+            }
+            if let Some((cycle_field, cycle_desc)) = detect_graph_cycle(&dns_edges) {
+                return Err(AppError::new(
+                    ErrorCode::ValidationFailed,
+                    ErrorStage::Validate,
+                    format!("检测到 DNS 引导循环引用：{cycle_desc}"),
+                )
+                .with_field(cycle_field));
+            }
+        }
+    }
+
+    // 8. Analyze http_clients.
     let mut http_client_plain_direct: HashMap<String, bool> = HashMap::new();
     let mut http_client_count = 0u32;
     if let Some(hc_val) = root.get("http_clients") {
@@ -562,11 +647,30 @@ pub fn analyze_config_bytes(
                     .with_field(format!("{fp}.detour")));
                 }
             }
-            // Equivalent to unprivileged plain direct downloader iff no detour and no custom
-            // transport / TLS / dialer fields.
-            let is_plain_direct = obj
-                .keys()
-                .all(|k| matches!(k.as_str(), "tag" | "idle_timeout" | "disable_keep_alive"));
+            let domain_resolver =
+                optional_string(obj, "domain_resolver", &format!("{fp}.domain_resolver"))?;
+            if let Some(ref dr) = domain_resolver {
+                if !dns_server_tags.contains(dr) {
+                    return Err(AppError::new(
+                        ErrorCode::ValidationFailed,
+                        ErrorStage::Validate,
+                        format!("http_clients 引用了不存在的 domain_resolver `{dr}`"),
+                    )
+                    .with_field(format!("{fp}.domain_resolver")));
+                }
+            }
+            // Equivalent to unprivileged plain direct downloader iff no detour, any
+            // domain_resolver is also direct (no detour), and no custom transport/TLS/dialer.
+            let resolver_is_direct = domain_resolver
+                .as_deref()
+                .is_none_or(|dr| dns_server_plain_direct.get(dr).copied().unwrap_or(false));
+            let is_plain_direct = resolver_is_direct
+                && obj.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "tag" | "idle_timeout" | "disable_keep_alive" | "domain_resolver"
+                    )
+                });
             http_client_plain_direct.insert(tag, is_plain_direct);
         }
     }
@@ -617,11 +721,12 @@ pub fn analyze_config_bytes(
                 match rtype.as_str() {
                     "remote" => {
                         let raw_url = expect_non_empty_string(obj, "url", &format!("{fp}.url"))?;
-                        let validated = validate_url_syntax(
+                        let validated = validate_url_syntax_with_trusted_origin(
                             &raw_url,
                             ErrorStage::Validate,
                             Some(&format!("{fp}.url")),
                             allow_loopback_urls_for_tests,
+                            trusted_rule_origin,
                         )?;
                         let explicit_hc =
                             optional_string(obj, "http_client", &format!("{fp}.http_client"))?;
@@ -734,77 +839,9 @@ pub fn analyze_config_bytes(
         }
     }
 
-    // 9. Analyze DNS servers, rules, bootstrap cycles.
-    let mut dns_server_tags: HashSet<String> = HashSet::new();
-    let mut dns_edges: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    let mut dns_server_count = 0u32;
-
+    // 9. Validate DNS final & rules (after rule_set_tags have been collected).
     if let Some(dns_val) = root.get("dns") {
         let dns_obj = expect_object(dns_val, "dns")?;
-        if let Some(servers_val) = dns_obj.get("servers") {
-            let servers_arr = expect_array(servers_val, "dns.servers")?;
-            dns_server_count = servers_arr.len() as u32;
-            for (i, item) in servers_arr.iter().enumerate() {
-                let fp = format!("dns.servers[{i}]");
-                let obj = expect_object(item, &fp)?;
-                let tag = expect_non_empty_string(obj, "tag", &format!("{fp}.tag"))?;
-                if !dns_server_tags.insert(tag.clone()) {
-                    return Err(AppError::new(
-                        ErrorCode::ValidationFailed,
-                        ErrorStage::Validate,
-                        format!("DNS 服务器 tag `{tag}` 重复"),
-                    )
-                    .with_field(format!("{fp}.tag")));
-                }
-                if let Some(typ) = optional_string(obj, "type", &format!("{fp}.type"))? {
-                    if !ALLOWED_DNS_SERVER_TYPES.contains(&typ.as_str()) {
-                        blocking_issues.push(ValidationIssue {
-                            field_path: format!("{fp}.type"),
-                            blocking: true,
-                            message: format!("不支持的 DNS 服务器类型 `{typ}`"),
-                        });
-                    }
-                }
-            }
-            for (i, item) in servers_arr.iter().enumerate() {
-                let fp = format!("dns.servers[{i}]");
-                let obj = item.as_object().unwrap();
-                let tag = obj["tag"].as_str().unwrap().to_string();
-                let edges = dns_edges.entry(tag).or_default();
-                if let Some(detour) = optional_string(obj, "detour", &format!("{fp}.detour"))? {
-                    if !outbound_meta.contains_key(&detour) {
-                        return Err(AppError::new(
-                            ErrorCode::ValidationFailed,
-                            ErrorStage::Validate,
-                            format!("DNS 服务器引用了不存在的 detour `{detour}`"),
-                        )
-                        .with_field(format!("{fp}.detour")));
-                    }
-                }
-                if let Some(dr) =
-                    optional_string(obj, "domain_resolver", &format!("{fp}.domain_resolver"))?
-                {
-                    if !dns_server_tags.contains(&dr) {
-                        return Err(AppError::new(
-                            ErrorCode::ValidationFailed,
-                            ErrorStage::Validate,
-                            format!("DNS 引导解析器 `{dr}` 不存在"),
-                        )
-                        .with_field(format!("{fp}.domain_resolver")));
-                    }
-                    edges.push((dr, format!("{fp}.domain_resolver")));
-                }
-            }
-            if let Some((cycle_field, cycle_desc)) = detect_graph_cycle(&dns_edges) {
-                return Err(AppError::new(
-                    ErrorCode::ValidationFailed,
-                    ErrorStage::Validate,
-                    format!("检测到 DNS 引导循环引用：{cycle_desc}"),
-                )
-                .with_field(cycle_field));
-            }
-        }
-
         if let Some(final_dns) = optional_string(dns_obj, "final", "dns.final")? {
             if !dns_server_tags.contains(&final_dns) {
                 return Err(AppError::new(
@@ -885,15 +922,6 @@ pub fn analyze_config_bytes(
         }
     }
 
-    let http_rule_count = rule_sources
-        .iter()
-        .filter(|r| r.is_remote && r.is_http)
-        .count();
-    if http_rule_count > 0 {
-        warnings.push(format!(
-            "包含 {http_rule_count} 个明文 HTTP 规则集来源，将按手动快照固定版本"
-        ));
-    }
     if !stripped_fields.is_empty() {
         warnings.push(format!(
             "Windows 运行副本将移除 {} 个 Linux 专用 TUN 字段",
@@ -1241,5 +1269,127 @@ mod tests {
         input["route"]["default_interface"] = Value::from("Ethernet");
         let tun = render(&input, &plan);
         assert_eq!(tun["route"], input["route"]);
+    }
+
+    #[test]
+    fn accepts_sbm_cn_routing_with_direct_domain_resolver_and_trusted_lan_origin() {
+        let lan_origin = "http://192.168.10.20:46981";
+        let sbm_cn = serde_json::json!({
+            "log": {"level": "info", "timestamp": true},
+            "http_clients": [{"tag": "rules-http", "domain_resolver": "dns-direct"}],
+            "dns": {
+                "servers": [
+                    {"type": "udp", "tag": "dns-direct", "server": "223.5.5.5"},
+                    {"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "proxy"},
+                    {"type": "local", "tag": "dns-local"}
+                ],
+                "rules": [
+                    {"domain_suffix": ["localhost", "local", "lan", "home.arpa"], "server": "dns-local"},
+                    {"domain_suffix": ["example.com"], "server": "dns-remote"},
+                    {"domain_suffix": ["example.cn"], "server": "dns-direct"},
+                    {"rule_set": "ads", "action": "reject"},
+                    {"rule_set": "geosite-cn", "server": "dns-direct"}
+                ],
+                "final": "dns-remote",
+                "strategy": "ipv4_only"
+            },
+            "inbounds": [{
+                "type": "tun",
+                "tag": "tun-in",
+                "interface_name": "singbox-tun",
+                "address": ["172.19.0.1/30"],
+                "auto_route": true,
+                "strict_route": true,
+                "udp_timeout": "5m"
+            }],
+            "outbounds": [
+                {"type": "selector", "tag": "proxy", "outbounds": ["hk1-tuic-alice"], "default": "hk1-tuic-alice", "interrupt_exist_connections": true},
+                {"type": "tuic", "tag": "hk1-tuic-alice", "server": "192.0.2.1", "server_port": 443, "uuid": "00000000-0000-4000-8000-000000000001", "password": "pw", "tls": {"enabled": true, "server_name": "hk.example.invalid"}},
+                {"type": "direct", "tag": "direct"}
+            ],
+            "route": {
+                "default_domain_resolver": "dns-direct",
+                "rule_set": [
+                    {"tag": "geosite-cn", "type": "remote", "format": "binary", "url": format!("{lan_origin}/api/v1/rules/geosite-cn.srs"), "http_client": "rules-http", "update_interval": "1d"},
+                    {"tag": "geoip-cn", "type": "remote", "format": "binary", "url": format!("{lan_origin}/api/v1/rules/geoip-cn.srs"), "http_client": "rules-http", "update_interval": "1d"},
+                    {"tag": "ads", "type": "remote", "format": "binary", "url": format!("{lan_origin}/api/v1/rules/ads.srs"), "http_client": "rules-http", "update_interval": "1d"}
+                ],
+                "rules": [
+                    {"action": "sniff"},
+                    {"protocol": "dns", "action": "hijack-dns"},
+                    {"ip_is_private": true, "outbound": "direct"},
+                    {"domain_suffix": ["localhost", "local", "lan", "home.arpa"], "outbound": "direct"},
+                    {"domain_suffix": ["example.com"], "outbound": "proxy"},
+                    {"domain_suffix": ["example.cn"], "outbound": "direct"},
+                    {"rule_set": "ads", "action": "reject"},
+                    {"rule_set": "geosite-cn", "outbound": "direct"},
+                    {"rule_set": "geoip-cn", "outbound": "direct"}
+                ],
+                "final": "proxy",
+                "auto_detect_interface": true
+            },
+            "experimental": {"cache_file": {"enabled": true}}
+        });
+        let raw = serde_json::to_vec(&sbm_cn).unwrap();
+
+        // Untrusted import still rejects private LAN rule URLs (SSRF protection).
+        let err = analyze_config_bytes(&raw, false).unwrap_err();
+        assert_eq!(err.code, ErrorCode::UrlSsrfBlocked);
+
+        // Trusted same-origin SBM portal allows LAN rule URLs and direct domain_resolver.
+        let analyzed = analyze_config_bytes_with_trusted_origin(&raw, false, Some(lan_origin)).unwrap();
+        assert!(analyzed.can_activate(), "blocking: {:?}", analyzed.blocking_issues);
+        assert_eq!(analyzed.remote_rules.len(), 3);
+        assert!(analyzed.remote_rules.iter().all(|r| r.can_stage_equivalently));
+
+        // Materializing for both TUN and LocalProxy rewrites rule_set to local snapshots.
+        let mut rule_paths = BTreeMap::new();
+        for tag in ["geosite-cn", "geoip-cn", "ads"] {
+            rule_paths.insert(tag.to_string(), format!("C:\\Rules\\{tag}.srs"));
+        }
+        for mode in [ProxyMode::Tun, ProxyMode::LocalProxy] {
+            let mat = materialize_runtime_config(
+                &analyzed,
+                &RuntimeMaterializePlan {
+                    rule_local_paths: rule_paths.clone(),
+                    cache_db_path: "C:\\Cache\\cache.db".into(),
+                    clash_api_port: 19095,
+                    clash_api_secret: "secret".into(),
+                    preferred_node: None,
+                    tun_interface_override: None,
+                    proxy_mode: mode,
+                    routing_mode: LocalProxyRoutingMode::Rule,
+                    local_proxy_port: 3067,
+                    test_no_tun: false,
+                },
+            )
+            .unwrap();
+            assert_eq!(mat.rewritten_rule_count, 3);
+            let parsed: Value = serde_json::from_str(&mat.json_text).unwrap();
+            assert_eq!(parsed["route"]["rule_set"][0]["type"], "local");
+            assert!(parsed["route"]["rule_set"][0].get("http_client").is_none());
+        }
+
+        // Different private IP (cloud metadata) must STILL be rejected even with trusted_origin!
+        let mut ssrf_cfg = sbm_cn.clone();
+        ssrf_cfg["route"]["rule_set"][0]["url"] = Value::from("http://169.254.169.254/latest/meta-data/");
+        let ssrf_err = analyze_config_bytes_with_trusted_origin(
+            &serde_json::to_vec(&ssrf_cfg).unwrap(),
+            false,
+            Some(lan_origin),
+        )
+        .unwrap_err();
+        assert_eq!(ssrf_err.code, ErrorCode::UrlSsrfBlocked);
+
+        // An http_client using a detoured (proxied) DNS resolver must still be blocked.
+        let mut proxied_dns_cfg = sbm_cn;
+        proxied_dns_cfg["http_clients"][0]["domain_resolver"] = Value::from("dns-remote");
+        let blocked = analyze_config_bytes_with_trusted_origin(
+            &serde_json::to_vec(&proxied_dns_cfg).unwrap(),
+            false,
+            Some(lan_origin),
+        )
+        .unwrap();
+        assert!(!blocked.can_activate());
     }
 }

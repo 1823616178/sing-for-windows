@@ -12,6 +12,11 @@ class FakeClientBackend implements ClientBackend {
   String? nickname;
   bool changed = false;
   bool linked = false;
+  String? lastLinkRouting;
+  String? serverRouting = 'cn';
+  String? selectedRouting;
+  bool rulesReady = true;
+  String? pendingRouting;
   @override
   Future<void> portalProfile(String id, String display) async {
     nickname = display;
@@ -27,9 +32,13 @@ class FakeClientBackend implements ClientBackend {
     String id,
     String operation,
     int days,
-    int? maxAccess,
-  ) async {
-    if (operation == 'create') linked = true;
+    int? maxAccess, {
+    String? routing,
+  }) async {
+    if (operation == 'create') {
+      linked = true;
+      lastLinkRouting = routing;
+    }
     if (operation == 'revoke') linked = false;
     return {'active': linked, 'access_count': 0};
   }
@@ -143,7 +152,7 @@ class FakeClientBackend implements ClientBackend {
         'inbounds[0].iproute2_rule_index',
         'inbounds[0].auto_redirect',
       ],
-      warnings: const ['包含 12 个明文 HTTP 规则集来源，将按手动快照固定版本'],
+      warnings: const [],
       blockingIssues: const [],
       updatedAtMs: now,
     );
@@ -297,7 +306,7 @@ class FakeClientBackend implements ClientBackend {
       sourceIsHttp: false,
       rawSha256: 'sha-test',
       summary: base,
-      risks: const ['包含 12 个明文 HTTP 规则集，需单独确认并生成手动快照'],
+      risks: const [],
       canStageRules: true,
     );
   }
@@ -386,11 +395,43 @@ class FakeClientBackend implements ClientBackend {
       );
     }
     return PortalOverview.fromJson({
+      'routing': selectedRouting,
+      'rules_manifest': rulesReady
+          ? {
+              'success_ts': 1797300000,
+              'files': [
+                {
+                  'tag': 'geosite-cn',
+                  'path': '/api/v1/rules/geosite-cn.srs',
+                  'sha256': 'a1b2c3d4e5f60708',
+                  'bytes': 102400,
+                  'updated_ts': 1797300000,
+                },
+                {
+                  'tag': 'geoip-cn',
+                  'path': '/api/v1/rules/geoip-cn.srs',
+                  'sha256': '1122334455667788',
+                  'bytes': 65536,
+                  'updated_ts': 1797300000,
+                },
+                {
+                  'tag': 'ads',
+                  'path': '/api/v1/rules/ads.srs',
+                  'sha256': '99aabbccddeeff00',
+                  'bytes': 204800,
+                  'updated_ts': 1797300000,
+                },
+              ],
+            }
+          : null,
       'account': {
         'user_name': 'alice',
         'display_name': nickname ?? '测试用户',
         'announcement': '今晚维护窗口',
         'groups': ['研发组'],
+        'routing': serverRouting,
+        'rules_ready': rulesReady,
+        'routing_revision': 'rev-cn-1',
         'limit_bytes': '10737418240',
         'used_bytes': '2147483648',
         'remaining_bytes': '8589934592',
@@ -462,19 +503,41 @@ class FakeClientBackend implements ClientBackend {
   }
 
   @override
+  Future<ImportPreview> previewPortalRouting(
+    String profileId, {
+    String? routing,
+  }) async {
+    if (routing == 'cn' && !rulesReady) {
+      throw const ClientError(
+        code: 'validation_failed',
+        stage: 'import',
+        retryable: false,
+        userMessage: '中心分流规则集尚未就绪，请联系管理员同步，或切换为全局代理',
+      );
+    }
+    pendingRouting = routing;
+    final p = _snapshot.profiles.firstWhere(
+      (x) => x.id == profileId,
+      orElse: () => createSampleConnectedSnapshot(portal: true).profiles.first,
+    );
+    return ImportPreview(
+      previewId: 'prv-routing',
+      suggestedName: p.name,
+      sourceKind: 'sbm_portal',
+      sourceIsHttp: p.sourceIsHttp,
+      rawSha256: 'sha-routing',
+      summary: p,
+      risks: const [],
+      canStageRules: true,
+    );
+  }
+
+  @override
   Future<ImportPreview> previewImportUrl(
     String rawUrl, {
     required bool allowHttp,
     String? suggestedName,
   }) async {
-    if (rawUrl.startsWith('http://') && !allowHttp) {
-      throw const ClientError(
-        code: 'url_plaintext_requires_consent',
-        stage: 'import',
-        retryable: true,
-        userMessage: 'HTTP 内容可能被读取或替换。建议改用可信 HTTPS 地址或本地文件。',
-      );
-    }
     return previewImportFile(rawUrl, suggestedName: suggestedName ?? '远程配置');
   }
 
@@ -510,6 +573,9 @@ class FakeClientBackend implements ClientBackend {
     int? expectedRevision,
     required bool activate,
   }) async {
+    if (expectedRevision != null) {
+      selectedRouting = pendingRouting;
+    }
     final p = createSampleConnectedSnapshot().profiles.first;
     final added = ProfileSummary(
       id: 'prf-${++_seq}',

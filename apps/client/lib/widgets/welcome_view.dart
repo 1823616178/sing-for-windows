@@ -493,7 +493,7 @@ class _AuthCard extends StatelessWidget {
                         style: OrbitFonts.heading(context, size: 16),
                       ),
                     ),
-                    const OrbitTag(label: 'HTTPS 加密', muted: true),
+                    const OrbitTag(label: 'HTTP / HTTPS', muted: true),
                   ],
                 ),
                 const SizedBox(height: 14),

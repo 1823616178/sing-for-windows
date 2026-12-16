@@ -14,9 +14,9 @@ use chengliu_core_dist::{
     version_install_dir,
 };
 use chengliu_domain::{
-    analyze_config_bytes, diff_profile_summaries, materialize_runtime_config, redact_text,
-    redact_url_for_display, AnalyzedConfig, RuntimeMaterializePlan, SessionCoordinator,
-    MAX_CONFIG_BYTES,
+    analyze_config_bytes_with_trusted_origin, diff_profile_summaries, materialize_runtime_config,
+    redact_text, redact_url_for_display, AnalyzedConfig, RuntimeMaterializePlan,
+    SessionCoordinator, MAX_CONFIG_BYTES,
 };
 use chengliu_windows_runtime::{
     ProfileRevisionRecord, ProfileStore, StoredIndex, StoredProfileRecord,
@@ -42,6 +42,7 @@ pub struct AppConfig {
 enum SourceSecret {
     Url(String),
     Portal(portal::Session),
+    PortalRouting(Option<String>),
 }
 
 impl SourceSecret {
@@ -49,8 +50,26 @@ impl SourceSecret {
         match self {
             Self::Url(url) => store.write_source_url(id, url),
             Self::Portal(session) => store.write_portal_session(id, session),
+            Self::PortalRouting(routing) => {
+                let mut session: portal::Session = store.read_portal_session(id)?;
+                session.set_routing(routing.clone());
+                store.write_portal_session(id, &session)
+            }
         }
     }
+}
+
+pub(super) fn portal_trusted_origin(
+    kind: ProfileSourceKind,
+    source_host: Option<&str>,
+    source_is_http: bool,
+) -> Option<String> {
+    if kind != ProfileSourceKind::SbmPortal {
+        return None;
+    }
+    source_host
+        .filter(|h| !h.is_empty())
+        .map(|h| format!("{}://{h}", if source_is_http { "http" } else { "https" }))
 }
 
 #[derive(Clone)]

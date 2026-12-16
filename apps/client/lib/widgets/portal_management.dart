@@ -215,8 +215,9 @@ class _StatsState extends State<_Stats> {
 }
 
 class _Subscription extends StatefulWidget {
-  const _Subscription(this.controller);
+  const _Subscription(this.controller, {this.overview});
   final PortalController controller;
+  final PortalOverview? overview;
   @override
   State<_Subscription> createState() => _SubscriptionState();
 }
@@ -226,6 +227,7 @@ class _SubscriptionState extends State<_Subscription> {
   String? message;
   bool busy = false;
   int days = 30;
+  late String _routing = widget.overview?.selectedRouting ?? '';
   final _limitCtrl = TextEditingController();
 
   @override
@@ -271,6 +273,7 @@ class _SubscriptionState extends State<_Subscription> {
         op,
         days: days,
         maxAccess: times,
+        routing: _routing.isEmpty ? null : _routing,
       );
       if (!mounted) return;
       if (op == 'copy') {
@@ -349,6 +352,44 @@ class _SubscriptionState extends State<_Subscription> {
           const SizedBox(height: 16),
           Divider(height: 1, color: t.border),
           const SizedBox(height: 14),
+          if (widget.overview?.supportsRouting == true) ...[
+            Text(
+              '分流模式',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: t.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final item in [
+                  (
+                    '',
+                    '跟随分组（${PortalOverview.routingLabel(widget.overview!.serverRouting ?? 'global')}）',
+                    true,
+                  ),
+                  ('cn', '中外分流', widget.overview!.rulesReady),
+                  ('global', '全局代理', true),
+                  ('direct', '全局直连', true),
+                ])
+                  OrbitButton(
+                    label: item.$2,
+                    compact: true,
+                    style: _routing == item.$1
+                        ? OrbitButtonStyle.tinted
+                        : OrbitButtonStyle.secondary,
+                    onPressed: busy || !item.$3
+                        ? null
+                        : () => setState(() => _routing = item.$1),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+          ],
           Text(
             '新链接有效期',
             style: TextStyle(

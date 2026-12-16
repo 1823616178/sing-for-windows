@@ -19,6 +19,28 @@ pub(super) struct Session {
     expires_ts: i64,
     #[serde(default)]
     server: Option<String>,
+    #[serde(default)]
+    routing: Option<String>,
+}
+
+impl Session {
+    pub(super) fn set_routing(&mut self, routing: Option<String>) {
+        self.routing = routing;
+    }
+}
+
+pub(super) fn normalize_routing(raw: Option<String>) -> Result<Option<String>, AppError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed {
+        "global" | "cn" | "direct" => Ok(Some(trimmed.to_string())),
+        _ => Err(error("分流模式仅支持 global、cn 或 direct")),
+    }
 }
 
 #[derive(Deserialize)]
@@ -87,7 +109,7 @@ impl Portal<'_> {
             return Err(invalid());
         }
         // Never forward credentials on redirects. Both HTTPS and plain HTTP centers are accepted
-        // (a self-hosted LAN center may not have TLS); plain HTTP is surfaced as a preview risk.
+        // (a self-hosted LAN center may not have TLS).
         let client = Client::builder()
             .timeout(DEFAULT_FETCH_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
@@ -148,6 +170,7 @@ impl Portal<'_> {
             access_token: login.access_token,
             expires_ts: login.expires_ts,
             server: None,
+            routing: None,
         })
     }
 
@@ -159,14 +182,17 @@ impl Portal<'_> {
     }
 
     fn config_request(&self, session: &Session) -> RequestBuilder {
-        let request = self
+        let mut request = self
             .client
             .get(self.endpoint(CONFIG))
             .bearer_auth(&session.access_token);
-        match &session.server {
-            Some(id) => request.query(&[("server", id)]),
-            None => request,
+        if let Some(id) = &session.server {
+            request = request.query(&[("server", id)]);
         }
+        if let Some(routing) = &session.routing {
+            request = request.query(&[("routing", routing)]);
+        }
+        request
     }
 
     async fn request(
@@ -219,7 +245,7 @@ async fn read_response(
         }
         StatusCode::CONFLICT if authenticated => {
             return Err(error(
-                "暂时无法获取配置，请检查用户组授权、TUIC / VLESS / Hysteria2 节点和发布回执",
+                "暂时无法获取配置，请检查用户组授权、节点发布回执及中心分流规则集同步状态",
             ))
         }
         StatusCode::BAD_REQUEST => return Err(error("请检查 SBM 用户名和登录参数")),
@@ -292,6 +318,7 @@ impl AppService {
         if name.is_empty() || password.is_empty() {
             return Err(error("请填写用户名和密码"));
         }
+        let mut routing = None;
         let title = if let Some(id) = &profile_id {
             let title = {
                 let inner = self.inner.lock().unwrap();
@@ -309,6 +336,7 @@ impl AppService {
                 return Err(error("请使用原中心和账号重新登录，切换账号请添加新配置"));
             }
             server = old.server;
+            routing = old.routing;
             title
         } else {
             let host = portal.origin.split_once("://").unwrap().1;
@@ -319,8 +347,16 @@ impl AppService {
         };
         let mut session = portal.login(name, &password).await?;
         session.server = server;
+        session.routing = routing;
         let result = self
-            .portal_preview(&portal, session.clone(), title, profile_id, true)
+            .portal_preview(
+                &portal,
+                session.clone(),
+                title,
+                profile_id,
+                Some(SourceSecret::Portal(session.clone())),
+                true,
+            )
             .await;
         if result.is_err() {
             // Avoid leaving an unused device session after a failed initial download.
@@ -336,13 +372,32 @@ impl AppService {
         result
     }
 
+    pub async fn preview_portal_routing(
+        &self,
+        id: String,
+        routing: Option<String>,
+    ) -> Result<ImportPreview, AppError> {
+        let routing = normalize_routing(routing)?;
+        let (portal, mut session, profile) = self.portal_context(&id).await?;
+        session.routing = routing.clone();
+        self.portal_preview(
+            &portal,
+            session,
+            profile.name,
+            Some(id),
+            Some(SourceSecret::PortalRouting(routing)),
+            true,
+        )
+        .await
+    }
+
     pub(super) async fn refresh_portal(
         &self,
         id: String,
         name: String,
     ) -> Result<ImportPreview, AppError> {
         let (portal, session, _) = self.portal_context(&id).await?;
-        self.portal_preview(&portal, session, name, Some(id), false)
+        self.portal_preview(&portal, session, name, Some(id), None, false)
             .await
     }
 
@@ -352,9 +407,10 @@ impl AppService {
         session: Session,
         title: String,
         id: Option<String>,
-        new_session: bool,
+        secret: Option<SourceSecret>,
+        check_ready: bool,
     ) -> Result<ImportPreview, AppError> {
-        if new_session {
+        if check_ready {
             portal.overview(&session).await?.check_ready()?;
         }
         let raw = portal.config(&session).await?;
@@ -363,7 +419,7 @@ impl AppService {
             raw,
             title,
             ProfileSourceKind::SbmPortal,
-            new_session.then_some(SourceSecret::Portal(session)),
+            secret,
             Some(host.to_string()),
             scheme == "http",
             id,

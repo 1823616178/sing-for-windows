@@ -79,6 +79,7 @@ impl AppService {
         let result = ack(&portal.read(&session, response).await?)?;
         let _auth = self.portal_auth.lock().await;
         let mut inner = self.inner.lock().unwrap();
+        let mut cleared_ids = Vec::new();
         for profile in &inner.index.profiles {
             if profile.source_kind != ProfileSourceKind::SbmPortal {
                 continue;
@@ -90,11 +91,19 @@ impl AppService {
                 saved.access_token.clear();
                 saved.expires_ts = 0;
                 self.store.write_portal_session(&profile.id, &saved)?;
+                cleared_ids.push(profile.id.clone());
             }
         }
-        let same = |s: &Option<SourceSecret>| matches!(s,Some(SourceSecret::Portal(p)) if p.origin==session.origin && p.user_name==session.user_name);
-        inner.previews.retain(|_, p| !same(&p.source_secret));
-        inner.staged.retain(|_, p| !same(&p.source_secret));
+        let same = |s: &Option<SourceSecret>, target: &Option<String>| {
+            matches!(s, Some(SourceSecret::Portal(p)) if p.origin == session.origin && p.user_name == session.user_name)
+                || target.as_ref().is_some_and(|tid| cleared_ids.contains(tid))
+        };
+        inner
+            .previews
+            .retain(|_, p| !same(&p.source_secret, &p.target_profile_id));
+        inner
+            .staged
+            .retain(|_, p| !same(&p.source_secret, &p.target_profile_id));
         Ok(result)
     }
 
@@ -104,15 +113,30 @@ impl AppService {
         operation: &str,
         days: u32,
         max_access: Option<u32>,
+        routing: Option<String>,
     ) -> Result<Value, AppError> {
         let (portal, session, _) = self.portal_context(id).await?;
         let url = portal.endpoint("config-link");
-        let req=match operation {
-            "status"|"copy"=>portal.client.get(url),
-            "revoke"=>portal.client.delete(url),
-            "create" if (1..=365).contains(&days) && max_access.is_none_or(|v|(1..=100000).contains(&v)) =>
-                portal.client.post(url).json(&json!({"format":"windows-tun","protocols":["tuic","vless","hysteria2"],"ttl_seconds":days*86400,"max_access_count":max_access})),
-            _=>return Err(error("请检查订阅有效期与访问次数")),
+        let req = match operation {
+            "status" | "copy" => portal.client.get(url),
+            "revoke" => portal.client.delete(url),
+            "create"
+                if (1..=365).contains(&days)
+                    && max_access.is_none_or(|v| (1..=100000).contains(&v)) =>
+            {
+                let routing = normalize_routing(routing)?;
+                let mut body = json!({
+                    "format": "windows-tun",
+                    "protocols": ["tuic", "vless", "hysteria2"],
+                    "ttl_seconds": days * 86400,
+                    "max_access_count": max_access,
+                });
+                if let Some(mode) = routing {
+                    body["routing"] = json!(mode);
+                }
+                portal.client.post(url).json(&body)
+            }
+            _ => return Err(error("请检查订阅有效期与访问次数")),
         };
         let response = req
             .bearer_auth(&session.access_token)

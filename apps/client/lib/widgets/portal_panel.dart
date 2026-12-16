@@ -292,6 +292,94 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                         ),
                     ],
                   ),
+                  if (data.supportsRouting) ...[
+                    const SizedBox(height: 10),
+                    Divider(height: 1, color: t.borderSubtle),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Icon(
+                              LucideIcons.gitFork,
+                              size: 13,
+                              color: t.accentPrimary,
+                            ),
+                            Text(
+                              '分流策略 · ${data.routingDisplayLabel}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: t.textPrimary,
+                              ),
+                            ),
+                            OrbitTag(
+                              label: data.rulesReady ? '规则集已就绪' : '规则集未就绪',
+                              muted: data.rulesReady,
+                              warning: !data.rulesReady,
+                            ),
+                          ],
+                        ),
+                        if (data.rulesManifest != null &&
+                            data.rulesManifest!.files.isNotEmpty)
+                          OrbitButton(
+                            compact: true,
+                            style: OrbitButtonStyle.link,
+                            icon: LucideIcons.listChecks,
+                            label: '规则明细',
+                            onPressed: () => _showRulesManifestDialog(
+                              context,
+                              data.rulesManifest!,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final opt in [
+                          (null, '跟随分组', true),
+                          ('cn', '中外分流', data.rulesReady),
+                          ('global', '全局代理', true),
+                          ('direct', '全局直连', true),
+                        ])
+                          OrbitButton(
+                            label: opt.$2,
+                            compact: true,
+                            style: data.selectedRouting == opt.$1
+                                ? OrbitButtonStyle.tinted
+                                : OrbitButtonStyle.secondary,
+                            onPressed: state.busy || !opt.$3
+                                ? null
+                                : () {
+                                    if (data.selectedRouting == opt.$1) return;
+                                    showPortalRoutingSwitchFlow(
+                                      context,
+                                      controller,
+                                      profile,
+                                      routing: opt.$1,
+                                    );
+                                  },
+                          ),
+                      ],
+                    ),
+                    if (!data.rulesReady) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        '中心尚未同步分流规则集，暂不可切换为中外分流。',
+                        style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                      ),
+                    ],
+                  ],
                 ],
               ),
             ),
@@ -491,15 +579,65 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
             PortalActions(
               controller: ref.read(portalProvider.notifier),
               busy: state.busy,
-              profile: profile.name,
               announcement: data?.announcement ?? '',
               display: data?.displayName ?? '',
+              overview: data,
             ),
           ],
         ],
       ),
     );
   }
+}
+
+Future<void> _showRulesManifestDialog(
+  BuildContext context,
+  PortalRulesManifest manifest,
+) {
+  final t = context.orbit;
+  return showOrbitModal<void>(
+    context: context,
+    title: '中心分流规则集',
+    icon: LucideIcons.listChecks,
+    body: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (manifest.successAt != null) ...[
+          Text(
+            '中心最近同步于 ${PortalOverview.dateText(manifest.successAt!)}',
+            style: TextStyle(fontSize: 12, color: t.textSecondary),
+          ),
+          const SizedBox(height: 10),
+        ],
+        OrbitBox(
+          backgroundColor: t.appBg,
+          borderColor: t.borderSubtle,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Column(
+            children: [
+              for (int i = 0; i < manifest.files.length; i++)
+                OrbitRowLine(
+                  showTopBorder: i > 0,
+                  title: PortalOverview.ruleTagLabel(manifest.files[i].tag),
+                  subtitle:
+                      '${PortalOverview.bytes(BigInt.from(manifest.files[i].bytes))}'
+                      '${manifest.files[i].updatedAt != null ? " · 更新于 ${PortalOverview.dateText(manifest.files[i].updatedAt!)}" : ""}'
+                      '${manifest.files[i].sha256.length >= 8 ? " · ${manifest.files[i].sha256.substring(0, 8)}" : ""}',
+                  trailing: const OrbitTag(label: 'SRS', muted: true),
+                ),
+            ],
+          ),
+        ),
+      ],
+    ),
+    actions: [
+      OrbitButton(
+        label: '知道了',
+        style: OrbitButtonStyle.primary,
+        onPressed: () => Navigator.of(context).pop(),
+      ),
+    ],
+  );
 }
 
 class _MetaPill extends StatelessWidget {

@@ -155,7 +155,7 @@ async fn c03_and_c04_http_guards_ssrf_and_partial_ruleset_atomicity() {
     let (svc, _) = make_service(&dir, true);
     let server = MockHttp::start().await;
 
-    // C03-1: Unconsented HTTP blocked
+    // C03-1: Plain HTTP URL is accepted directly without plaintext consent or HTTP risk warnings
     server.set(
         "/cfg.json",
         200,
@@ -163,11 +163,19 @@ async fn c03_and_c04_http_guards_ssrf_and_partial_ruleset_atomicity() {
         VALID_MINIMAL.as_bytes().to_vec(),
         None,
     );
-    let err = svc
+    let http_prev = svc
         .preview_import_url(format!("{}/cfg.json", server.addr), false, None)
         .await
-        .unwrap_err();
-    assert_eq!(err.code, ErrorCode::UrlPlaintextRequiresConsent);
+        .unwrap();
+    assert!(http_prev.source_is_http);
+    assert!(!http_prev.risks.iter().any(|r| r.contains("HTTP") || r.contains("明文")));
+    assert!(
+        !http_prev
+            .summary
+            .warnings
+            .iter()
+            .any(|w| w.contains("HTTP") || w.contains("明文"))
+    );
 
     // C03-2: HTML login page blocked
     server.set(
@@ -228,35 +236,36 @@ async fn c03_and_c04_http_guards_ssrf_and_partial_ruleset_atomicity() {
     let prev = svc
         .preview_import_url(
             format!("{}/full.json", server.addr),
-            true,
+            false,
             Some("规则集配置".into()),
         )
         .await
         .unwrap();
-
-    // Missing HTTP rule consent blocked
-    let err = svc
-        .stage_rules(prev.preview_id.clone(), prev.raw_sha256.clone(), false)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, ErrorCode::UrlPlaintextRequiresConsent);
+    assert!(!prev.risks.iter().any(|r| r.contains("HTTP") || r.contains("明文")));
+    assert!(
+        !prev
+            .summary
+            .warnings
+            .iter()
+            .any(|w| w.contains("HTTP") || w.contains("明文"))
+    );
 
     // Stale consent digest rejected
     let err = svc
-        .stage_rules(prev.preview_id.clone(), "wrong-sha".into(), true)
+        .stage_rules(prev.preview_id.clone(), "wrong-sha".into(), false)
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::RuleSetConsentStale);
 
-    // 12th rule fails -> partial failure, nothing committed
+    // 12th rule fails -> partial failure, nothing committed (no HTTP rule consent error)
     let err = svc
-        .stage_rules(prev.preview_id.clone(), prev.raw_sha256.clone(), true)
+        .stage_rules(prev.preview_id.clone(), prev.raw_sha256.clone(), false)
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::RuleSetPartialFailure);
     assert!(svc.get_snapshot().profiles.is_empty());
 
-    // Now fix 12th rule -> staging succeeds & commits rev 1
+    // Now fix 12th rule -> staging succeeds & commits rev 1 without requiring HTTP consent
     server.set(
         "/r12.srs",
         200,
@@ -265,7 +274,7 @@ async fn c03_and_c04_http_guards_ssrf_and_partial_ruleset_atomicity() {
         None,
     );
     let staged = svc
-        .stage_rules(prev.preview_id.clone(), prev.raw_sha256.clone(), true)
+        .stage_rules(prev.preview_id.clone(), prev.raw_sha256.clone(), false)
         .await
         .unwrap();
     assert_eq!(staged.staged_count, 12);
@@ -284,11 +293,12 @@ async fn c03_and_c04_http_guards_ssrf_and_partial_ruleset_atomicity() {
         None,
     );
     let refresh_prev = svc
-        .refresh_profile_preview(committed.id.clone(), true)
+        .refresh_profile_preview(committed.id.clone(), false)
         .await
         .unwrap();
+    assert!(!refresh_prev.risks.iter().any(|r| r.contains("HTTP") || r.contains("明文")));
     let refresh_staged = svc
-        .stage_rules(refresh_prev.preview_id, refresh_prev.raw_sha256, true)
+        .stage_rules(refresh_prev.preview_id, refresh_prev.raw_sha256, false)
         .await
         .unwrap();
     assert_eq!(refresh_staged.changed_rules, vec!["r12".to_string()]);

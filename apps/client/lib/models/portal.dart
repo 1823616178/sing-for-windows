@@ -89,22 +89,60 @@ class PortalNode {
   }
 }
 
+class PortalRuleFile {
+  PortalRuleFile.fromJson(Map<String, dynamic> j)
+    : tag = j['tag'] as String,
+      path = (j['path'] as String?) ?? '',
+      sha256 = (j['sha256'] as String?) ?? '',
+      bytes = (j['bytes'] as num?)?.toInt() ?? 0,
+      updatedAt = PortalOverview._date(j['updated_ts']);
+
+  final String tag, path, sha256;
+  final int bytes;
+  final DateTime? updatedAt;
+}
+
+class PortalRulesManifest {
+  PortalRulesManifest.fromJson(Map<String, dynamic> j)
+    : files = ((j['files'] as List?) ?? const [])
+          .map((e) => PortalRuleFile.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false),
+      successAt = PortalOverview._date(j['success_ts']);
+
+  final List<PortalRuleFile> files;
+  final DateTime? successAt;
+}
+
 class PortalOverview {
   PortalOverview.fromJson(Map<String, dynamic> j)
     : this._(
         j['account'] as Map<String, dynamic>,
         j['nodes'] as List,
         j['server'] as String?,
+        j['routing'] as String?,
+        j['rules_manifest'] is Map<String, dynamic>
+            ? PortalRulesManifest.fromJson(
+                j['rules_manifest'] as Map<String, dynamic>,
+              )
+            : null,
       );
 
-  PortalOverview._(Map<String, dynamic> account, List items, this.server)
-    : configReady = account['config_ready'] as bool?,
+  PortalOverview._(
+    Map<String, dynamic> account,
+    List items,
+    this.server,
+    this.selectedRouting,
+    this.rulesManifest,
+  ) : configReady = account['config_ready'] as bool?,
       user = account['user_name'] as String,
       displayName = account['display_name'] as String,
       announcement = (account['announcement'] as String? ?? '').trim(),
       groups = (account['groups'] as List).cast<String>(),
       recommended = account['recommended_server'] as String?,
       blocked = account['config_blocked_reason'] as String?,
+      serverRouting = account['routing'] as String?,
+      rulesReady = (account['rules_ready'] as bool?) ?? false,
+      routingRevision = account['routing_revision'] as String?,
       limit = BigInt.parse(account['limit_bytes'] as String),
       used = BigInt.parse(account['used_bytes'] as String),
       remaining = account['remaining_bytes'] == null
@@ -125,8 +163,21 @@ class PortalOverview {
 
   final String user, displayName, announcement;
   final List<String> groups;
-  final String? recommended, blocked, server;
+  final String? recommended,
+      blocked,
+      server,
+      serverRouting,
+      selectedRouting,
+      routingRevision;
   final bool? configReady;
+  final bool rulesReady;
+  final PortalRulesManifest? rulesManifest;
+  bool get supportsRouting =>
+      serverRouting != null || rulesReady || routingRevision != null;
+  String get effectiveRouting => selectedRouting ?? serverRouting ?? 'global';
+  String get routingDisplayLabel => selectedRouting == null
+      ? '跟随分组（${routingLabel(effectiveRouting)}）'
+      : routingLabel(selectedRouting!);
   bool inScope(PortalNode n) => server == null || n.serverId == server;
   bool get downloadable =>
       accountIssue == null && nodes.any((n) => n.ready && inScope(n));
@@ -134,6 +185,19 @@ class PortalOverview {
   final BigInt? remaining;
   final DateTime? expires, periodEnd;
   final List<PortalNode> nodes;
+
+  static String routingLabel(String mode) => switch (mode) {
+    'cn' => '中外分流',
+    'direct' => '全局直连',
+    _ => '全局代理',
+  };
+
+  static String ruleTagLabel(String tag) => switch (tag) {
+    'geosite-cn' => '国内域名 (geosite-cn)',
+    'geoip-cn' => '国内 IP (geoip-cn)',
+    'ads' => '广告拦截 (ads)',
+    _ => tag,
+  };
 
   String get title => displayName.isEmpty || user == displayName
       ? user

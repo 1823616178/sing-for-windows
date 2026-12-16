@@ -817,6 +817,11 @@ class ClientController extends StateNotifier<ClientUiState> {
     server: server,
   );
 
+  Future<ImportPreview> previewPortalRouting(
+    String profileId, {
+    String? routing,
+  }) => _backend.previewPortalRouting(profileId, routing: routing);
+
   Future<ImportPreview> previewImportUrl(
     String rawUrl, {
     required bool allowHttp,

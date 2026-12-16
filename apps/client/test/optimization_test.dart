@@ -183,22 +183,38 @@ void main() {
   testWidgets('desktop captions at minimum width', (t) async {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
-    for (final w in [720, 759, 760]) {
-      t.view.physicalSize = Size(w.toDouble(), 560);
-      await t.pumpWidget(
-        ProviderScope(
-          overrides: [
-            clientBackendProvider.overrideWithValue(FakeClientBackend()),
-          ],
-          child: MaterialApp(
-            theme: buildOrbitTheme(highContrast: false),
-            home: const WorkbenchShell(),
+    for (final portal in [false, true]) {
+      for (final w in [720, 759, 760]) {
+        t.view.physicalSize = Size(w.toDouble(), 560);
+        await t.pumpWidget(
+          ProviderScope(
+            key: ValueKey((portal, w)),
+            overrides: [
+              clientBackendProvider.overrideWithValue(
+                FakeClientBackend(
+                  initial: FakeClientBackend.createSampleConnectedSnapshot(
+                    portal: portal,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: buildOrbitTheme(highContrast: false),
+              home: const WorkbenchShell(),
+            ),
           ),
-        ),
-      );
-      await t.pumpAndSettle();
-      expect(find.byTooltip('关闭'), findsOneWidget);
-      expect(find.byTooltip('最小化'), findsOneWidget);
+        );
+        await ProviderScope.containerOf(
+          t.element(find.byType(WorkbenchShell)),
+        ).read(clientControllerProvider.notifier).initialize();
+        await t.pumpAndSettle();
+        expect(find.byTooltip('关闭'), findsOneWidget);
+        expect(find.byTooltip('最小化'), findsOneWidget);
+        if (portal) {
+          expect(find.text('alice'), findsOneWidget);
+          expect(find.text('退出登录'), findsOneWidget);
+        }
+      }
     }
   });
   for (final size in [

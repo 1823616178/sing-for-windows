@@ -235,6 +235,17 @@ pub async fn preview_portal_login(
     serialize_ok(&preview)
 }
 
+pub async fn preview_portal_routing(
+    profile_id: String,
+    routing: Option<String>,
+) -> Result<String, String> {
+    let preview = get_service()?
+        .preview_portal_routing(profile_id, routing)
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&preview)
+}
+
 pub async fn preview_import_url(
     raw_url: String,
     allow_http: bool,
@@ -478,10 +489,11 @@ pub async fn portal_link(
     operation: String,
     days: u32,
     max_access: Option<u32>,
+    routing: Option<String>,
 ) -> Result<String, String> {
     serialize_ok(
         &get_service()?
-            .portal_link(&profile_id, &operation, days, max_access)
+            .portal_link(&profile_id, &operation, days, max_access, routing)
             .await
             .map_err(serialize_err)?,
     )

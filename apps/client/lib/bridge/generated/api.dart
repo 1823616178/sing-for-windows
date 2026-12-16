@@ -96,6 +96,14 @@ Future<String> previewPortalLogin({
   server: server,
 );
 
+Future<String> previewPortalRouting({
+  required String profileId,
+  String? routing,
+}) => ChengliuRustLib.instance.api.crateApiPreviewPortalRouting(
+  profileId: profileId,
+  routing: routing,
+);
+
 Future<String> previewImportUrl({
   required String rawUrl,
   required bool allowHttp,
@@ -253,11 +261,13 @@ Future<String> portalLink({
   required String operation,
   required int days,
   int? maxAccess,
+  String? routing,
 }) => ChengliuRustLib.instance.api.crateApiPortalLink(
   profileId: profileId,
   operation: operation,
   days: days,
   maxAccess: maxAccess,
+  routing: routing,
 );
 
 Future<String> portalStatistics({

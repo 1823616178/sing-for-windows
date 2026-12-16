@@ -49,11 +49,11 @@ impl AppService {
         )
     }
 
-    /// Preview importing a remote URL (explicitly enforces HTTP consent & SSRF/redirect/HTML guards).
+    /// Preview importing a remote URL (enforces SSRF/redirect/HTML guards).
     pub async fn preview_import_url(
         &self,
         raw_url: String,
-        allow_http: bool,
+        _allow_http: bool,
         suggested_name: Option<String>,
     ) -> Result<ImportPreview, AppError> {
         let redacted = redact_url_for_display(&raw_url);
@@ -62,7 +62,7 @@ impl AppService {
             MAX_CONFIG_BYTES,
             DEFAULT_FETCH_TIMEOUT,
             ErrorStage::Import,
-            allow_http,
+            true,
             self.cfg.allow_loopback_urls_for_tests,
         )
         .await?;
@@ -90,7 +90,7 @@ impl AppService {
     pub async fn refresh_profile_preview(
         &self,
         profile_id: String,
-        allow_http: bool,
+        _allow_http: bool,
     ) -> Result<ImportPreview, AppError> {
         let (name, kind, revision) = {
             let inner = self.inner.lock().unwrap();
@@ -140,7 +140,7 @@ impl AppService {
             MAX_CONFIG_BYTES,
             DEFAULT_FETCH_TIMEOUT,
             ErrorStage::Import,
-            allow_http,
+            true,
             self.cfg.allow_loopback_urls_for_tests,
         )
         .await?;
@@ -167,24 +167,17 @@ impl AppService {
         source_is_http: bool,
         target_profile_id: Option<String>,
     ) -> Result<ImportPreview, AppError> {
-        let analyzed = analyze_config_bytes(&raw_bytes, self.cfg.allow_loopback_urls_for_tests)?;
+        let trusted_origin =
+            portal_trusted_origin(source_kind, source_host.as_deref(), source_is_http);
+        let analyzed = analyze_config_bytes_with_trusted_origin(
+            &raw_bytes,
+            self.cfg.allow_loopback_urls_for_tests,
+            trusted_origin.as_deref(),
+        )?;
         let preview_id = format!("prv-{}", Uuid::new_v4().simple());
         let now = Utc::now().timestamp_millis();
 
         let mut risks = Vec::new();
-        if source_is_http {
-            risks.push("配置主来源使用明文 HTTP，传输过程可能被读取或替换".to_string());
-        }
-        let http_rules = analyzed
-            .rule_sources
-            .iter()
-            .filter(|r| r.is_remote && r.is_http)
-            .count();
-        if http_rules > 0 {
-            risks.push(format!(
-                "包含 {http_rules} 个明文 HTTP 规则集，需单独确认并生成手动快照"
-            ));
-        }
         if analyzed.tun_interface_name.is_some() {
             risks.push(
                 "选择 TUN 模式启动时将申请管理员权限创建虚拟网卡；本地代理模式无需管理员权限"

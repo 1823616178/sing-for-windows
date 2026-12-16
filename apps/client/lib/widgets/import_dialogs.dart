@@ -9,8 +9,8 @@ import '../theme/orbit_theme.dart';
 import 'orbit_ui.dart';
 import 'portal_login.dart';
 
-/// Multi-step import workflow enforcing HTTP consent, preview, rule-set confirmation,
-/// controlled kernel check, and atomic commit (docs/01-product.md & 03-core-config.md).
+/// Multi-step import workflow enforcing preview, controlled kernel check,
+/// and atomic commit (docs/01-product.md & 03-core-config.md).
 Future<void> showImportConfigFlow(
   BuildContext context,
   ClientController controller,
@@ -47,7 +47,7 @@ Future<void> showImportConfigFlow(
               _SourceChoiceRow(
                 icon: LucideIcons.globe,
                 title: '从 URL 导入',
-                subtitle: '支持 HTTPS；明文 HTTP 需先确认风险',
+                subtitle: '支持 HTTP / HTTPS 远程配置链接',
                 onTap: () => Navigator.of(context).pop('url'),
               ),
             ],
@@ -142,7 +142,7 @@ Future<void> _showUrlInputModal(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          '请输入 sing-box JSON 地址。推荐使用可信 HTTPS 链接；禁止在链接中携带用户名或密码。',
+          '请输入 sing-box JSON 地址，支持 HTTP 或 HTTPS 链接；禁止在链接中携带用户名或密码。',
           style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
         ),
         const SizedBox(height: 12),
@@ -164,53 +164,47 @@ Future<void> _showUrlInputModal(
   );
   if (!context.mounted || rawUrl == null || rawUrl.isEmpty) return;
 
-  bool allowHttp = false;
-  if (rawUrl.toLowerCase().startsWith('http://')) {
-    final consented = await showOrbitModal<bool>(
-      context: context,
-      title: '确认明文来源',
-      icon: LucideIcons.shieldAlert,
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const OrbitBanner(
-            tone: OrbitBannerTone.warning,
-            message: 'HTTP 内容可能被读取或替换。建议改用可信 HTTPS 地址或本地文件。',
-          ),
-          const SizedBox(height: 10),
-          Text(
-            '若继续，客户端仅会请求该地址并先进入预览，不会自动启用或连接。',
-            style: TextStyle(
-              fontSize: 12.5,
-              color: context.orbit.textSecondary,
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        OrbitButton(
-          label: '返回修改',
-          onPressed: () => Navigator.of(context).pop(false),
-        ),
-        OrbitButton(
-          label: '了解风险并继续',
-          style: OrbitButtonStyle.primary,
-          onPressed: () => Navigator.of(context).pop(true),
-        ),
-      ],
-    );
-    if (!context.mounted || consented != true) return;
-    allowHttp = true;
-  }
-
   try {
     final preview = await controller.previewImportUrl(
       rawUrl,
-      allowHttp: allowHttp,
+      allowHttp: true,
     );
     if (!context.mounted) return;
     await _showPreviewAndStageModal(context, controller, preview);
   } catch (e) {
+    controller.showToast(e.toString());
+  }
+}
+
+/// Switch SBM portal routing mode (follow group / cn / global / direct) with preview & rule staging.
+Future<void> showPortalRoutingSwitchFlow(
+  BuildContext context,
+  ClientController controller,
+  ProfileSummary profile, {
+  String? routing,
+}) async {
+  try {
+    final preview = await controller.previewPortalRouting(
+      profile.id,
+      routing: routing,
+    );
+    if (!context.mounted) return;
+    await _showPreviewAndStageModal(
+      context,
+      controller,
+      preview,
+      expectedRevision: profile.revision,
+    );
+  } catch (e) {
+    if (!context.mounted) return;
+    if (e is ClientError &&
+        const {
+          'portal_session_expired',
+          'portal_signed_out',
+        }.contains(e.code)) {
+      await showPortalImportFlow(context, controller, profile: profile);
+      return;
+    }
     controller.showToast(e.toString());
   }
 }
@@ -221,36 +215,10 @@ Future<void> showRefreshProfileFlow(
   ClientController controller,
   ProfileSummary profile,
 ) async {
-  bool allowHttp = false;
-  if (profile.sourceIsHttp) {
-    final consented = await showOrbitModal<bool>(
-      context: context,
-      title: '确认刷新明文来源',
-      icon: LucideIcons.refreshCw,
-      body: const OrbitBanner(
-        tone: OrbitBannerTone.warning,
-        message: 'HTTP 内容可能被读取或替换。本次刷新仅生成候选预览，不会中断当前连接或覆盖已确认版本。',
-      ),
-      actions: [
-        OrbitButton(
-          label: '取消',
-          onPressed: () => Navigator.of(context).pop(false),
-        ),
-        OrbitButton(
-          label: '了解风险并预览',
-          style: OrbitButtonStyle.primary,
-          onPressed: () => Navigator.of(context).pop(true),
-        ),
-      ],
-    );
-    if (!context.mounted || consented != true) return;
-    allowHttp = true;
-  }
-
   try {
     final preview = await controller.refreshProfilePreview(
       profile.id,
-      allowHttp: allowHttp,
+      allowHttp: true,
     );
     if (!context.mounted) return;
     await _showPreviewAndStageModal(
@@ -280,7 +248,6 @@ Future<void> _showPreviewAndStageModal(
   int? expectedRevision,
 }) async {
   var name = preview.suggestedName;
-  bool consentHttpRules = !preview.summary.hasHttpRules;
   bool staging = false;
   String? stageError;
 
@@ -384,9 +351,26 @@ Future<void> _showPreviewAndStageModal(
                               title: '规则集来源',
                               subtitle: s.ruleSetCount == 0
                                   ? '无远程规则集'
-                                  : '${s.ruleSetCount} 个规则集${s.hasHttpRules ? "（含明文 HTTP，将生成手动快照）" : ""}',
+                                  : '${s.ruleSetCount} 个规则集',
                               showTopBorder: true,
                             ),
+                            if (s.ruleSources.isNotEmpty) ...[
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 5,
+                                  children: s.ruleSources
+                                      .map(
+                                        (r) => OrbitTag(
+                                          label: r.tag,
+                                          muted: true,
+                                        ),
+                                      )
+                                      .toList(growable: false),
+                                ),
+                              ),
+                            ],
                             if (s.blockingIssues.isNotEmpty) ...[
                               const SizedBox(height: 10),
                               OrbitBanner(
@@ -401,40 +385,6 @@ Future<void> _showPreviewAndStageModal(
                               OrbitBanner(
                                 tone: OrbitBannerTone.warning,
                                 message: preview.risks.join('\n'),
-                              ),
-                            ],
-                            if (s.hasHttpRules && preview.canStageRules) ...[
-                              const SizedBox(height: 10),
-                              _HttpRulesBox(
-                                rules: s.ruleSources
-                                    .where((r) => r.isRemote && r.isHttp)
-                                    .toList(growable: false),
-                              ),
-                              const SizedBox(height: 6),
-                              Material(
-                                type: MaterialType.transparency,
-                                child: CheckboxListTile(
-                                  value: consentHttpRules,
-                                  mouseCursor: staging
-                                      ? SystemMouseCursors.basic
-                                      : SystemMouseCursors.click,
-                                  onChanged: staging
-                                      ? null
-                                      : (v) => setLocal(
-                                          () => consentHttpRules = v ?? false,
-                                        ),
-                                  dense: true,
-                                  contentPadding: EdgeInsets.zero,
-                                  activeColor: t.accentPrimary,
-                                  checkColor: t.textOnAccent,
-                                  title: Text(
-                                    '我已核对以上明文 HTTP 规则来源，允许下载并冻结快照',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: t.textPrimary,
-                                    ),
-                                  ),
-                                ),
                               ),
                             ],
                             if (stageError != null) ...[
@@ -522,9 +472,7 @@ Future<void> _showPreviewAndStageModal(
                             OrbitButton(
                               label: staging ? '准备规则并检查中…' : '确认并检查',
                               style: OrbitButtonStyle.primary,
-                              onPressed:
-                                  (staging ||
-                                      (s.hasHttpRules && !consentHttpRules))
+                              onPressed: staging
                                   ? null
                                   : () async {
                                       setLocal(() {
@@ -535,7 +483,7 @@ Future<void> _showPreviewAndStageModal(
                                         final res = await controller.stageRules(
                                           preview.previewId,
                                           consentRawSha256: preview.rawSha256,
-                                          consentHttpRules: consentHttpRules,
+                                          consentHttpRules: true,
                                         );
                                         if (ctx.mounted) {
                                           Navigator.of(ctx).pop(res);
@@ -920,10 +868,78 @@ Future<void> showProfileDetailDialog(
         ),
         OrbitRowLine(
           title: '规则集',
-          subtitle:
-              '${profile.stagedRuleCount} / ${profile.ruleSetCount} 项快照 · 手动快照',
+          subtitle: profile.ruleSetCount == 0
+              ? '无远程规则集'
+              : '${profile.stagedRuleCount} / ${profile.ruleSetCount} 项快照 · 本地固定版本',
           showTopBorder: true,
         ),
+        if (profile.ruleSources.isNotEmpty) ...[
+          Container(
+            constraints: const BoxConstraints(maxHeight: 148),
+            margin: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: context.orbit.appBg,
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: context.orbit.borderSubtle),
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (int i = 0; i < profile.ruleSources.length; i++) ...[
+                    if (i > 0)
+                      Divider(height: 10, color: context.orbit.borderSubtle),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                profile.ruleSources[i].tag,
+                                style: OrbitFonts.mono(
+                                  context,
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                ),
+                              ),
+                              Text(
+                                '${profile.ruleSources[i].format}'
+                                '${profile.ruleSources[i].sizeBytes != null ? " · ${_formatRuleBytes(profile.ruleSources[i].sizeBytes!)}" : ""}'
+                                '${profile.ruleSources[i].host != null ? " · ${profile.ruleSources[i].host}" : ""}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: context.orbit.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OrbitTag(
+                          label: switch (profile.ruleSources[i].status) {
+                            'staged' => '已缓存',
+                            'pending' => '待准备',
+                            'failed' => '失败',
+                            _ => '不支持',
+                          },
+                          muted: profile.ruleSources[i].status == 'staged',
+                          warning: profile.ruleSources[i].status == 'pending',
+                          error:
+                              profile.ruleSources[i].status == 'failed' ||
+                              profile.ruleSources[i].status == 'unsupported',
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
         if (profile.strippedFields.isNotEmpty) ...[
           const SizedBox(height: 10),
           OrbitBanner(
@@ -1006,85 +1022,12 @@ Future<void> showRecoveryDialog(
   );
 }
 
-class _HttpRulesBox extends StatelessWidget {
-  const _HttpRulesBox({required this.rules});
-
-  final List<RuleSourceSummary> rules;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.orbit;
-    final grouped = <String, List<String>>{};
-    for (final r in rules) {
-      final host = r.host ?? '来源未知';
-      grouped.putIfAbsent(host, () => []).add(r.tag);
-    }
-    return Container(
-      constraints: const BoxConstraints(maxHeight: 132),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: t.appBg,
-        borderRadius: BorderRadius.circular(5),
-        border: Border.all(color: t.accentPrimaryRing),
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final entry in grouped.entries) ...[
-              Row(
-                children: [
-                  Icon(LucideIcons.globe, size: 12.5, color: t.warning),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'HTTP · ${entry.key}（${entry.value.length} 项）',
-                      style: OrbitFonts.mono(
-                        context,
-                        size: 11.5,
-                        weight: FontWeight.w600,
-                        color: t.warning,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 5),
-              Wrap(
-                spacing: 5,
-                runSpacing: 4,
-                children: entry.value
-                    .map(
-                      (tag) => Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: t.surface2,
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: t.borderSubtle),
-                        ),
-                        child: Text(
-                          tag,
-                          style: OrbitFonts.mono(
-                            context,
-                            size: 11,
-                            color: t.textSecondary,
-                          ),
-                        ),
-                      ),
-                    )
-                    .toList(),
-              ),
-              if (entry.key != grouped.entries.last.key)
-                const SizedBox(height: 8),
-            ],
-          ],
-        ),
-      ),
-    );
+String _formatRuleBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) {
+    return '${(bytes / 1024).toStringAsFixed(1)} KiB';
   }
+  return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MiB';
 }
 
 class _SourceChoiceRow extends StatelessWidget {

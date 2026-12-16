@@ -126,16 +126,6 @@ class ProfilesPage extends StatelessWidget {
                     '当前连接仍使用 v${snap.runningProfile!.revision}，已保存的 v${active.revision} 将在下次连接时生效。',
               ),
             ],
-            if (active != null &&
-                (active.sourceIsHttp || active.hasHttpRules)) ...[
-              const SizedBox(height: 12),
-              OrbitBanner(
-                tone: OrbitBannerTone.warning,
-                title: '当前配置包含 HTTP 来源',
-                message:
-                    '${active.sourceIsHttp ? "配置来源" : ""}${active.sourceIsHttp && active.hasHttpRules ? "和 " : ""}${active.hasHttpRules ? "${active.ruleSources.where((r) => r.isRemote && r.isHttp).length} 个规则集" : ""}使用明文传输。当前版本已固定为本地快照，后续更新需重新预览确认。',
-              ),
-            ],
           ],
         ),
       ),
@@ -305,13 +295,10 @@ class _ProfileRow extends StatelessWidget {
     _ => LucideIcons.fileCode,
   };
 
-  (String, bool) _sourceBadge() => switch (profile.sourceKind) {
-    'sbm_portal' => ('SBM 门户', false),
-    'remote_url' => (
-      profile.sourceIsHttp ? 'HTTP 订阅' : 'HTTPS 订阅',
-      profile.sourceIsHttp,
-    ),
-    _ => ('本地文件', false),
+  String _sourceBadge() => switch (profile.sourceKind) {
+    'sbm_portal' => 'SBM 门户',
+    'remote_url' => profile.sourceIsHttp ? 'HTTP 订阅' : 'HTTPS 订阅',
+    _ => '本地文件',
   };
 
   String _updatedText() {
@@ -324,7 +311,7 @@ class _ProfileRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
-    final (sourceLabel, sourceWarn) = _sourceBadge();
+    final sourceLabel = _sourceBadge();
     final sub =
         '${profile.nodeCount} 节点 · 规则快照 ${profile.stagedRuleCount}/${profile.ruleSetCount} · v${profile.revision}'
         '${profile.sourceHost != null ? " · ${profile.sourceHost}" : ""}'
@@ -382,11 +369,8 @@ class _ProfileRow extends StatelessWidget {
                               const OrbitTag(label: '已保存', muted: true),
                             OrbitTag(
                               label: sourceLabel,
-                              muted: !sourceWarn,
-                              warning: sourceWarn,
+                              muted: true,
                             ),
-                            if (profile.hasHttpRules)
-                              const OrbitTag(label: '含 HTTP 规则', warning: true),
                           ],
                         ),
                         const SizedBox(height: 5),
