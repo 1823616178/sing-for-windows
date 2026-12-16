@@ -2,8 +2,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Versioned IPC protocol between unprivileged runtime and elevated helper.
-pub const IPC_PROTOCOL_VERSION: u32 = 2;
+pub const IPC_PROTOCOL_VERSION: u32 = 3;
 pub const PROBE_BATCH_LIMIT: usize = 6;
+pub const DEFAULT_LOCAL_PROXY_PORT: u16 = 3067;
+pub const MIN_LOCAL_PROXY_PORT: u16 = 1024;
+pub const MAX_LOCAL_PROXY_PORT: u16 = 65535;
 
 /// Strict upper bound on any single IPC frame (4 MiB).
 pub const MAX_IPC_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -301,6 +304,49 @@ pub struct RecoveryItem {
     pub modified_externally: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    #[default]
+    LocalProxy,
+    Tun,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalProxyRoutingMode {
+    #[default]
+    Rule,
+    Global,
+}
+
+impl LocalProxyRoutingMode {
+    pub fn as_clash_mode(self) -> &'static str {
+        match self {
+            Self::Rule => "rule",
+            Self::Global => "global",
+        }
+    }
+
+    pub fn from_clash_mode(raw: &str) -> Option<Self> {
+        if raw.eq_ignore_ascii_case("global") {
+            Some(Self::Global)
+        } else if raw.eq_ignore_ascii_case("rule") {
+            Some(Self::Rule)
+        } else {
+            None
+        }
+    }
+}
+
+fn default_local_proxy_port() -> u16 {
+    DEFAULT_LOCAL_PROXY_PORT
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserPreferences {
     pub high_contrast: bool,
@@ -312,6 +358,16 @@ pub struct UserPreferences {
     pub portal_auto_save: bool,
     #[serde(default)]
     pub auto_reconnect: bool,
+    #[serde(default)]
+    pub proxy_mode: ProxyMode,
+    #[serde(default)]
+    pub local_proxy_routing_mode: LocalProxyRoutingMode,
+    #[serde(default = "default_local_proxy_port")]
+    pub local_proxy_port: u16,
+    #[serde(default = "default_true")]
+    pub auto_set_system_proxy: bool,
+    #[serde(default = "default_true")]
+    pub bypass_local_addresses: bool,
 }
 
 impl Default for UserPreferences {
@@ -324,6 +380,11 @@ impl Default for UserPreferences {
             close_notice_shown: false,
             portal_auto_save: false,
             auto_reconnect: false,
+            proxy_mode: ProxyMode::LocalProxy,
+            local_proxy_routing_mode: LocalProxyRoutingMode::Rule,
+            local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
+            auto_set_system_proxy: true,
+            bypass_local_addresses: true,
         }
     }
 }
@@ -331,6 +392,8 @@ impl Default for UserPreferences {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformCapabilities {
     pub supports_tun: bool,
+    #[serde(default = "default_true")]
+    pub supports_local_proxy: bool,
     pub supports_live_select: bool,
     pub supports_traffic: bool,
     pub can_install_core: bool,
@@ -341,6 +404,7 @@ impl PlatformCapabilities {
     pub fn windows_desktop() -> Self {
         Self {
             supports_tun: true,
+            supports_local_proxy: true,
             supports_live_select: true,
             supports_traffic: true,
             can_install_core: true,
@@ -365,6 +429,14 @@ pub struct AppSnapshot {
     pub active_group: Option<String>,
     pub active_node: Option<String>,
     pub preferred_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_proxy_mode: Option<ProxyMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_routing_mode: Option<LocalProxyRoutingMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_local_proxy_port: Option<u16>,
+    #[serde(default)]
+    pub system_proxy_active: bool,
     pub control_api_healthy: bool,
     pub connected_since_ms: Option<i64>,
     pub elapsed_secs: u64,
@@ -453,7 +525,17 @@ pub enum HelperRequest {
         raw_config_sha256: String,
         staged_rules: Vec<StagedRuleFile>,
         preferred_node: Option<String>,
-        /// Only for non-elevated automated tests (runs without TUN inbound).
+        #[serde(default)]
+        proxy_mode: ProxyMode,
+        #[serde(default)]
+        routing_mode: LocalProxyRoutingMode,
+        #[serde(default = "default_local_proxy_port")]
+        local_proxy_port: u16,
+        #[serde(default)]
+        auto_set_system_proxy: bool,
+        #[serde(default = "default_true")]
+        bypass_local_addresses: bool,
+        /// Only for non-elevated automated tests (skips Wintun / real HKCU system proxy).
         #[serde(default)]
         test_no_tun: bool,
     },
@@ -462,10 +544,23 @@ pub enum HelperRequest {
         group_tag: String,
         member_tag: String,
     },
+    SetRoutingMode {
+        session_id: String,
+        mode: LocalProxyRoutingMode,
+    },
+    SetSystemProxy {
+        session_id: String,
+        enabled: bool,
+    },
     ProbeNodes {
         session_id: String,
         members: Vec<String>,
     },
+    /// Background heartbeat; slow-changing fields may come from a short-lived cache.
+    PollStatus {
+        session_id: String,
+    },
+    /// Always refresh state for manual resync and failed command reconciliation.
     QueryStatus {
         session_id: String,
     },
@@ -498,6 +593,14 @@ pub enum HelperResponse {
         active_node: String,
         members: Vec<String>,
         adapter_name: Option<String>,
+        #[serde(default)]
+        proxy_mode: ProxyMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing_mode: Option<LocalProxyRoutingMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        local_proxy_port: Option<u16>,
+        #[serde(default)]
+        system_proxy_active: bool,
         stripped_fields: Vec<String>,
     },
     NodeSelected {
@@ -505,6 +608,14 @@ pub enum HelperResponse {
         group_tag: String,
         active_node: String,
         members: Vec<String>,
+    },
+    RoutingModeSet {
+        session_id: String,
+        mode: LocalProxyRoutingMode,
+    },
+    SystemProxyUpdated {
+        session_id: String,
+        enabled: bool,
     },
     NodeDelays {
         session_id: String,
@@ -517,6 +628,10 @@ pub enum HelperResponse {
         active_group: Option<String>,
         active_node: Option<String>,
         members: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        routing_mode: Option<LocalProxyRoutingMode>,
+        #[serde(default)]
+        system_proxy_active: bool,
         download_bps: Option<u64>,
         upload_bps: Option<u64>,
         elapsed_secs: u64,

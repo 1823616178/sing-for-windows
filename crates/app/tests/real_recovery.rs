@@ -1,5 +1,5 @@
 use chengliu_app::{AppConfig, AppService};
-use chengliu_contract::ConnectionPhase;
+use chengliu_contract::{ConnectionPhase, UserPreferences};
 use chengliu_windows_runtime::ProfileStore;
 use std::sync::Arc;
 const VALID_MINIMAL: &str = include_str!("../../../tests/fixtures/valid_minimal.json");
@@ -50,6 +50,15 @@ async fn live_recheck_keeps_real_kernel_controllable() {
     let pr = s
         .commit_profile(st.staged_id, "test".into(), None, true)
         .unwrap();
+    let free_port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    s.update_preferences(UserPreferences {
+        local_proxy_port: free_port,
+        ..Default::default()
+    })
+    .unwrap();
     s.connect(pr.id, 1).await.unwrap();
     for _ in 0..300 {
         sleep(Duration::from_millis(100)).await;

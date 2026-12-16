@@ -22,17 +22,21 @@ fn node_reply() -> String {
 const CONFIG: &str =
     "GET /api/v1/portal/config?format=windows-tun&protocols=tuic,vless,hysteria2 HTTP/1.1";
 
-fn service(dir: &tempfile::TempDir) -> Arc<AppService> {
+fn service_with(dir: &tempfile::TempDir, allow_loopback: bool) -> Arc<AppService> {
     AppService::new(
         ProfileStore::new(dir.path().to_owned()).unwrap(),
         Arc::new(FakeKernelRuntime::new()),
         AppConfig {
-            allow_loopback_urls_for_tests: true,
+            allow_loopback_urls_for_tests: allow_loopback,
             test_no_tun: true,
             assume_core_ready_for_tests: true,
         },
     )
     .unwrap()
+}
+
+fn service(dir: &tempfile::TempDir) -> Arc<AppService> {
+    service_with(dir, true)
 }
 
 fn login_reply() -> String {
@@ -425,11 +429,38 @@ async fn login_preview_commit_restart_refresh_and_reauthenticate() {
 }
 
 #[tokio::test]
+async fn plain_http_center_is_accepted_and_flagged_as_http_source() {
+    let (base, server) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (CONFIG, 200, VALID.into()),
+    ])
+    .await;
+    assert!(base.starts_with("http://"));
+    let dir = tempfile::tempdir().unwrap();
+    // Plain HTTP centers must work in production config, not only under the test loopback flag.
+    let svc = service_with(&dir, false);
+    let preview = svc
+        .preview_portal_login(base.clone(), "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    assert!(preview.source_is_http);
+    assert!(preview.risks.iter().any(|r| r.contains("明文 HTTP")));
+    assert_eq!(
+        preview.summary.source_host.as_deref(),
+        base.strip_prefix("http://")
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn reject_unsafe_urls_redirects_failed_login_and_unavailable_nodes() {
     let dir = tempfile::tempdir().unwrap();
     let svc = service(&dir);
     for base in [
-        "http://example.test",
+        "ftp://example.test",
         "https://a:b@example.test",
         "https://example.test?a=b",
         "https://example.test/something",

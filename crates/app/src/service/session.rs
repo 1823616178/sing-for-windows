@@ -174,9 +174,188 @@ impl AppService {
         Ok(self.get_snapshot())
     }
 
+    pub async fn set_routing_mode(
+        &self,
+        mode: LocalProxyRoutingMode,
+    ) -> Result<AppSnapshot, AppError> {
+        let _permit = self.lifecycle.lock().await;
+        let connected_sid = {
+            let mut inner = self.inner.lock().unwrap();
+            let state = inner.coordinator.state();
+            match state.phase {
+                ConnectionPhase::Connected => {
+                    if inner.active_proxy_mode != Some(ProxyMode::LocalProxy) {
+                        return Err(AppError::new(
+                            ErrorCode::ValidationFailed,
+                            ErrorStage::ControlApi,
+                            "当前处于 TUN 模式，本地代理分流模式仅在本地代理模式下实时生效",
+                        ));
+                    }
+                    state.active_session_id.clone()
+                }
+                ConnectionPhase::ControlApiLost => {
+                    return Err(AppError::new(
+                        ErrorCode::ControlApiLost,
+                        ErrorStage::ControlApi,
+                        "控制接口失联，请先重新同步后再切换分流模式",
+                    ));
+                }
+                ConnectionPhase::Preparing
+                | ConnectionPhase::AwaitingElevation
+                | ConnectionPhase::Starting
+                | ConnectionPhase::Disconnecting => {
+                    return Err(lifecycle_busy());
+                }
+                _ => {
+                    if inner.preferences.local_proxy_routing_mode != mode {
+                        let mut prefs = inner.preferences.clone();
+                        prefs.local_proxy_routing_mode = mode;
+                        self.store.save_preferences(&prefs)?;
+                        inner.preferences = prefs;
+                    }
+                    None
+                }
+            }
+        };
+
+        if let Some(sid) = connected_sid {
+            match self.runtime.set_routing_mode(&sid, mode).await {
+                Ok(confirmed) => {
+                    {
+                        let mut inner = self.inner.lock().unwrap();
+                        inner.active_routing_mode = Some(confirmed);
+                        if inner.preferences.local_proxy_routing_mode != confirmed {
+                            let mut prefs = inner.preferences.clone();
+                            prefs.local_proxy_routing_mode = confirmed;
+                            match self.store.save_preferences(&prefs) {
+                                Ok(()) => inner.preferences = prefs,
+                                Err(e) => inner.last_error = Some(e),
+                            }
+                        }
+                    }
+                    self.push_log(LogLevel::Info, Diagnostic::RoutingModeChanged(confirmed));
+                    self.emit_snapshot();
+                }
+                Err(e) => {
+                    if let Ok(status) = self.runtime.query_status(&sid).await {
+                        let mut inner = self.inner.lock().unwrap();
+                        if let Some(actual) = status.routing_mode {
+                            inner.active_routing_mode = Some(actual);
+                        }
+                    }
+                    self.push_log(LogLevel::Warn, Diagnostic::RoutingModeFailure(e.code));
+                    self.emit_snapshot();
+                    return Err(e);
+                }
+            }
+        } else {
+            self.push_log(
+                LogLevel::Info,
+                match mode {
+                    LocalProxyRoutingMode::Rule => "已保存规则模式偏好，下次本地代理启动时生效",
+                    LocalProxyRoutingMode::Global => "已保存全局模式偏好，下次本地代理启动时生效",
+                },
+            );
+            self.emit_snapshot();
+        }
+
+        Ok(self.get_snapshot())
+    }
+
+    pub async fn set_system_proxy(&self, enabled: bool) -> Result<AppSnapshot, AppError> {
+        let _permit = self.lifecycle.lock().await;
+        let connected_sid = {
+            let mut inner = self.inner.lock().unwrap();
+            let state = inner.coordinator.state();
+            match state.phase {
+                ConnectionPhase::Connected => {
+                    if inner.active_proxy_mode != Some(ProxyMode::LocalProxy) {
+                        return Err(AppError::new(
+                            ErrorCode::ValidationFailed,
+                            ErrorStage::ControlApi,
+                            "当前处于 TUN 模式，无需单独设置 Windows 系统代理",
+                        ));
+                    }
+                    state.active_session_id.clone()
+                }
+                ConnectionPhase::ControlApiLost => {
+                    return Err(AppError::new(
+                        ErrorCode::ControlApiLost,
+                        ErrorStage::ControlApi,
+                        "控制接口失联，请先重新同步后再操作系统代理",
+                    ));
+                }
+                ConnectionPhase::Preparing
+                | ConnectionPhase::AwaitingElevation
+                | ConnectionPhase::Starting
+                | ConnectionPhase::Disconnecting => {
+                    return Err(lifecycle_busy());
+                }
+                _ => {
+                    if inner.preferences.auto_set_system_proxy != enabled {
+                        let mut prefs = inner.preferences.clone();
+                        prefs.auto_set_system_proxy = enabled;
+                        self.store.save_preferences(&prefs)?;
+                        inner.preferences = prefs;
+                    }
+                    None
+                }
+            }
+        };
+
+        if let Some(sid) = connected_sid {
+            match self.runtime.set_system_proxy(&sid, enabled).await {
+                Ok(actual) => {
+                    {
+                        let mut inner = self.inner.lock().unwrap();
+                        inner.system_proxy_active = actual;
+                        if inner.preferences.auto_set_system_proxy != actual {
+                            let mut prefs = inner.preferences.clone();
+                            prefs.auto_set_system_proxy = actual;
+                            match self.store.save_preferences(&prefs) {
+                                Ok(()) => inner.preferences = prefs,
+                                Err(e) => inner.last_error = Some(e),
+                            }
+                        }
+                    }
+                    self.push_log(
+                        LogLevel::Info,
+                        if actual {
+                            "已开启 Windows 系统代理"
+                        } else {
+                            "已关闭并恢复 Windows 系统代理"
+                        },
+                    );
+                    self.emit_snapshot();
+                }
+                Err(e) => {
+                    if let Ok(status) = self.runtime.query_status(&sid).await {
+                        let mut inner = self.inner.lock().unwrap();
+                        inner.system_proxy_active = status.system_proxy_active;
+                    }
+                    self.push_log(LogLevel::Warn, Diagnostic::SystemProxyFailure(e.code));
+                    self.emit_snapshot();
+                    return Err(e);
+                }
+            }
+        } else {
+            self.push_log(
+                LogLevel::Info,
+                if enabled {
+                    "已启用启动本地代理时自动设置 Windows 系统代理"
+                } else {
+                    "已关闭启动本地代理时自动设置 Windows 系统代理"
+                },
+            );
+            self.emit_snapshot();
+        }
+
+        Ok(self.get_snapshot())
+    }
+
     pub async fn disconnect(&self, session_id: Option<String>) -> Result<AppSnapshot, AppError> {
         let _permit = self.lifecycle.lock().await;
-        let target_sid = {
+        let (target_sid, was_local_proxy) = {
             let mut inner = self.inner.lock().unwrap();
             let current = inner.coordinator.state().active_session_id.clone();
             let sid = match (session_id, current) {
@@ -193,7 +372,7 @@ impl AppService {
             if !inner.coordinator.begin_disconnect(&sid)? {
                 return Ok(build_snapshot(&inner));
             }
-            sid
+            (sid, inner.active_proxy_mode == Some(ProxyMode::LocalProxy))
         };
 
         self.emit_snapshot();
@@ -233,10 +412,11 @@ impl AppService {
         if network_clean {
             self.push_log(
                 LogLevel::Info,
-                if graceful {
-                    "已断开连接，本机虚拟网卡与路由已核查恢复"
-                } else {
-                    "已强制停止内核，本机网络状态已核查恢复"
+                match (was_local_proxy, graceful) {
+                    (true, true) => "已断开本地代理，系统代理已核查恢复",
+                    (true, false) => "已强制停止本地代理内核，系统代理已核查恢复",
+                    (false, true) => "已断开连接，本机虚拟网卡与路由已核查恢复",
+                    (false, false) => "已强制停止内核，本机网络状态已核查恢复",
                 },
             );
         } else {
@@ -285,6 +465,10 @@ impl AppService {
                 if let Some(node) = status.active_node {
                     inner.active_node = Some(node);
                 }
+                if let Some(mode) = status.routing_mode {
+                    inner.active_routing_mode = Some(mode);
+                }
+                inner.system_proxy_active = status.system_proxy_active;
             }
         }
         self.emit_snapshot();

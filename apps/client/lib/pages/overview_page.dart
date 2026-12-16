@@ -226,6 +226,16 @@ class OverviewPage extends StatelessWidget {
           ),
           const SizedBox(height: 14),
         ] else ...[
+          if (snap.capabilities.supportsLocalProxy &&
+              snap.capabilities.canInstallCore) ...[
+            _ProxyModeCard(
+              snap: snap,
+              profile: profile,
+              controller: controller,
+              narrow: narrow,
+            ),
+            const SizedBox(height: 14),
+          ],
           // 4-cell properties strip (2x2 on narrow)
           _PropertiesCard(
             snap: snap,
@@ -346,7 +356,11 @@ class OverviewPage extends StatelessWidget {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  connected ? '本机隧道已就绪 · ${snap.reachability.label}' : '未建立隧道',
+                  connected
+                      ? (snap.effectiveProxyMode == ProxyMode.localProxy
+                            ? '本地代理已就绪 (:${snap.effectiveLocalProxyPort}) · ${snap.reachability.label}'
+                            : '本机隧道已就绪 · ${snap.reachability.label}')
+                      : '未建立连接',
                   style: TextStyle(fontSize: 12, color: t.textSecondary),
                 ),
               ),
@@ -354,6 +368,157 @@ class OverviewPage extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+class _ProxyModeCard extends StatelessWidget {
+  const _ProxyModeCard({
+    required this.snap,
+    required this.profile,
+    required this.controller,
+    required this.narrow,
+  });
+
+  final AppSnapshot snap;
+  final ProfileSummary profile;
+  final ClientController controller;
+  final bool narrow;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final mode = snap.effectiveProxyMode;
+    final routing = snap.effectiveRoutingMode;
+    final port = snap.effectiveLocalProxyPort;
+    final connected = snap.phase == ConnectionPhase.connected;
+    final busy =
+        snap.phase.isBusyStarting ||
+        snap.phase == ConnectionPhase.disconnecting;
+    final sysProxyOn = connected
+        ? snap.systemProxyActive
+        : snap.preferences.autoSetSystemProxy;
+
+    return OrbitBox(
+      padding: EdgeInsets.symmetric(
+        horizontal: narrow ? 12 : 14,
+        vertical: 8,
+      ),
+      borderColor: connected ? t.accentPrimaryRing : t.border,
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        alignment: WrapAlignment.spaceBetween,
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              OrbitSegmentedControl<ProxyMode>(
+                value: mode,
+                enabled: !busy,
+                onChanged: (next) =>
+                    confirmSwitchProxyMode(context, controller, next),
+                options: const [
+                  OrbitSegmentOption(
+                    value: ProxyMode.localProxy,
+                    label: '本地代理',
+                    icon: LucideIcons.globe,
+                  ),
+                  OrbitSegmentOption(
+                    value: ProxyMode.tun,
+                    label: 'TUN 虚拟网卡',
+                    icon: LucideIcons.shield,
+                  ),
+                ],
+              ),
+              if (mode == ProxyMode.localProxy) ...[
+                OrbitSegmentedControl<LocalProxyRoutingMode>(
+                  value: routing,
+                  enabled:
+                      !busy && snap.phase != ConnectionPhase.controlApiLost,
+                  onChanged: (next) {
+                    if (next != routing) {
+                      controller.setRoutingMode(next);
+                    }
+                  },
+                  options: const [
+                    OrbitSegmentOption(
+                      value: LocalProxyRoutingMode.rule,
+                      label: '规则模式',
+                      icon: LucideIcons.gitFork,
+                    ),
+                    OrbitSegmentOption(
+                      value: LocalProxyRoutingMode.global,
+                      label: '全局模式',
+                      icon: LucideIcons.earth,
+                    ),
+                  ],
+                ),
+                Tooltip(
+                  message: '点击复制代理地址 http://127.0.0.1:$port',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: () async {
+                      final addr = 'http://127.0.0.1:$port';
+                      await Clipboard.setData(ClipboardData(text: addr));
+                      controller.showToast('已复制代理地址 $addr');
+                    },
+                    child: OrbitTag(
+                      icon: LucideIcons.copy,
+                      label: '127.0.0.1:$port',
+                      muted: !connected,
+                    ),
+                  ),
+                ),
+              ] else ...[
+                OrbitTag(
+                  icon: LucideIcons.cpu,
+                  label: '虚拟网卡 ${profile.tunInterfaceName ?? "ChengliuTun"}',
+                  muted: !connected,
+                ),
+                OrbitTag(
+                  label: profile.autoRoute ? '自动路由' : '手动路由',
+                  muted: true,
+                ),
+                OrbitTag(
+                  label: profile.strictRoute ? '严格路由开' : '严格路由关',
+                  warning: !profile.strictRoute,
+                  muted: profile.strictRoute,
+                ),
+              ],
+            ],
+          ),
+          if (mode == ProxyMode.localProxy)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  connected
+                      ? (sysProxyOn ? '系统代理已开启' : '系统代理已关闭')
+                      : '自动系统代理',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: connected && sysProxyOn
+                        ? t.accentSecondary
+                        : t.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OrbitSwitch(
+                  value: sysProxyOn,
+                  semanticLabel: 'Windows 系统代理',
+                  onChanged:
+                      (busy || snap.phase == ConnectionPhase.controlApiLost)
+                      ? null
+                      : controller.setSystemProxy,
+                ),
+              ],
+            ),
+        ],
+      ),
     );
   }
 }
@@ -399,8 +564,14 @@ class _PropertiesCard extends StatelessWidget {
       ),
       _PropCell(
         icon: LucideIcons.route,
-        label: '路由规则',
-        value: '${profile.routeRuleCount} 条规则',
+        label: snap.effectiveProxyMode == ProxyMode.localProxy
+            ? '分流策略'
+            : '路由规则',
+        value: snap.effectiveProxyMode == ProxyMode.localProxy
+            ? (snap.effectiveRoutingMode == LocalProxyRoutingMode.global
+                  ? '全局代理'
+                  : '规则 · ${profile.routeRuleCount} 条')
+            : '${profile.routeRuleCount} 条规则',
         onTap: onTapDetail,
       ),
       _PropCell(

@@ -105,7 +105,7 @@ impl AppService {
         display_name: &str,
         invite: &str,
     ) -> Result<Registration, AppError> {
-        let portal = Portal::new(base, self.cfg.allow_loopback_urls_for_tests)?;
+        let portal = Portal::new(base)?;
         if password.chars().count() < 9
             || password.len() > 72
             || password.contains(['\0', '\n', '\r'])
@@ -176,7 +176,7 @@ impl AppService {
             self.forget_token(id, &session)?;
             return Err(expired());
         }
-        let mut portal = Portal::new(&session.origin, self.cfg.allow_loopback_urls_for_tests)?;
+        let mut portal = Portal::new(&session.origin)?;
         portal.binding = Some((self, id.to_owned()));
         if session.expires_ts <= now + RENEW_BEFORE {
             let req = portal
@@ -231,8 +231,7 @@ impl AppService {
         if token.is_empty() {
             return Ok(Logout { revoked: false });
         }
-        let Ok(portal) = Portal::new(&session.origin, self.cfg.allow_loopback_urls_for_tests)
-        else {
+        let Ok(portal) = Portal::new(&session.origin) else {
             return Ok(Logout { revoked: false });
         };
         let response = portal

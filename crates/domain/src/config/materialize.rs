@@ -14,6 +14,12 @@ pub struct RuntimeMaterializePlan {
     pub preferred_node: Option<String>,
     /// Optional override for TUN interface name.
     pub tun_interface_override: Option<String>,
+    /// Active access mode: TUN virtual adapter or loopback mixed local proxy.
+    pub proxy_mode: ProxyMode,
+    /// Routing mode for LocalProxy (`rule` or `global`).
+    pub routing_mode: LocalProxyRoutingMode,
+    /// Loopback TCP port for the mixed HTTP+SOCKS5 inbound in LocalProxy mode.
+    pub local_proxy_port: u16,
     /// Test-only switch: strips TUN inbound so non-elevated tests can run sing-box Clash API.
     pub test_no_tun: bool,
 }
@@ -61,25 +67,118 @@ pub fn materialize_runtime_config(
         }
     }
 
-    // 2. Strip Linux-only TUN fields (or omit TUN in non-elevated test mode).
-    if let Some(Value::Array(inbounds)) = root.get_mut("inbounds") {
-        if plan.test_no_tun {
-            inbounds.clear();
-            stripped_fields.push("inbounds[0](test_no_tun)".to_string());
-        } else {
-            for (i, item) in inbounds.iter_mut().enumerate() {
-                if let Value::Object(obj) = item {
-                    if obj.get("type").and_then(Value::as_str) == Some("tun") {
-                        for &linux_key in LINUX_ONLY_TUN_FIELDS {
-                            if obj.remove(linux_key).is_some() {
-                                stripped_fields.push(format!("inbounds[{i}].{linux_key}"));
+    // 2. Configure inbounds according to selected ProxyMode (TUN vs loopback Mixed local proxy).
+    let primary_tag =
+        analyzed
+            .primary_inbound_tag
+            .clone()
+            .unwrap_or_else(|| match plan.proxy_mode {
+                ProxyMode::Tun => "tun-in".to_string(),
+                ProxyMode::LocalProxy => "mixed-in".to_string(),
+            });
+
+    match plan.proxy_mode {
+        ProxyMode::LocalProxy => {
+            if plan.local_proxy_port < MIN_LOCAL_PROXY_PORT {
+                return Err(AppError::new(
+                    ErrorCode::ValidationFailed,
+                    ErrorStage::Validate,
+                    format!("本地代理端口必须在 {MIN_LOCAL_PROXY_PORT}–65535 之间"),
+                )
+                .with_field("local_proxy_port"));
+            }
+            let mut mixed = Map::new();
+            mixed.insert("type".to_string(), Value::String("mixed".to_string()));
+            mixed.insert("tag".to_string(), Value::String(primary_tag));
+            mixed.insert("listen".to_string(), Value::String("127.0.0.1".to_string()));
+            mixed.insert(
+                "listen_port".to_string(),
+                Value::Number(serde_json::Number::from(plan.local_proxy_port)),
+            );
+            root.insert(
+                "inbounds".to_string(),
+                Value::Array(vec![Value::Object(mixed)]),
+            );
+        }
+        ProxyMode::Tun => {
+            let inbounds_val = root
+                .entry("inbounds".to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Value::Array(inbounds) = inbounds_val {
+                if plan.test_no_tun {
+                    inbounds.clear();
+                    stripped_fields.push("inbounds[0](test_no_tun)".to_string());
+                } else {
+                    let has_tun = inbounds
+                        .iter()
+                        .any(|item| item.get("type").and_then(Value::as_str) == Some("tun"));
+                    if has_tun {
+                        for (i, item) in inbounds.iter_mut().enumerate() {
+                            if let Value::Object(obj) = item {
+                                if obj.get("type").and_then(Value::as_str) == Some("tun") {
+                                    for &linux_key in LINUX_ONLY_TUN_FIELDS {
+                                        if obj.remove(linux_key).is_some() {
+                                            stripped_fields
+                                                .push(format!("inbounds[{i}].{linux_key}"));
+                                        }
+                                    }
+                                    if let Some(ref iface) = plan.tun_interface_override {
+                                        obj.insert(
+                                            "interface_name".to_string(),
+                                            Value::String(iface.clone()),
+                                        );
+                                    }
+                                }
                             }
                         }
-                        if let Some(ref iface) = plan.tun_interface_override {
-                            obj.insert("interface_name".to_string(), Value::String(iface.clone()));
-                        }
+                    } else {
+                        // Synthesize a safe Windows TUN inbound (inspired by Karing's Windows defaults).
+                        let iface = plan
+                            .tun_interface_override
+                            .clone()
+                            .unwrap_or_else(|| "ChengliuTun".to_string());
+                        let mut tun = Map::new();
+                        tun.insert("type".to_string(), Value::String("tun".to_string()));
+                        tun.insert("tag".to_string(), Value::String(primary_tag));
+                        tun.insert("interface_name".to_string(), Value::String(iface));
+                        tun.insert(
+                            "address".to_string(),
+                            Value::Array(vec![Value::String("172.19.0.1/30".to_string())]),
+                        );
+                        tun.insert(
+                            "mtu".to_string(),
+                            Value::Number(serde_json::Number::from(4064u32)),
+                        );
+                        tun.insert("stack".to_string(), Value::String("gvisor".to_string()));
+                        tun.insert("auto_route".to_string(), Value::Bool(true));
+                        tun.insert("strict_route".to_string(), Value::Bool(false));
+                        inbounds.clear();
+                        inbounds.push(Value::Object(tun));
                     }
                 }
+            }
+        }
+    }
+
+    // A synthesized TUN also captures the core's own outbound sockets. Keep
+    // explicit interface choices (per-outbound bindings take precedence).
+    if plan.proxy_mode == ProxyMode::Tun
+        && root["inbounds"]
+            .get(0)
+            .and_then(|v| v["auto_route"].as_bool())
+            == Some(true)
+    {
+        if let Some(route) = root
+            .entry("route")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+        {
+            if route
+                .get("default_interface")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+            {
+                route.insert("auto_detect_interface".into(), Value::Bool(true));
             }
         }
     }
@@ -149,6 +248,12 @@ pub fn materialize_runtime_config(
         }
     }
 
+    // 4b. In LocalProxy mode, wire `clash_mode` rules so `rule` and `global` modes can be
+    //     selected at launch and switched live via Clash API PATCH /configs without restarting.
+    if plan.proxy_mode == ProxyMode::LocalProxy {
+        inject_local_proxy_clash_mode_rules(&mut root, &selector_tag);
+    }
+
     // 5. Inject isolated cache_file and restricted loopback Clash API.
     let exp_entry = root
         .entry("experimental".to_string())
@@ -182,6 +287,12 @@ pub fn materialize_runtime_config(
         "secret".to_string(),
         Value::String(plan.clash_api_secret.clone()),
     );
+    if plan.proxy_mode == ProxyMode::LocalProxy {
+        clash_obj.insert(
+            "default_mode".to_string(),
+            Value::String(plan.routing_mode.as_clash_mode().to_string()),
+        );
+    }
     exp_obj.insert("clash_api".to_string(), Value::Object(clash_obj));
 
     let json_text = serde_json::to_string_pretty(&Value::Object(root)).map_err(|_| {
@@ -199,4 +310,96 @@ pub fn materialize_runtime_config(
         selector_tag,
         effective_default_node: effective_default,
     })
+}
+
+fn is_leading_infra_route_rule(rule: &Value) -> bool {
+    let Some(obj) = rule.as_object() else {
+        return false;
+    };
+    if matches!(
+        obj.get("action").and_then(Value::as_str),
+        Some("sniff" | "hijack-dns")
+    ) {
+        return true;
+    }
+    if obj.contains_key("clash_mode") || obj.get("invert").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    if obj.get("protocol").and_then(Value::as_str) == Some("dns") {
+        return true;
+    }
+    if obj.get("ip_is_private").and_then(Value::as_bool) == Some(true)
+        && obj.get("outbound").and_then(Value::as_str).is_some()
+        && obj.get("action").and_then(Value::as_str) != Some("reject")
+    {
+        return true;
+    }
+    false
+}
+
+fn inject_local_proxy_clash_mode_rules(root: &mut Map<String, Value>, selector_tag: &str) {
+    // Omitting route.final selects the first outbound, even if it is direct.
+    let first_outbound = root["outbounds"][0]["tag"]
+        .as_str()
+        .unwrap_or(selector_tag)
+        .to_owned();
+    let route_entry = root
+        .entry("route".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Value::Object(route_obj) = route_entry {
+        let effective_final = route_obj
+            .get("final")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&first_outbound)
+            .to_string();
+
+        let rules_entry = route_obj
+            .entry("rules".to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Value::Array(rules) = rules_entry {
+            // A mode match with other predicates is not a catch-all. Take
+            // precedence over user routing rules only while global is active.
+            let insert_at = rules
+                .iter()
+                .take_while(|r| is_leading_infra_route_rule(r))
+                .count();
+            let global = serde_json::json!({"clash_mode":"global","outbound":selector_tag});
+            if rules.get(insert_at) != Some(&global) {
+                rules.insert(insert_at, global);
+            }
+            let has_rule = rules.iter().any(|r| {
+                r.get("clash_mode")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.eq_ignore_ascii_case("rule"))
+            });
+            if !has_rule {
+                let mut rule_mode_fallback = Map::new();
+                rule_mode_fallback
+                    .insert("clash_mode".to_string(), Value::String("rule".to_string()));
+                rule_mode_fallback.insert("outbound".to_string(), Value::String(effective_final));
+                rules.push(Value::Object(rule_mode_fallback));
+            }
+        }
+    }
+
+    // In global mode, route DNS queries to `dns.final` (proxy DNS) instead of regional direct DNS.
+    if let Some(Value::Object(dns_obj)) = root.get_mut("dns") {
+        if let Some(final_dns) = dns_obj
+            .get("final")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+        {
+            let rules_entry = dns_obj
+                .entry("rules".to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Value::Array(rules) = rules_entry {
+                let global = serde_json::json!({"clash_mode":"global","server":final_dns});
+                if rules.first() != Some(&global) {
+                    rules.insert(0, global);
+                }
+            }
+        }
+    }
 }

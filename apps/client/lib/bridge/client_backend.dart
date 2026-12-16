@@ -93,6 +93,8 @@ abstract class ClientBackend {
     required String groupTag,
     required String memberTag,
   });
+  Future<AppSnapshot> setRoutingMode(LocalProxyRoutingMode mode);
+  Future<AppSnapshot> setSystemProxy(bool enabled);
   Future<AppSnapshot> disconnect({String? sessionId});
   Future<AppSnapshot> cancelOperation(String operationId);
   Future<AppSnapshot> resyncSession();
@@ -490,6 +492,18 @@ class RustClientBackend implements ClientBackend {
       groupTag: groupTag,
       memberTag: memberTag,
     ),
+    AppSnapshot.fromJson,
+  );
+
+  @override
+  Future<AppSnapshot> setRoutingMode(LocalProxyRoutingMode mode) => _call(
+    () => rust_api.setRoutingMode(mode: mode.wire),
+    AppSnapshot.fromJson,
+  );
+
+  @override
+  Future<AppSnapshot> setSystemProxy(bool enabled) => _call(
+    () => rust_api.setSystemProxy(enabled: enabled),
     AppSnapshot.fromJson,
   );
 

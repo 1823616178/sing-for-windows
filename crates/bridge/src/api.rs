@@ -1,6 +1,6 @@
 use crate::frb_generated::StreamSink;
 use chengliu_app::{AppConfig, AppService, WindowsKernelRuntime};
-use chengliu_contract::{AppError, ErrorCode, ErrorStage, UserPreferences};
+use chengliu_contract::{AppError, ErrorCode, ErrorStage, LocalProxyRoutingMode, UserPreferences};
 use chengliu_core_dist::current_manifest;
 use chengliu_windows_runtime::elevation::locate_helper_exe;
 use chengliu_windows_runtime::{HelperLaunchMode, ProfileStore};
@@ -353,6 +353,31 @@ pub async fn select_node(
     let svc = get_service()?;
     let snap = svc
         .select_node(session_id, group_tag, member_tag)
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&snap)
+}
+
+pub async fn set_routing_mode(mode: String) -> Result<String, String> {
+    let svc = get_service()?;
+    let parsed = LocalProxyRoutingMode::from_clash_mode(&mode).ok_or_else(|| {
+        serialize_err(AppError::new(
+            ErrorCode::ValidationFailed,
+            ErrorStage::ControlApi,
+            "无效的分流模式参数",
+        ))
+    })?;
+    let snap = svc
+        .set_routing_mode(parsed)
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&snap)
+}
+
+pub async fn set_system_proxy(enabled: bool) -> Result<String, String> {
+    let svc = get_service()?;
+    let snap = svc
+        .set_system_proxy(enabled)
         .await
         .map_err(serialize_err)?;
     serialize_ok(&snap)

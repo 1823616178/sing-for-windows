@@ -13,7 +13,7 @@ struct Link {
 
 impl AppService {
     pub async fn portal_health(&self, base: &str) -> Result<Value, AppError> {
-        let portal = Portal::new(base, self.cfg.allow_loopback_urls_for_tests)?;
+        let portal = Portal::new(base)?;
         let probe = |path: &str| {
             portal
                 .client

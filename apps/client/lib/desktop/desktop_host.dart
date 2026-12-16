@@ -105,11 +105,43 @@ class DesktopHost with WindowListener, TrayListener {
           ),
     ];
 
+    final mode = snap.effectiveProxyMode;
+    final routing = snap.effectiveRoutingMode;
+    final sysProxyOn = connected
+        ? snap.systemProxyActive
+        : snap.preferences.autoSetSystemProxy;
+
+    final modeSubItems = <MenuItem>[
+      MenuItem.checkbox(
+        key: 'mode:local_rule',
+        label: '本地代理 · 规则模式',
+        checked:
+            mode == ProxyMode.localProxy &&
+            routing == LocalProxyRoutingMode.rule,
+        disabled: busy || snap.phase == ConnectionPhase.controlApiLost,
+      ),
+      MenuItem.checkbox(
+        key: 'mode:local_global',
+        label: '本地代理 · 全局模式',
+        checked:
+            mode == ProxyMode.localProxy &&
+            routing == LocalProxyRoutingMode.global,
+        disabled: busy || snap.phase == ConnectionPhase.controlApiLost,
+      ),
+      MenuItem.checkbox(
+        key: 'mode:tun',
+        label: 'TUN 虚拟网卡模式',
+        checked: mode == ProxyMode.tun,
+        disabled: busy,
+      ),
+    ];
+
     final menu = Menu(
       items: [
         MenuItem(
           key: 'status',
-          label: '${snap.phase.label} · ${snap.displayNodeName}',
+          label:
+              '${snap.phase.label} · ${snap.modeBadgeText} · ${snap.displayNodeName}',
           disabled: true,
         ),
         MenuItem.separator(),
@@ -123,6 +155,20 @@ class DesktopHost with WindowListener, TrayListener {
                       activeProf == null ||
                       !activeProf.checkPassed)),
         ),
+        if (snap.capabilities.supportsLocalProxy)
+          MenuItem.submenu(
+            key: 'mode_menu',
+            label: '代理模式',
+            submenu: Menu(items: modeSubItems),
+          ),
+        if (snap.capabilities.supportsLocalProxy &&
+            mode == ProxyMode.localProxy)
+          MenuItem.checkbox(
+            key: 'toggle_sys_proxy',
+            label: 'Windows 系统代理',
+            checked: sysProxyOn,
+            disabled: busy || snap.phase == ConnectionPhase.controlApiLost,
+          ),
         if (nodeSubItems.isNotEmpty)
           MenuItem.submenu(
             key: 'nodes_menu',
@@ -137,7 +183,7 @@ class DesktopHost with WindowListener, TrayListener {
     try {
       await trayManager.setContextMenu(menu);
       await trayManager.setToolTip(
-        '澄流 · ${snap.phase.label} (${snap.displayNodeName})',
+        '澄流 · ${snap.phase.label} · ${snap.modeBadgeText} (${snap.displayNodeName})',
       );
     } catch (_) {}
   }
@@ -249,6 +295,45 @@ class DesktopHost with WindowListener, TrayListener {
           await _withWindow((ctx) => confirmConnection(ctx, controller, p));
         }
       }
+    } else if (key == 'mode:local_rule' || key == 'mode:local_global') {
+      final targetRouting = key == 'mode:local_global'
+          ? LocalProxyRoutingMode.global
+          : LocalProxyRoutingMode.rule;
+      final snap = controller.currentSnapshot;
+      if (snap.phase.isConnectedOrDegraded &&
+          snap.effectiveProxyMode == ProxyMode.tun) {
+        await _withWindow(
+          (ctx) => confirmSwitchProxyMode(
+            ctx,
+            controller,
+            ProxyMode.localProxy,
+            routing: targetRouting,
+          ),
+        );
+      } else if (snap.effectiveProxyMode != ProxyMode.localProxy) {
+        await controller.setProxyMode(
+          ProxyMode.localProxy,
+          routing: targetRouting,
+        );
+      } else {
+        await controller.setRoutingMode(targetRouting);
+      }
+    } else if (key == 'mode:tun') {
+      final snap = controller.currentSnapshot;
+      if (snap.phase.isConnectedOrDegraded &&
+          snap.effectiveProxyMode != ProxyMode.tun) {
+        await _withWindow(
+          (ctx) => confirmSwitchProxyMode(ctx, controller, ProxyMode.tun),
+        );
+      } else {
+        await controller.setProxyMode(ProxyMode.tun);
+      }
+    } else if (key == 'toggle_sys_proxy') {
+      final snap = controller.currentSnapshot;
+      final currentOn = snap.phase.isConnectedOrDegraded
+          ? snap.systemProxyActive
+          : snap.preferences.autoSetSystemProxy;
+      await controller.setSystemProxy(!currentOn);
     } else if (key.startsWith('node:')) {
       final tag = key.substring(5);
       final snap = controller.currentSnapshot;

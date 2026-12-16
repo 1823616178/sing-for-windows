@@ -186,7 +186,10 @@ impl AppService {
             ));
         }
         if analyzed.tun_interface_name.is_some() {
-            risks.push("启动时将申请管理员权限以创建 TUN 虚拟网卡并按规则接管路由".to_string());
+            risks.push(
+                "选择 TUN 模式启动时将申请管理员权限创建虚拟网卡；本地代理模式无需管理员权限"
+                    .to_string(),
+            );
         }
         for issue in &analyzed.blocking_issues {
             risks.push(format!(

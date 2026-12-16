@@ -623,7 +623,7 @@
 
 ### 5.3 网络与部署注意事项
 
-- **HTTPS 与局域网**：生产环境建议在 `singboxManage` 前置 HTTPS 反代。`singbox-for-windows` 的通用订阅下载器（`downloader.rs`）默认拒绝私网/回环 IP（防 SSRF）且明文 HTTP 需显式授权；若账号系统部署在内网测试环境，Rust 侧的账号 API 客户端应与不可信远程规则下载器分开策略管理，并在 UI 上对明文 HTTP 给出明确风险提示。
+- **HTTPS 与局域网**：生产环境建议在 `singboxManage` 前置 HTTPS 反代。`singbox-for-windows` 的中心客户端同时支持 `http://` 与 `https://` 中心地址（明文 HTTP 会在导入预览中标记风险）；通用订阅下载器（`downloader.rs`）默认拒绝私网/回环 IP（防 SSRF）且明文 HTTP 需显式授权，二者分开策略管理。
 - **不把内核速率当作套餐余量**：本地 sing-box Clash API 展示的是单机瞬时速率；用户当月累计流量与余量一律以 `GET /api/v1/portal/me`（及 `GET /api/v1/portal/traffic`）为准。
 
 ---

@@ -52,7 +52,7 @@ fn expired() -> AppError {
 }
 
 fn network(_: reqwest::Error) -> AppError {
-    error("无法连接 SBM，请检查中心地址、HTTPS 证书和网络连接")
+    error("无法连接 SBM，请检查中心地址、证书（HTTPS）和网络连接")
 }
 
 fn invalid_response() -> AppError {
@@ -66,18 +66,16 @@ struct Portal<'a> {
 }
 
 impl Portal<'_> {
-    fn new(base: &str, test_loopback: bool) -> Result<Self, AppError> {
+    fn new(base: &str) -> Result<Self, AppError> {
         let invalid = || {
             AppError::new(
                 ErrorCode::UrlInvalid,
                 ErrorStage::Import,
-                "请输入可信的 HTTPS 中心地址，例如 https://panel.example.com",
+                "请输入有效的中心地址（支持 http:// 或 https://），例如 https://panel.example.com",
             )
         };
         let url = Url::parse(base.trim()).map_err(|_| invalid())?;
-        let local_test =
-            test_loopback && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
-        if !(url.scheme() == "https" || local_test)
+        if !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -88,7 +86,8 @@ impl Portal<'_> {
         {
             return Err(invalid());
         }
-        // Never forward credentials on redirects. A self-hosted center may use a private HTTPS origin.
+        // Never forward credentials on redirects. Both HTTPS and plain HTTP centers are accepted
+        // (a self-hosted LAN center may not have TLS); plain HTTP is surfaced as a preview risk.
         let client = Client::builder()
             .timeout(DEFAULT_FETCH_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
@@ -237,7 +236,7 @@ async fn read_response(
             .retryable(true));
         }
         StatusCode::NOT_FOUND => return Err(error("中心未提供此功能，请检查版本和服务地址")),
-        s if s.is_redirection() => return Err(error("中心返回了跳转，请直接填写最终 HTTPS 地址")),
+        s if s.is_redirection() => return Err(error("中心返回了跳转，请直接填写最终中心地址")),
         s if s.is_server_error() => return Err(error("SBM 服务暂不可用，请稍后重试")),
         _ => return Err(invalid_response()),
     }
@@ -288,7 +287,7 @@ impl AppService {
         profile_id: Option<String>,
         mut server: Option<String>,
     ) -> Result<ImportPreview, AppError> {
-        let portal = Portal::new(&base_url, self.cfg.allow_loopback_urls_for_tests)?;
+        let portal = Portal::new(&base_url)?;
         let name = user_name.trim();
         if name.is_empty() || password.is_empty() {
             return Err(error("请填写用户名和密码"));
@@ -359,14 +358,14 @@ impl AppService {
             portal.overview(&session).await?.check_ready()?;
         }
         let raw = portal.config(&session).await?;
-        let host = portal.origin.split_once("://").unwrap().1.to_string();
+        let (scheme, host) = portal.origin.split_once("://").unwrap();
         self.create_preview(
             raw,
             title,
             ProfileSourceKind::SbmPortal,
             new_session.then_some(SourceSecret::Portal(session)),
-            Some(host),
-            false,
+            Some(host.to_string()),
+            scheme == "http",
             id,
         )
     }

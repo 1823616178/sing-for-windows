@@ -50,8 +50,13 @@ class FakeClientBackend implements ClientBackend {
     bool portal = false,
     ConnectionPhase phase = ConnectionPhase.connected,
     PlatformCapabilities capabilities = const PlatformCapabilities(),
+    UserPreferences preferences = const UserPreferences(),
   }) {
     final now = DateTime.now().millisecondsSinceEpoch;
+    final effectiveMode = capabilities.supportsLocalProxy
+        ? preferences.proxyMode
+        : ProxyMode.tun;
+    final isConnected = phase == ConnectionPhase.connected;
     final nodes = [
       NodeSummary(
         tag: '香港 01',
@@ -167,9 +172,20 @@ class FakeClientBackend implements ClientBackend {
       activeProfileId: 'prf-daily',
       profiles: [profile],
       activeGroup: 'pick',
-      activeNode: phase == ConnectionPhase.connected ? '香港 01' : null,
+      activeNode: isConnected ? '香港 01' : null,
       preferredNode: '香港 01',
-      controlApiHealthy: phase == ConnectionPhase.connected,
+      activeProxyMode: isConnected ? effectiveMode : null,
+      activeRoutingMode: isConnected && effectiveMode == ProxyMode.localProxy
+          ? preferences.localProxyRoutingMode
+          : null,
+      activeLocalProxyPort: isConnected && effectiveMode == ProxyMode.localProxy
+          ? preferences.localProxyPort
+          : null,
+      systemProxyActive:
+          isConnected &&
+          effectiveMode == ProxyMode.localProxy &&
+          preferences.autoSetSystemProxy,
+      controlApiHealthy: isConnected,
       connectedSinceMs: phase == ConnectionPhase.connected
           ? now - 3742000
           : null,
@@ -213,7 +229,7 @@ class FakeClientBackend implements ClientBackend {
         ),
       ],
       recoveryItems: const [],
-      preferences: const UserPreferences(),
+      preferences: preferences,
       capabilities: capabilities,
     );
   }
@@ -421,7 +437,8 @@ class FakeClientBackend implements ClientBackend {
     String? server,
   }) async {
     loginCount++;
-    if (baseUrl != 'https://panel.example.test' ||
+    if ((baseUrl != 'https://panel.example.test' &&
+            baseUrl != 'http://panel.example.test') ||
         userName != 'alice' ||
         password != ' test ') {
       throw const ClientError(
@@ -436,7 +453,7 @@ class FakeClientBackend implements ClientBackend {
       previewId: 'prv-sbm',
       suggestedName: 'SBM · panel.example.test',
       sourceKind: 'sbm_portal',
-      sourceIsHttp: false,
+      sourceIsHttp: baseUrl.startsWith('http://'),
       rawSha256: 'sha-test',
       summary: summary,
       risks: const [],
@@ -538,6 +555,10 @@ class FakeClientBackend implements ClientBackend {
       activeGroup: _snapshot.activeGroup,
       activeNode: _snapshot.activeNode,
       preferredNode: _snapshot.preferredNode,
+      activeProxyMode: _snapshot.activeProxyMode,
+      activeRoutingMode: _snapshot.activeRoutingMode,
+      activeLocalProxyPort: _snapshot.activeLocalProxyPort,
+      systemProxyActive: _snapshot.systemProxyActive,
       controlApiHealthy: _snapshot.controlApiHealthy,
       connectedSinceMs: _snapshot.connectedSinceMs,
       elapsedSecs: _snapshot.elapsedSecs,
@@ -590,6 +611,10 @@ class FakeClientBackend implements ClientBackend {
       activeGroup: _snapshot.activeGroup,
       activeNode: _snapshot.activeNode,
       preferredNode: _snapshot.preferredNode,
+      activeProxyMode: _snapshot.activeProxyMode,
+      activeRoutingMode: _snapshot.activeRoutingMode,
+      activeLocalProxyPort: _snapshot.activeLocalProxyPort,
+      systemProxyActive: _snapshot.systemProxyActive,
       controlApiHealthy: _snapshot.controlApiHealthy,
       connectedSinceMs: _snapshot.connectedSinceMs,
       elapsedSecs: _snapshot.elapsedSecs,
@@ -610,8 +635,121 @@ class FakeClientBackend implements ClientBackend {
     _snapshot = createSampleConnectedSnapshot(
       phase: ConnectionPhase.connected,
       capabilities: _snapshot.capabilities,
-    ).copyWith(preferences: _snapshot.preferences).copyWith(seq: ++_seq);
+      preferences: _snapshot.preferences,
+    ).copyWith(seq: ++_seq);
     return 'op-fake';
+  }
+
+  @override
+  Future<AppSnapshot> setRoutingMode(LocalProxyRoutingMode mode) async {
+    if (_snapshot.phase == ConnectionPhase.connected &&
+        _snapshot.activeProxyMode != ProxyMode.localProxy) {
+      throw const ClientError(
+        code: 'validation_failed',
+        stage: 'control_api',
+        retryable: false,
+        userMessage: '当前处于 TUN 模式，本地代理分流模式仅在本地代理模式下实时生效',
+      );
+    }
+    final nextPrefs = _snapshot.preferences.copyWith(
+      localProxyRoutingMode: mode,
+    );
+    _snapshot = AppSnapshot(
+      seq: ++_seq,
+      operationId: _snapshot.operationId,
+      sessionId: _snapshot.sessionId,
+      phase: _snapshot.phase,
+      reachability: _snapshot.reachability,
+      core: _snapshot.core,
+      activeProfileId: _snapshot.activeProfileId,
+      runningProfile: _snapshot.runningProfile,
+      profiles: _snapshot.profiles,
+      activeGroup: _snapshot.activeGroup,
+      activeNode: _snapshot.activeNode,
+      preferredNode: _snapshot.preferredNode,
+      activeProxyMode: _snapshot.activeProxyMode,
+      activeRoutingMode: _snapshot.phase == ConnectionPhase.connected
+          ? mode
+          : _snapshot.activeRoutingMode,
+      activeLocalProxyPort: _snapshot.activeLocalProxyPort,
+      systemProxyActive: _snapshot.systemProxyActive,
+      controlApiHealthy: _snapshot.controlApiHealthy,
+      connectedSinceMs: _snapshot.connectedSinceMs,
+      elapsedSecs: _snapshot.elapsedSecs,
+      downloadBps: _snapshot.downloadBps,
+      uploadBps: _snapshot.uploadBps,
+      trafficHistory: _snapshot.trafficHistory,
+      logs: [
+        LogEntry(
+          seq: _seq,
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          level: LogLevel.info,
+          message: mode == LocalProxyRoutingMode.global
+              ? '本地代理已切换为全局模式并回读核实'
+              : '本地代理已切换为规则模式并回读核实',
+        ),
+        ..._snapshot.logs,
+      ],
+      recoveryItems: _snapshot.recoveryItems,
+      preferences: nextPrefs,
+      capabilities: _snapshot.capabilities,
+    );
+    return _snapshot;
+  }
+
+  @override
+  Future<AppSnapshot> setSystemProxy(bool enabled) async {
+    if (_snapshot.phase == ConnectionPhase.connected &&
+        _snapshot.activeProxyMode != ProxyMode.localProxy) {
+      throw const ClientError(
+        code: 'validation_failed',
+        stage: 'control_api',
+        retryable: false,
+        userMessage: '当前处于 TUN 模式，无需单独设置 Windows 系统代理',
+      );
+    }
+    final nextPrefs = _snapshot.preferences.copyWith(
+      autoSetSystemProxy: enabled,
+    );
+    _snapshot = AppSnapshot(
+      seq: ++_seq,
+      operationId: _snapshot.operationId,
+      sessionId: _snapshot.sessionId,
+      phase: _snapshot.phase,
+      reachability: _snapshot.reachability,
+      core: _snapshot.core,
+      activeProfileId: _snapshot.activeProfileId,
+      runningProfile: _snapshot.runningProfile,
+      profiles: _snapshot.profiles,
+      activeGroup: _snapshot.activeGroup,
+      activeNode: _snapshot.activeNode,
+      preferredNode: _snapshot.preferredNode,
+      activeProxyMode: _snapshot.activeProxyMode,
+      activeRoutingMode: _snapshot.activeRoutingMode,
+      activeLocalProxyPort: _snapshot.activeLocalProxyPort,
+      systemProxyActive: _snapshot.phase == ConnectionPhase.connected
+          ? enabled
+          : false,
+      controlApiHealthy: _snapshot.controlApiHealthy,
+      connectedSinceMs: _snapshot.connectedSinceMs,
+      elapsedSecs: _snapshot.elapsedSecs,
+      downloadBps: _snapshot.downloadBps,
+      uploadBps: _snapshot.uploadBps,
+      trafficHistory: _snapshot.trafficHistory,
+      logs: [
+        LogEntry(
+          seq: _seq,
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          level: LogLevel.info,
+          message: enabled ? '已开启 Windows 系统代理' : '已关闭并恢复 Windows 系统代理',
+        ),
+        ..._snapshot.logs,
+      ],
+      recoveryItems: _snapshot.recoveryItems,
+      preferences: nextPrefs,
+      capabilities: _snapshot.capabilities,
+    );
+    return _snapshot;
   }
 
   @override
@@ -687,6 +825,10 @@ class FakeClientBackend implements ClientBackend {
           ? memberTag
           : null,
       preferredNode: memberTag,
+      activeProxyMode: _snapshot.activeProxyMode,
+      activeRoutingMode: _snapshot.activeRoutingMode,
+      activeLocalProxyPort: _snapshot.activeLocalProxyPort,
+      systemProxyActive: _snapshot.systemProxyActive,
       controlApiHealthy: _snapshot.controlApiHealthy,
       connectedSinceMs: _snapshot.connectedSinceMs,
       elapsedSecs: _snapshot.elapsedSecs,
@@ -714,7 +856,8 @@ class FakeClientBackend implements ClientBackend {
     _snapshot = createSampleConnectedSnapshot(
       phase: ConnectionPhase.disconnected,
       capabilities: _snapshot.capabilities,
-    ).copyWith(preferences: _snapshot.preferences).copyWith(seq: ++_seq);
+      preferences: _snapshot.preferences,
+    ).copyWith(seq: ++_seq);
     return _snapshot;
   }
 

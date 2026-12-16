@@ -153,6 +153,10 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           s.snapshot.sessionId,
           s.snapshot.activeNode,
           s.snapshot.preferredNode,
+          s.snapshot.activeProxyMode,
+          s.snapshot.activeRoutingMode,
+          s.snapshot.activeLocalProxyPort,
+          s.snapshot.systemProxyActive,
           s.initialized,
           s.page,
           s.searchQuery,
@@ -165,6 +169,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           s.ruleStageProgress,
           s.busyAction,
           s.reconnectPending,
+          s.modeRestore,
         ),
       ),
     );
@@ -351,6 +356,10 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                         onImport: () =>
                                             showImportConfigFlow(context, ctrl),
                                       ),
+                                      if (uiState.modeRestore case final previous?) ...[
+                                        const SizedBox(height: 12),
+                                        _modeRestoreBanner(ctrl, previous, narrow),
+                                      ],
                                       const SizedBox(height: 18),
                                     ],
                                   );
@@ -503,6 +512,39 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _modeRestoreBanner(
+    ClientController ctrl,
+    ModeRestore previous,
+    bool narrow,
+  ) {
+    final actions = Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        OrbitButton(
+          label: '保持断开',
+          compact: true,
+          onPressed: ctrl.dismissModeRestore,
+        ),
+        OrbitButton(
+          label: '恢复原模式',
+          compact: true,
+          style: OrbitButtonStyle.primary,
+          onPressed: ctrl.restorePreviousMode,
+        ),
+      ],
+    );
+    final banner = OrbitBanner(
+      message: '切换未完成。可用${previous.mode.label}重新连接。',
+      trailing: narrow ? null : actions,
+    );
+    if (!narrow) return banner;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [banner, const SizedBox(height: 8), actions],
     );
   }
 

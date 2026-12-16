@@ -128,6 +128,11 @@ impl AppService {
 
             inner.running = saved_summary(&inner, &rec);
             inner.last_error = None;
+            let local_proxy_port = if inner.preferences.local_proxy_port < MIN_LOCAL_PROXY_PORT {
+                DEFAULT_LOCAL_PROXY_PORT
+            } else {
+                inner.preferences.local_proxy_port
+            };
             let args = StartSessionArgs {
                 session_id: new_sid,
                 profile_id: profile_id.clone(),
@@ -137,12 +142,23 @@ impl AppService {
                 raw_config_sha256: rev_rec.raw_sha256.clone(),
                 staged_rules,
                 preferred_node: rec.preferred_node.clone(),
+                proxy_mode: inner.preferences.proxy_mode,
+                routing_mode: inner.preferences.local_proxy_routing_mode,
+                local_proxy_port,
+                auto_set_system_proxy: inner.preferences.auto_set_system_proxy,
+                bypass_local_addresses: inner.preferences.bypass_local_addresses,
                 test_no_tun: self.cfg.test_no_tun,
             };
             (op_id, args, staged_zip_opt)
         };
 
-        self.push_log(LogLevel::Info, "开始准备连接会话并申请虚拟网卡权限");
+        self.push_log(
+            LogLevel::Info,
+            match start_args.proxy_mode {
+                ProxyMode::Tun => "开始准备连接会话并申请虚拟网卡权限",
+                ProxyMode::LocalProxy => "开始准备本地代理会话",
+            },
+        );
         self.emit_snapshot();
 
         let svc = Arc::clone(self);
@@ -176,15 +192,17 @@ impl AppService {
         let handoff_path = args.raw_config_path.clone();
         let sid = args.session_id.clone();
 
-        // Advance to AwaitingElevation.
-        {
-            let mut inner = self.inner.lock().unwrap();
-            if inner.coordinator.advance_to_elevation(&op_id).is_err() {
-                let _ = fs::remove_file(&handoff_path);
-                return;
+        // Advance to AwaitingElevation only when TUN mode needs UAC elevation.
+        if args.proxy_mode == ProxyMode::Tun {
+            {
+                let mut inner = self.inner.lock().unwrap();
+                if inner.coordinator.advance_to_elevation(&op_id).is_err() {
+                    let _ = fs::remove_file(&handoff_path);
+                    return;
+                }
             }
+            self.emit_snapshot();
         }
-        self.emit_snapshot();
 
         // Advance to Starting.
         {
@@ -204,7 +222,13 @@ impl AppService {
                 if let Some((zip_path, zip_sha, ver, arch)) = staged_zip {
                     match self
                         .runtime
-                        .install_core_in_helper(&zip_path, &zip_sha, &ver, &arch)
+                        .install_core_in_helper(
+                            &zip_path,
+                            &zip_sha,
+                            &ver,
+                            &arch,
+                            args.proxy_mode == ProxyMode::Tun,
+                        )
                         .await
                     {
                         Ok(()) if self.is_current(&op_id) => {
@@ -256,6 +280,10 @@ impl AppService {
                     let mut inner = self.inner.lock().unwrap();
                     inner.active_group = Some(started.active_group.clone());
                     inner.active_node = Some(started.active_node.clone());
+                    inner.active_proxy_mode = Some(started.proxy_mode);
+                    inner.active_routing_mode = started.routing_mode;
+                    inner.active_local_proxy_port = started.local_proxy_port;
+                    inner.system_proxy_active = started.system_proxy_active;
                     inner.control_api_healthy = true;
                     inner.connected_since_ms = Some(now);
                     inner.elapsed_secs = 0;
@@ -280,7 +308,13 @@ impl AppService {
                     }
                 }
 
-                self.push_log(LogLevel::Info, "本机隧道已就绪，控制接口响应正常");
+                self.push_log(
+                    LogLevel::Info,
+                    match started.proxy_mode {
+                        ProxyMode::Tun => "本机隧道已就绪，控制接口响应正常",
+                        ProxyMode::LocalProxy => "本地代理已就绪，控制接口响应正常",
+                    },
+                );
                 self.emit_snapshot();
 
                 // Spawn 1 Hz status & traffic poller for this session.

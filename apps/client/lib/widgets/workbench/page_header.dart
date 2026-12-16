@@ -36,15 +36,17 @@ class _PageHeader extends StatelessWidget {
     final desc = switch (page) {
       NavPage.overview =>
         prof == null
-            ? '尚未选择活动配置 · TUN 按规则分流'
+            ? '尚未选择活动配置 · ${snap.modeBadgeText}'
             : (compact
-                  ? '${prof.name} · TUN · ${snap.reachability.label}'
-                  : '${prof.name} · TUN 虚拟网卡 · 按规则分流'),
+                  ? '${prof.name} · ${snap.effectiveProxyMode == ProxyMode.tun ? "TUN" : "本地代理 ${snap.effectiveRoutingMode.shortLabel}"} · ${snap.reachability.label}'
+                  : (snap.effectiveProxyMode == ProxyMode.localProxy
+                        ? '${prof.name} · 本地代理（${snap.effectiveRoutingMode.label}） · 127.0.0.1:${snap.effectiveLocalProxyPort}'
+                        : '${prof.name} · TUN 虚拟网卡 · 按规则分流')),
       NavPage.nodes =>
         prof == null ? '尚未加载节点选择组' : '${prof.name} · ${prof.nodeCount} 个可选节点',
       NavPage.profiles => '管理本地 JSON 与远程配置快照',
       NavPage.logs => '查看当前会话的脱敏运行事件',
-      NavPage.settings => '主题对比度、官方内核与桌面行为',
+      NavPage.settings => '代理模式、主题对比度、官方内核与桌面行为',
     };
 
     return Row(

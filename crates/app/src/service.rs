@@ -4,9 +4,10 @@ use crate::downloader::{
 use crate::runtime_trait::{KernelRuntime, StartSessionArgs};
 use chengliu_contract::{
     AppError, AppEvent, AppSnapshot, ConnectionPhase, CoreInfo, ErrorCode, ErrorStage,
-    ImportPreview, LogEntry, LogLevel, PlatformCapabilities, ProfileSourceKind, ProfileSummary,
-    ReachabilityState, RecoveryItem, RuleHashEntry, RuleStageStatus, StageResult, StagedRuleFile,
-    TrafficPoint, UserPreferences, MAX_LOG_ENTRIES, MAX_TRAFFIC_POINTS,
+    ImportPreview, LocalProxyRoutingMode, LogEntry, LogLevel, PlatformCapabilities,
+    ProfileSourceKind, ProfileSummary, ProxyMode, ReachabilityState, RecoveryItem, RuleHashEntry,
+    RuleStageStatus, StageResult, StagedRuleFile, TrafficPoint, UserPreferences,
+    DEFAULT_LOCAL_PROXY_PORT, MAX_LOG_ENTRIES, MAX_TRAFFIC_POINTS, MIN_LOCAL_PROXY_PORT,
 };
 use chengliu_core_dist::{
     current_manifest, download_official_zip, inspect_core, verify_and_extract_zip,
@@ -84,6 +85,10 @@ struct AppInner {
     core: CoreInfo,
     active_group: Option<String>,
     active_node: Option<String>,
+    active_proxy_mode: Option<ProxyMode>,
+    active_routing_mode: Option<LocalProxyRoutingMode>,
+    active_local_proxy_port: Option<u16>,
+    system_proxy_active: bool,
     control_api_healthy: bool,
     connected_since_ms: Option<i64>,
     elapsed_secs: u64,
@@ -122,6 +127,10 @@ impl AppInner {
         self.running = None;
         self.active_group = None;
         self.active_node = None;
+        self.active_proxy_mode = None;
+        self.active_routing_mode = None;
+        self.active_local_proxy_port = None;
+        self.system_proxy_active = false;
         self.control_api_healthy = false;
         self.connected_since_ms = None;
         self.elapsed_secs = 0;
@@ -181,6 +190,10 @@ impl AppService {
             core,
             active_group: None,
             active_node: None,
+            active_proxy_mode: None,
+            active_routing_mode: None,
+            active_local_proxy_port: None,
+            system_proxy_active: false,
             control_api_healthy: false,
             connected_since_ms: None,
             elapsed_secs: 0,
@@ -228,8 +241,14 @@ mod rules;
 mod session;
 impl AppService {
     pub fn update_preferences(&self, prefs: UserPreferences) -> Result<UserPreferences, AppError> {
+        let local_proxy_port = if prefs.local_proxy_port < MIN_LOCAL_PROXY_PORT {
+            DEFAULT_LOCAL_PROXY_PORT
+        } else {
+            prefs.local_proxy_port
+        };
         let clamped = UserPreferences {
             sidebar_width: prefs.sidebar_width.clamp(180.0, 480.0),
+            local_proxy_port,
             ..prefs
         };
         let changed = {

@@ -2,8 +2,9 @@ use crate::json_strict::parse_strict_json_object;
 use crate::sanitize::redact_url_for_display;
 use crate::url_guard::validate_url_syntax;
 use chengliu_contract::{
-    AppError, ErrorCode, ErrorStage, NodeSummary, ProfileSourceKind, ProfileSummary,
-    RuleSourceSummary, RuleStageStatus, ValidationIssue,
+    AppError, ErrorCode, ErrorStage, LocalProxyRoutingMode, NodeSummary, ProfileSourceKind,
+    ProfileSummary, ProxyMode, RuleSourceSummary, RuleStageStatus, ValidationIssue,
+    MIN_LOCAL_PROXY_PORT,
 };
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -78,6 +79,7 @@ pub struct RemoteRulePlan {
 pub struct AnalyzedConfig {
     pub raw_sha256: String,
     pub root: Map<String, Value>,
+    pub primary_inbound_tag: Option<String>,
     pub tun_interface_name: Option<String>,
     pub auto_route: bool,
     pub strict_route: bool,
@@ -248,6 +250,8 @@ pub fn analyze_config_bytes(
     // 5. Analyze inbounds.
     let mut inbound_tags: HashSet<String> = HashSet::new();
     let mut tun_count = 0usize;
+    let mut mixed_count = 0usize;
+    let mut primary_inbound_tag = None;
     let mut tun_interface_name = None;
     let mut auto_route = false;
     let mut strict_route = false;
@@ -258,8 +262,9 @@ pub fn analyze_config_bytes(
             let fp = format!("inbounds[{i}]");
             let obj = expect_object(item, &fp)?;
             let typ = expect_non_empty_string(obj, "type", &format!("{fp}.type"))?;
-            if let Some(tag) = optional_string(obj, "tag", &format!("{fp}.tag"))? {
-                if !inbound_tags.insert(tag) {
+            let current_tag = optional_string(obj, "tag", &format!("{fp}.tag"))?;
+            if let Some(ref tag) = current_tag {
+                if !inbound_tags.insert(tag.clone()) {
                     return Err(AppError::new(
                         ErrorCode::ValidationFailed,
                         ErrorStage::Validate,
@@ -269,7 +274,18 @@ pub fn analyze_config_bytes(
                 }
             }
             if typ == "tun" {
+                if mixed_count > 0 {
+                    blocking_issues.push(ValidationIssue {
+                        field_path: format!("{fp}.type"),
+                        blocking: true,
+                        message: "同一配置不允许同时声明多个监听入站".to_string(),
+                    });
+                    continue;
+                }
                 tun_count += 1;
+                if primary_inbound_tag.is_none() {
+                    primary_inbound_tag = current_tag;
+                }
                 tun_interface_name =
                     optional_string(obj, "interface_name", &format!("{fp}.interface_name"))?;
                 auto_route = obj
@@ -290,26 +306,52 @@ pub fn analyze_config_bytes(
                         "strict_route 未开启：无法承诺所有系统 DNS 请求均经隧道转发".to_string(),
                     );
                 }
+            } else if typ == "mixed" && tun_count == 0 && mixed_count == 0 {
+                let listen = optional_string(obj, "listen", &format!("{fp}.listen"))?;
+                let is_loopback = matches!(listen.as_deref(), None | Some("127.0.0.1"));
+                let sets_sys_proxy = obj
+                    .get("set_system_proxy")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !is_loopback {
+                    blocking_issues.push(ValidationIssue {
+                        field_path: format!("{fp}.listen"),
+                        blocking: true,
+                        message: "本地 mixed 入站仅允许监听 127.0.0.1，禁止对外网或局域网开放"
+                            .to_string(),
+                    });
+                } else if sets_sys_proxy {
+                    blocking_issues.push(ValidationIssue {
+                        field_path: format!("{fp}.set_system_proxy"),
+                        blocking: true,
+                        message: "系统代理由客户端受控管理，禁止配置直接启用 set_system_proxy"
+                            .to_string(),
+                    });
+                } else {
+                    mixed_count += 1;
+                    primary_inbound_tag = current_tag;
+                    auto_route = true;
+                }
             } else {
                 blocking_issues.push(ValidationIssue {
                     field_path: format!("{fp}.type"),
                     blocking: true,
-                    message: format!("首版仅支持 TUN 入站，不允许额外的 `{typ}` 监听入站"),
+                    message: format!("安全白名单不允许额外的 `{typ}` 监听入站"),
                 });
             }
         }
     }
-    if tun_count == 0 {
+    if tun_count == 0 && mixed_count == 0 {
         blocking_issues.push(ValidationIssue {
             field_path: "inbounds".to_string(),
             blocking: true,
-            message: "配置缺少 TUN 入站，首版不支持无 TUN 的运行模式".to_string(),
+            message: "配置缺少受支持的 TUN 或本地回环 mixed 入站".to_string(),
         });
     } else if tun_count > 1 {
         blocking_issues.push(ValidationIssue {
             field_path: "inbounds".to_string(),
             blocking: true,
-            message: "首版同一配置仅支持 1 个 TUN 入站".to_string(),
+            message: "同一配置仅支持 1 个 TUN 入站".to_string(),
         });
     }
 
@@ -862,6 +904,7 @@ pub fn analyze_config_bytes(
     Ok(AnalyzedConfig {
         raw_sha256,
         root,
+        primary_inbound_tag,
         tun_interface_name,
         auto_route,
         strict_route,
@@ -1039,12 +1082,15 @@ mod tests {
         let mat = materialize_runtime_config(
             &analyzed,
             &RuntimeMaterializePlan {
-                rule_local_paths: rule_paths,
+                rule_local_paths: rule_paths.clone(),
                 cache_db_path: "C:\\ProgramData\\Chengliu\\cache\\p1-r1.db".to_string(),
                 clash_api_port: 19091,
                 clash_api_secret: "0123456789abcdef0123456789abcdef".to_string(),
                 preferred_node: Some("ws-b".to_string()),
                 tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                local_proxy_port: 3067,
                 test_no_tun: false,
             },
         )
@@ -1052,6 +1098,7 @@ mod tests {
         assert_eq!(mat.rewritten_rule_count, 12);
         assert_eq!(mat.effective_default_node, "ws-b");
         let parsed: Value = serde_json::from_str(&mat.json_text).unwrap();
+        assert_eq!(parsed["inbounds"][0]["type"], "tun");
         assert!(parsed["inbounds"][0].get("iproute2_table_index").is_none());
         assert!(parsed["inbounds"][0].get("auto_redirect").is_none());
         assert_eq!(parsed["route"]["rule_set"][0]["type"], "local");
@@ -1065,5 +1112,134 @@ mod tests {
         assert_eq!(parsed["experimental"]["cache_file"]["store_fakeip"], false);
         assert_eq!(parsed["experimental"]["cache_file"]["store_rdrc"], false);
         assert_eq!(parsed["outbounds"][0]["default"], "ws-b");
+
+        // Local proxy mode (Global) replaces TUN with loopback mixed inbound and injects clash_mode rules.
+        let local_mat = materialize_runtime_config(
+            &analyzed,
+            &RuntimeMaterializePlan {
+                rule_local_paths: rule_paths,
+                cache_db_path: "C:\\ProgramData\\Chengliu\\cache\\p1-r1.db".to_string(),
+                clash_api_port: 19091,
+                clash_api_secret: "0123456789abcdef0123456789abcdef".to_string(),
+                preferred_node: Some("ws-b".to_string()),
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::LocalProxy,
+                routing_mode: LocalProxyRoutingMode::Global,
+                local_proxy_port: 3067,
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let local_parsed: Value = serde_json::from_str(&local_mat.json_text).unwrap();
+        assert_eq!(local_parsed["inbounds"].as_array().unwrap().len(), 1);
+        assert_eq!(local_parsed["inbounds"][0]["type"], "mixed");
+        assert_eq!(local_parsed["inbounds"][0]["tag"], "in");
+        assert_eq!(local_parsed["inbounds"][0]["listen"], "127.0.0.1");
+        assert_eq!(local_parsed["inbounds"][0]["listen_port"], 3067);
+        assert!(local_parsed["inbounds"][0]
+            .get("set_system_proxy")
+            .is_none());
+        assert_eq!(
+            local_parsed["experimental"]["clash_api"]["default_mode"],
+            "global"
+        );
+        let rules = local_parsed["route"]["rules"].as_array().unwrap();
+        // Leading sniff, hijack-dns, ip_is_private remain before clash_mode=global!
+        assert_eq!(rules[0]["action"], "sniff");
+        assert_eq!(rules[1]["action"], "hijack-dns");
+        assert_eq!(rules[2]["ip_is_private"], true);
+        assert_eq!(rules[3]["clash_mode"], "global");
+        assert_eq!(rules[3]["outbound"], "pick");
+        assert_eq!(rules.last().unwrap()["clash_mode"], "rule");
+        assert_eq!(rules.last().unwrap()["outbound"], "pick");
+        // DNS rules prepend clash_mode=global -> dns.final ("secure").
+        let dns_rules = local_parsed["dns"]["rules"].as_array().unwrap();
+        assert_eq!(dns_rules[0]["clash_mode"], "global");
+        assert_eq!(dns_rules[0]["server"], "secure");
+    }
+
+    #[test]
+    fn accepts_loopback_mixed_config_and_synthesizes_tun_in_tun_mode() {
+        let cfg = br#"{
+          "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890}],
+          "outbounds": [
+            {"type": "selector", "tag": "pick", "outbounds": ["n1"], "default": "n1"},
+            {"type": "vless", "tag": "n1", "server": "192.0.2.1", "server_port": 443, "uuid": "00000000-0000-4000-8000-000000000001"},
+            {"type": "direct", "tag": "direct"}
+          ],
+          "route": {"rules": [{"action": "sniff"}, {"ip_is_private": true, "outbound": "direct"}], "final": "pick"}
+        }"#;
+        let analyzed = analyze_config_bytes(cfg, false).unwrap();
+        assert!(analyzed.can_activate(), "{:?}", analyzed.blocking_issues);
+        let mat_tun = materialize_runtime_config(
+            &analyzed,
+            &RuntimeMaterializePlan {
+                rule_local_paths: BTreeMap::new(),
+                cache_db_path: "cache.db".into(),
+                clash_api_port: 19092,
+                clash_api_secret: "secret".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                local_proxy_port: 3067,
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&mat_tun.json_text).unwrap();
+        assert_eq!(parsed["inbounds"][0]["type"], "tun");
+        assert_eq!(parsed["inbounds"][0]["tag"], "mixed-in");
+        assert_eq!(parsed["inbounds"][0]["interface_name"], "ChengliuTun");
+        assert_eq!(parsed["inbounds"][0]["auto_route"], true);
+        assert_eq!(parsed["route"]["auto_detect_interface"], true);
+    }
+
+    #[test]
+    fn local_modes_keep_default_outbound_and_override_partial_global_rules() {
+        let mut input: Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/valid_minimal.json"))
+                .unwrap();
+        input["outbounds"].as_array_mut().unwrap().rotate_right(1);
+        input["route"] = serde_json::json!({"rules":[
+            {"action":"sniff"},
+            {"clash_mode":"global","domain":"one.example","outbound":"direct"},
+            {"domain":"other.example","outbound":"direct"}
+        ]});
+        let analyze =
+            |value: &Value| analyze_config_bytes(value.to_string().as_bytes(), false).unwrap();
+        let mut plan = RuntimeMaterializePlan {
+            rule_local_paths: Default::default(),
+            cache_db_path: "cache.db".into(),
+            clash_api_port: 19092,
+            clash_api_secret: "secret".into(),
+            preferred_node: None,
+            tun_interface_override: None,
+            proxy_mode: ProxyMode::LocalProxy,
+            routing_mode: LocalProxyRoutingMode::Rule,
+            local_proxy_port: 3067,
+            test_no_tun: false,
+        };
+        let render = |cfg: &Value, plan: &RuntimeMaterializePlan| -> Value {
+            serde_json::from_str(
+                &materialize_runtime_config(&analyze(cfg), plan)
+                    .unwrap()
+                    .json_text,
+            )
+            .unwrap()
+        };
+        let local = render(&input, &plan);
+        let rules = local["route"]["rules"].as_array().unwrap();
+        assert_eq!(
+            rules[1],
+            serde_json::json!({"clash_mode":"global","outbound":"节点 选择"})
+        );
+        assert_eq!(rules[2], input["route"]["rules"][1]);
+        assert_eq!(rules.last().unwrap()["outbound"], "direct");
+        assert!(local["route"].get("auto_detect_interface").is_none());
+        plan.proxy_mode = ProxyMode::Tun;
+        input["route"]["default_interface"] = Value::from("Ethernet");
+        let tun = render(&input, &plan);
+        assert_eq!(tun["route"], input["route"]);
     }
 }

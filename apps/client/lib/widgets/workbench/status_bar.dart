@@ -45,6 +45,27 @@ class _DesktopStatusBar extends StatelessWidget {
                     ),
                     const SizedBox(width: 6),
                     Text('${snap.phase.label} · ${snap.displayNodeName}'),
+                    const SizedBox(width: 12),
+                    Text(
+                      snap.modeBadgeText,
+                      style: TextStyle(
+                        color: snap.phase == ConnectionPhase.connected
+                            ? t.accentPrimary
+                            : t.textMuted,
+                      ),
+                    ),
+                    if (snap.effectiveProxyMode == ProxyMode.localProxy &&
+                        snap.phase == ConnectionPhase.connected) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        snap.systemProxyActive ? '系统代理开' : '系统代理关',
+                        style: TextStyle(
+                          color: snap.systemProxyActive
+                              ? t.accentSecondary
+                              : t.textMuted,
+                        ),
+                      ),
+                    ],
                     const SizedBox(width: 14),
                     Text(
                       'sing-box v${snap.core.targetVersion} · ${snap.core.targetArch}',

@@ -15,7 +15,90 @@ Widget _buildTestApp(FakeClientBackend backend) {
   );
 }
 
+class _FailedModeBackend extends FakeClientBackend {
+  bool failSave = false;
+  bool denyElevation = false;
+
+  @override
+  Future<UserPreferences> updatePreferences(UserPreferences prefs) async {
+    if (failSave) throw StateError('保存偏好失败');
+    return super.updatePreferences(prefs);
+  }
+
+  @override
+  Future<String> connect(String profileId, int expectedRevision) async {
+    if (denyElevation &&
+        (await getSnapshot()).preferences.proxyMode == ProxyMode.tun) {
+      throw StateError('用户取消了提权');
+    }
+    return super.connect(profileId, expectedRevision);
+  }
+}
+
 void main() {
+  for (final saveFailure in [true, false]) {
+    testWidgets(
+      'Mode switch offers opt-in recovery on ${saveFailure ? "failed save" : "cancelled UAC"}',
+      (tester) async {
+        tester.view.physicalSize = const Size(1080, 740);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final backend = _FailedModeBackend()
+          ..failSave = saveFailure
+          ..denyElevation = !saveFailure;
+        await tester.pumpWidget(_buildTestApp(backend));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('TUN 虚拟网卡'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('断开并切换'));
+        await tester.pumpAndSettle();
+        expect(backend.connectCount, 0);
+        expect(
+          (await backend.getSnapshot()).phase,
+          ConnectionPhase.disconnected,
+        );
+        expect(find.text('恢复原模式'), findsOneWidget);
+        expect(find.text('保持断开'), findsOneWidget);
+        backend.failSave = false;
+        await tester.tap(find.text('恢复原模式'));
+        await tester.pumpAndSettle();
+        expect(backend.connectCount, 1);
+        expect(
+          (await backend.getSnapshot()).activeProxyMode,
+          ProxyMode.localProxy,
+        );
+        expect(find.text('恢复原模式'), findsNothing);
+      },
+    );
+  }
+
+  testWidgets('TUN switch preview honors bypass preferences and cancel', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final backend = FakeClientBackend(
+      initial: FakeClientBackend.createSampleConnectedSnapshot(
+        preferences: const UserPreferences(
+          proxyMode: ProxyMode.tun,
+          bypassLocalAddresses: false,
+        ),
+      ),
+    );
+    await tester.pumpWidget(_buildTestApp(backend));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('本地代理'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('不添加本地和局域网绕过规则'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect((await backend.getSnapshot()).activeProxyMode, ProxyMode.tun);
+    expect(backend.connectCount, 0);
+  });
+
   testWidgets(
     'Real session delay UI keeps manual choice and selects the fastest successful result on request',
     (tester) async {
@@ -211,60 +294,61 @@ void main() {
     },
   );
 
-  testWidgets('SBM login validates HTTPS, retries and previews before saving', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1080, 740);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final backend = FakeClientBackend();
-    await tester.pumpWidget(_buildTestApp(backend));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('添加配置'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('登录 SBM 获取配置'));
-    await tester.pumpAndSettle();
-    final fields = find.descendant(
-      of: find.byType(Dialog),
-      matching: find.byType(TextField),
-    );
-    expect(fields, findsNWidgets(3));
-    expect(tester.widget<TextField>(fields.at(2)).obscureText, isTrue);
-    await tester.enterText(fields.first, 'http://panel.example.test');
-    await tester.enterText(fields.at(1), ' alice ');
-    await tester.enterText(fields.at(2), 'wrong');
-    await tester.tap(find.text('登录并获取配置'));
-    await tester.pumpAndSettle();
-    expect(backend.loginCount, 0);
-    expect(find.textContaining('请输入 HTTPS'), findsOneWidget);
-    await tester.enterText(fields.first, 'https://panel.example.test');
-    await tester.tap(find.text('登录并获取配置'));
-    await tester.pumpAndSettle();
-    expect(backend.loginCount, 1);
-    expect(find.text('用户名或密码错误'), findsOneWidget);
-    expect(tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
-    await tester.enterText(fields.at(2), ' test ');
-    await tester.tap(find.text('登录并获取配置'));
-    await tester.pumpAndSettle();
-    expect(backend.loginCount, 2);
-    expect(find.text('导入预览'), findsOneWidget);
-    expect(find.text('SBM · panel.example.test'), findsOneWidget);
-    await tester.ensureVisible(find.byType(CheckboxListTile));
-    await tester.tap(find.byType(CheckboxListTile));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('确认并检查'));
-    await tester.pumpAndSettle();
-    expect(find.text('检查完成'), findsOneWidget);
-    await tester.tap(find.text('保存配置'));
-    await tester.pumpAndSettle();
-    expect(find.text('已连接'), findsOneWidget);
-    final snapshot = await backend.getSnapshot();
-    expect(
-      snapshot.profiles.any((p) => p.name == 'SBM · panel.example.test'),
-      isTrue,
-    );
-  });
+  testWidgets(
+    'SBM login validates HTTP/HTTPS, retries and previews before saving',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final backend = FakeClientBackend();
+      await tester.pumpWidget(_buildTestApp(backend));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('添加配置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('登录 SBM 获取配置'));
+      await tester.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(TextField),
+      );
+      expect(fields, findsNWidgets(3));
+      expect(tester.widget<TextField>(fields.at(2)).obscureText, isTrue);
+      await tester.enterText(fields.first, 'ftp://panel.example.test');
+      await tester.enterText(fields.at(1), ' alice ');
+      await tester.enterText(fields.at(2), 'wrong');
+      await tester.tap(find.text('登录并获取配置'));
+      await tester.pumpAndSettle();
+      expect(backend.loginCount, 0);
+      expect(find.textContaining('HTTP 或 HTTPS'), findsOneWidget);
+      await tester.enterText(fields.first, 'http://panel.example.test');
+      await tester.tap(find.text('登录并获取配置'));
+      await tester.pumpAndSettle();
+      expect(backend.loginCount, 1);
+      expect(find.text('用户名或密码错误'), findsOneWidget);
+      expect(tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
+      await tester.enterText(fields.at(2), ' test ');
+      await tester.tap(find.text('登录并获取配置'));
+      await tester.pumpAndSettle();
+      expect(backend.loginCount, 2);
+      expect(find.text('导入预览'), findsOneWidget);
+      expect(find.text('SBM · panel.example.test'), findsOneWidget);
+      await tester.ensureVisible(find.byType(CheckboxListTile));
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('确认并检查'));
+      await tester.pumpAndSettle();
+      expect(find.text('检查完成'), findsOneWidget);
+      await tester.tap(find.text('保存配置'));
+      await tester.pumpAndSettle();
+      expect(find.text('已连接'), findsOneWidget);
+      final snapshot = await backend.getSnapshot();
+      expect(
+        snapshot.profiles.any((p) => p.name == 'SBM · panel.example.test'),
+        isTrue,
+      );
+    },
+  );
 
   testWidgets(
     'U01 & U02: Desktop 1080x740 five pages, search, filter, and high contrast',
@@ -400,6 +484,87 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byTooltip('概览'), findsOneWidget);
       expect(find.text('节点列表'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'LocalProxy Rule/Global live switching, system proxy toggle, TUN switch modal, and port settings',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final backend = FakeClientBackend();
+      await tester.pumpWidget(_buildTestApp(backend));
+      await tester.pumpAndSettle();
+
+      // Default desktop mode: LocalProxy · Rule on port 3067 with System Proxy on
+      expect(find.text('本地代理'), findsOneWidget);
+      expect(find.text('TUN 虚拟网卡'), findsOneWidget);
+      expect(find.text('127.0.0.1:3067'), findsOneWidget);
+      expect(find.text('系统代理已开启'), findsOneWidget);
+      expect(find.text('本地代理 · 规则 :3067'), findsOneWidget);
+
+      // Live switch Rule -> Global without reconnecting
+      await tester.tap(find.text('全局模式'));
+      await tester.pumpAndSettle();
+      expect(find.text('全局代理'), findsOneWidget);
+      expect(find.text('本地代理 · 全局 :3067'), findsOneWidget);
+      expect(
+        (await backend.getSnapshot()).activeRoutingMode,
+        LocalProxyRoutingMode.global,
+      );
+
+      // Toggle Windows System Proxy off live
+      await tester.tap(find.bySemanticsLabel('Windows 系统代理'));
+      await tester.pumpAndSettle();
+      expect(find.text('系统代理已关闭'), findsOneWidget);
+      expect((await backend.getSnapshot()).systemProxyActive, isFalse);
+
+      // Switch LocalProxy -> TUN while connected shows confirmation modal
+      await tester.tap(find.text('TUN 虚拟网卡'));
+      await tester.pumpAndSettle();
+      expect(find.text('切换到TUN 虚拟网卡？'), findsOneWidget);
+      await tester.tap(find.text('断开并切换'));
+      await tester.pumpAndSettle();
+      expect(find.text('虚拟网卡 DesignDemo'), findsOneWidget);
+      expect((await backend.getSnapshot()).activeProxyMode, ProxyMode.tun);
+
+      // Update local proxy port in Settings
+      await tester.tap(find.byTooltip('设置'));
+      await tester.pumpAndSettle();
+      expect(find.text('代理与网络'), findsOneWidget);
+      final portField = find.descendant(
+        of: find.byType(SingleChildScrollView),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(portField, '7890');
+      await tester.tap(find.text('应用'));
+      await tester.pumpAndSettle();
+      expect((await backend.getSnapshot()).preferences.localProxyPort, 7890);
+
+      // Switch back to LocalProxy disconnected & verify LocalProxy connect dialog
+      await tester.tap(find.byTooltip('概览'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('断开连接'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('本地代理'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('连接'));
+      await tester.pumpAndSettle();
+      expect(find.text('准备启动本地代理'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.textContaining('127.0.0.1:7890'),
+        ),
+        findsAtLeastNWidgets(1),
+      );
+      await tester.tap(find.text('启动本地代理'));
+      await tester.pumpAndSettle();
+      expect(find.text('已连接'), findsOneWidget);
+      expect(find.text('127.0.0.1:7890'), findsOneWidget);
     },
   );
 }

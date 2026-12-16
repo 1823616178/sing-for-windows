@@ -35,7 +35,7 @@ impl AppService {
                 break;
             }
 
-            match self.runtime.query_status(&session_id).await {
+            match self.runtime.poll_status(&session_id).await {
                 Ok(status) => {
                     for marker in &status.recent_logs {
                         match marker.as_str() {
@@ -118,6 +118,16 @@ impl AppService {
                                 }
                                 inner.active_node = Some(node);
                             }
+                        }
+                        if let Some(mode) = status.routing_mode {
+                            if inner.active_routing_mode != Some(mode) {
+                                phase_changed = true;
+                                inner.active_routing_mode = Some(mode);
+                            }
+                        }
+                        if inner.system_proxy_active != status.system_proxy_active {
+                            phase_changed = true;
+                            inner.system_proxy_active = status.system_proxy_active;
                         }
                         if status.control_api_healthy {
                             if inner.coordinator.state().phase == ConnectionPhase::ControlApiLost {

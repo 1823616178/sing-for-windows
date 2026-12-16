@@ -50,6 +50,18 @@ pub fn launch_helper(
     store: &ProfileStore,
     session_id: &str,
 ) -> Result<LaunchedHelper, AppError> {
+    launch_helper_with_privilege(mode, store, session_id, true)
+}
+
+/// Spawn `chengliu-helper.exe`, elevating via UAC only when `elevate == true` (TUN mode).
+/// LocalProxy mode spawns unprivileged in the current user session with `--protected-root`
+/// pointing at `store.root()`, avoiding UAC prompts and ensuring HKCU system proxy access.
+pub fn launch_helper_with_privilege(
+    mode: &HelperLaunchMode,
+    store: &ProfileStore,
+    session_id: &str,
+    elevate: bool,
+) -> Result<LaunchedHelper, AppError> {
     let mut nonce = [0u8; 32];
     rand::rng().fill_bytes(&mut nonce);
     let nonce_hex = hex::encode(nonce);
@@ -67,7 +79,7 @@ pub fn launch_helper(
         .write_ephemeral_handoff_file(&format!("nonce-{safe_sid}.txt"), nonce_hex.as_bytes())?;
 
     match mode {
-        HelperLaunchMode::ElevatedUac { helper_exe } => {
+        HelperLaunchMode::ElevatedUac { helper_exe } if elevate => {
             ensure_helper_exists(helper_exe)?;
             let params = format!(
                 "--pipe \"{}\" --session-id \"{}\" --nonce-file \"{}\" --owner-sid \"{}\" --expected-pid {}",
@@ -81,35 +93,32 @@ pub fn launch_helper(
                 let _ = std::fs::remove_file(&nonce_file);
             })?;
         }
+        HelperLaunchMode::ElevatedUac { helper_exe } => {
+            ensure_helper_exists(helper_exe)?;
+            spawn_direct_helper(
+                helper_exe,
+                &pipe_name,
+                session_id,
+                &nonce_file,
+                &owner_sid,
+                my_pid,
+                store.root(),
+            )?;
+        }
         HelperLaunchMode::DirectForTests {
             helper_exe,
             protected_root,
         } => {
             ensure_helper_exists(helper_exe)?;
-            let mut cmd = Command::new(helper_exe);
-            cmd.args([
-                "--pipe",
+            spawn_direct_helper(
+                helper_exe,
                 &pipe_name,
-                "--session-id",
                 session_id,
-                "--nonce-file",
-                &nonce_file.to_string_lossy(),
-                "--owner-sid",
+                &nonce_file,
                 &owner_sid,
-                "--expected-pid",
-                &my_pid.to_string(),
-                "--protected-root",
-                &protected_root.to_string_lossy(),
-            ])
-            .creation_flags(CREATE_NO_WINDOW);
-            cmd.spawn().map_err(|_| {
-                let _ = std::fs::remove_file(&nonce_file);
-                AppError::new(
-                    ErrorCode::ElevationFailed,
-                    ErrorStage::Privilege,
-                    "无法启动测试模式助手进程",
-                )
-            })?;
+                my_pid,
+                protected_root,
+            )?;
         }
     }
 
@@ -127,6 +136,42 @@ pub fn launch_helper(
         session_id: session_id.to_string(),
         client,
     })
+}
+
+fn spawn_direct_helper(
+    helper_exe: &Path,
+    pipe_name: &str,
+    session_id: &str,
+    nonce_file: &Path,
+    owner_sid: &str,
+    my_pid: u32,
+    protected_root: &Path,
+) -> Result<(), AppError> {
+    let mut cmd = Command::new(helper_exe);
+    cmd.args([
+        "--pipe",
+        pipe_name,
+        "--session-id",
+        session_id,
+        "--nonce-file",
+        &nonce_file.to_string_lossy(),
+        "--owner-sid",
+        owner_sid,
+        "--expected-pid",
+        &my_pid.to_string(),
+        "--protected-root",
+        &protected_root.to_string_lossy(),
+    ])
+    .creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn().map_err(|_| {
+        let _ = std::fs::remove_file(nonce_file);
+        AppError::new(
+            ErrorCode::ElevationFailed,
+            ErrorStage::Privilege,
+            "无法启动本地助手进程",
+        )
+    })?;
+    Ok(())
 }
 
 fn ensure_helper_exists(path: &Path) -> Result<(), AppError> {

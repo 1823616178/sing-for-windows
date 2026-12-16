@@ -72,7 +72,7 @@
 | 查看授权节点和发布状态 | `GET /api/v1/portal/nodes` |
 | 下载或检查配置更新 | `GET /api/v1/portal/config?format=windows-tun&protocols=tuic,vless,hysteria2`，携带 Authorization Bearer 令牌 |
 
-- 客户端只向填写的 HTTPS 中心发送请求，不跟随跳转。反向代理需在同一来源提供上述路径，并保留 Authorization 请求头。中心证书必须受客户端信任。
+- 客户端只向填写的中心发送请求，支持 `http://` 与 `https://`（推荐 HTTPS；明文 HTTP 会在预览中标记风险），不跟随跳转。使用 HTTPS 时反向代理需在同一来源提供上述路径，并保留 Authorization 请求头，中心证书必须受客户端信任。
 - 登录失败时先检查门户账号、登录审批和密码。配置下载返回 409 时检查账号有效期、额度、用户组授权、入站协议和节点最新回执。0.2.0 支持 Hysteria2，仍不支持第一代 Hysteria。
 - 完整服务端能力见 [Portal API](./api/14-portal-api.md)。
 

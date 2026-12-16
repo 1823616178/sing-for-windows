@@ -110,6 +110,7 @@ Future<void> showPortalImportFlow(
   ProfileSummary? profile,
   String? server,
   String? host,
+  bool hostIsHttp = false,
 }) async {
   final preview = await showPortalLogin(
     context,
@@ -117,6 +118,7 @@ Future<void> showPortalImportFlow(
     profile: profile,
     server: server,
     host: host,
+    hostIsHttp: hostIsHttp,
   );
   if (!context.mounted || preview == null) return;
   await _showPreviewAndStageModal(
@@ -631,9 +633,24 @@ Future<void> confirmConnection(
   ClientController ctrl,
   ProfileSummary profile,
 ) async {
-  if (!await showConnectConfirmDialog(context, profile)) return;
+  final snap = ctrl.currentSnapshot;
+  final proxyMode = snap.capabilities.supportsLocalProxy
+      ? snap.preferences.proxyMode
+      : ProxyMode.tun;
+  if (!await showConnectConfirmDialog(
+    context,
+    profile,
+    proxyMode: proxyMode,
+    routingMode: snap.preferences.localProxyRoutingMode,
+    localProxyPort: snap.preferences.localProxyPort,
+    autoSetSystemProxy: snap.preferences.autoSetSystemProxy,
+    bypassLocalAddresses: snap.preferences.bypassLocalAddresses,
+  )) {
+    return;
+  }
   final current = ctrl.currentSnapshot;
-  if (current.activeProfile?.id != profile.id ||
+  if (!_sameProxyPreferences(snap.preferences, current.preferences) ||
+      current.activeProfile?.id != profile.id ||
       current.activeProfile?.revision != profile.revision ||
       current.sessionId != null ||
       current.operationId != null) {
@@ -641,6 +658,93 @@ Future<void> confirmConnection(
     return;
   }
   await ctrl.connectActive();
+}
+
+bool _sameProxyPreferences(UserPreferences a, UserPreferences b) =>
+    a.proxyMode == b.proxyMode &&
+    a.localProxyRoutingMode == b.localProxyRoutingMode &&
+    a.localProxyPort == b.localProxyPort &&
+    a.autoSetSystemProxy == b.autoSetSystemProxy &&
+    a.bypassLocalAddresses == b.bypassLocalAddresses;
+
+String _proxyNotice(int port, bool auto, bool bypass) {
+  if (!auto) return '未开启自动设置系统代理，请在浏览器或应用中手动指向 127.0.0.1:$port。';
+  final exceptions = bypass ? '并绕过本地和局域网地址' : '，不添加本地和局域网绕过规则';
+  return '启动后将自动设置 Windows 系统代理$exceptions。断开时恢复原设置。';
+}
+
+Future<void> confirmSwitchProxyMode(
+  BuildContext context,
+  ClientController ctrl,
+  ProxyMode targetMode, {
+  LocalProxyRoutingMode? routing,
+}) async {
+  final before = ctrl.currentSnapshot;
+  if (before.phase.isBusyStarting ||
+      before.phase == ConnectionPhase.disconnecting) {
+    ctrl.showToast('当前连接状态正在变更，请稍后再切换模式');
+    return;
+  }
+  if (!before.phase.isConnectedOrDegraded) {
+    await ctrl.setProxyMode(targetMode, routing: routing);
+    return;
+  }
+  if (before.effectiveProxyMode == targetMode) return;
+
+  final targetPort = before.preferences.localProxyPort;
+  final ok = await showOrbitModal<bool>(
+    context: context,
+    title: '切换到${targetMode.label}？',
+    icon: LucideIcons.arrowLeftRight,
+    body: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          targetMode == ProxyMode.tun
+              ? '将先安全断开当前本地代理并恢复 Windows 系统代理，随后以 TUN 虚拟网卡重新连接。系统会弹出 UAC 管理员权限确认。'
+              : '将先安全断开当前 TUN 虚拟网卡，随后在本机 127.0.0.1:$targetPort 启动本地代理，使用${(routing ?? before.preferences.localProxyRoutingMode).label}（无需管理员权限）。',
+          style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
+        ),
+        if (targetMode == ProxyMode.localProxy) ...[
+          const SizedBox(height: 10),
+          OrbitBanner(
+            tone: OrbitBannerTone.notice,
+            message: _proxyNotice(
+              targetPort,
+              before.preferences.autoSetSystemProxy,
+              before.preferences.bypassLocalAddresses,
+            ),
+          ),
+        ],
+        const SizedBox(height: 10),
+        const OrbitBanner(
+          tone: OrbitBannerTone.warning,
+          message: '切换接入模式会短暂中断当前网络连接。',
+        ),
+      ],
+    ),
+    actions: [
+      OrbitButton(
+        label: '取消',
+        onPressed: () => Navigator.of(context).pop(false),
+      ),
+      OrbitButton(
+        label: '断开并切换',
+        style: OrbitButtonStyle.primary,
+        onPressed: () => Navigator.of(context).pop(true),
+      ),
+    ],
+  );
+  if (ok != true) return;
+  final current = ctrl.currentSnapshot;
+  if (current.sessionId != before.sessionId ||
+      current.savedProfile?.id != before.savedProfile?.id ||
+      current.savedProfile?.revision != before.savedProfile?.revision ||
+      !_sameProxyPreferences(before.preferences, current.preferences)) {
+    ctrl.showToast('配置或会话已变化，请重新确认');
+    return;
+  }
+  await ctrl.switchProxyModeAndReconnect(targetMode, routing: routing);
 }
 
 Future<void> selectWithConsent(
@@ -698,8 +802,54 @@ Future<bool> showSwitchNodeConfirmDialog(
 
 Future<bool> showConnectConfirmDialog(
   BuildContext context,
-  ProfileSummary profile,
-) async {
+  ProfileSummary profile, {
+  ProxyMode proxyMode = ProxyMode.tun,
+  LocalProxyRoutingMode routingMode = LocalProxyRoutingMode.rule,
+  int localProxyPort = defaultLocalProxyPort,
+  bool autoSetSystemProxy = true,
+  bool bypassLocalAddresses = true,
+}) async {
+  if (proxyMode == ProxyMode.localProxy) {
+    final ok = await showOrbitModal<bool>(
+      context: context,
+      title: '准备启动本地代理',
+      icon: LucideIcons.globe,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '本次连接将在本机回环地址 127.0.0.1:$localProxyPort 启动混合代理（HTTP / SOCKS5），按「${profile.name}」执行${routingMode.label}，无需管理员权限。',
+            style: TextStyle(
+              fontSize: 12.5,
+              color: context.orbit.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          OrbitBanner(
+            tone: OrbitBannerTone.notice,
+            message: _proxyNotice(
+              localProxyPort,
+              autoSetSystemProxy,
+              bypassLocalAddresses,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        OrbitButton(
+          label: '取消',
+          onPressed: () => Navigator.of(context).pop(false),
+        ),
+        OrbitButton(
+          label: '启动本地代理',
+          style: OrbitButtonStyle.primary,
+          onPressed: () => Navigator.of(context).pop(true),
+        ),
+      ],
+    );
+    return ok == true;
+  }
+
   final ok = await showOrbitModal<bool>(
     context: context,
     title: '准备建立 TUN 隧道',

@@ -14,6 +14,7 @@ Future<ImportPreview?> showPortalLogin(
   ProfileSummary? profile,
   String? server,
   String? host,
+  bool hostIsHttp = false,
 }) => showOrbitModal<ImportPreview>(
   context: context,
   title: profile == null ? 'SBM 用户门户' : '重新登录 SBM',
@@ -24,6 +25,7 @@ Future<ImportPreview?> showPortalLogin(
     profile: profile,
     server: server,
     host: host,
+    hostIsHttp: hostIsHttp,
   ),
   actions: const [],
 );
@@ -36,11 +38,13 @@ class PortalLoginForm extends StatefulWidget {
     this.profile,
     this.server,
     this.host,
+    this.hostIsHttp = false,
     this.compactHeader = false,
   });
 
   final String? server;
   final String? host;
+  final bool hostIsHttp;
   final ClientController controller;
   final ProfileSummary? profile;
   final ValueChanged<ImportPreview>? onPreviewReady;
@@ -53,10 +57,10 @@ class PortalLoginForm extends StatefulWidget {
 class _PortalLoginFormState extends State<PortalLoginForm> {
   late final _server = TextEditingController(
     text: widget.host != null
-        ? 'https://${widget.host!}'
+        ? '${widget.hostIsHttp ? 'http' : 'https'}://${widget.host!}'
         : widget.profile == null
         ? ''
-        : 'https://${widget.profile!.sourceHost}',
+        : '${widget.profile!.sourceIsHttp ? 'http' : 'https'}://${widget.profile!.sourceHost}',
   );
   final _name = TextEditingController();
   final _password = TextEditingController();
@@ -133,13 +137,15 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
     final userName = _name.text.trim();
     final uri = Uri.tryParse(baseUrl);
     if (uri == null ||
-        !uri.isScheme('https') ||
+        !(uri.isScheme('http') || uri.isScheme('https')) ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
         uri.hasQuery ||
         uri.hasFragment ||
         !const ['', '/', '/portal', '/portal/'].contains(uri.path)) {
-      setState(() => _error = '请输入 HTTPS 中心地址，例如 https://panel.example.com');
+      setState(
+        () => _error = '请输入 HTTP 或 HTTPS 中心地址，例如 https://panel.example.com',
+      );
       return;
     }
     if (userName.isEmpty || _password.text.isEmpty) {

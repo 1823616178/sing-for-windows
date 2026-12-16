@@ -1,7 +1,11 @@
-use chengliu_contract::{ErrorCode, HelperRequest, HelperResponse};
+use chengliu_contract::{
+    ErrorCode, HelperRequest, HelperResponse, LocalProxyRoutingMode, ProxyMode,
+    DEFAULT_LOCAL_PROXY_PORT,
+};
 use chengliu_core_dist::{
     download_official_zip, run_kernel_check, verify_and_extract_zip, SING_BOX_1_14_9_WINDOWS_AMD64,
 };
+use chengliu_domain::{analyze_config_bytes, materialize_runtime_config, RuntimeMaterializePlan};
 use chengliu_windows_runtime::{launch_helper, HelperLaunchMode, ProfileStore};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -17,7 +21,10 @@ fn helper_binary_path() -> PathBuf {
         .parent()
         .unwrap()
         .to_path_buf();
-    let exe = ws_root.join("target").join("debug").join("chengliu-helper.exe");
+    let exe = ws_root
+        .join("target")
+        .join("debug")
+        .join("chengliu-helper.exe");
     assert!(
         exe.is_file(),
         "chengliu-helper.exe must be built first (cargo build -p chengliu-windows-helper): {}",
@@ -57,6 +64,40 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
     run_kernel_check(&verified.exe_path, &structure_path)
         .expect("real sing-box.exe check failed on structure-only.json");
 
+    // Check both generated variants with the real parser, without bringing up
+    // a virtual adapter or changing the user's WinINet settings.
+    let mut mixed: serde_json::Value = serde_json::from_str(VALID_MINIMAL).unwrap();
+    mixed["inbounds"] =
+        serde_json::json!([{"type":"mixed","tag":"in","listen":"127.0.0.1","listen_port":7890}]);
+    mixed["outbounds"].as_array_mut().unwrap().rotate_right(1);
+    mixed["route"] = serde_json::json!({"rules":[{"clash_mode":"global","domain":"one.example","outbound":"direct"}]});
+    let config = analyze_config_bytes(mixed.to_string().as_bytes(), false).unwrap();
+    for proxy_mode in [ProxyMode::Tun, ProxyMode::LocalProxy] {
+        let runtime = materialize_runtime_config(
+            &config,
+            &RuntimeMaterializePlan {
+                rule_local_paths: Default::default(),
+                cache_db_path: tmp
+                    .path()
+                    .join("mode-check.db")
+                    .to_string_lossy()
+                    .into_owned(),
+                clash_api_port: 19099,
+                clash_api_secret: "check-only".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let file = tmp.path().join("mode-check.json");
+        std::fs::write(&file, runtime.json_text).unwrap();
+        run_kernel_check(&verified.exe_path, &file).expect("generated runtime configuration");
+    }
+
     let mut hy: serde_json::Value = serde_json::from_str(VALID_MINIMAL).unwrap();
     hy["outbounds"][1] = serde_json::json!({
         "type":"hysteria2", "tag":"香港 01", "server":"192.0.2.1","server_port":443,
@@ -64,8 +105,8 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
         "obfs":{"type":"salamander","password":"test-obfs"}
     });
     let hy_path = tmp.path().join("hysteria2.json");
-    std::fs::write(&hy_path,serde_json::to_vec(&hy).unwrap()).unwrap();
-    run_kernel_check(&verified.exe_path,&hy_path).expect("Hysteria2 validation");
+    std::fs::write(&hy_path, serde_json::to_vec(&hy).unwrap()).unwrap();
+    run_kernel_check(&verified.exe_path, &hy_path).expect("Hysteria2 validation");
 
     // 2. Launch REAL chengliu-helper.exe over restricted Named Pipe (SDDL + PID + 32-byte nonce handshake).
     let store = ProfileStore::new(tmp.path().join("user-store")).unwrap();
@@ -125,6 +166,11 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
                 .to_string(),
             staged_rules: Vec::new(),
             preferred_node: None,
+            proxy_mode: ProxyMode::Tun,
+            routing_mode: LocalProxyRoutingMode::Rule,
+            local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
+            auto_set_system_proxy: false,
+            bypass_local_addresses: true,
             test_no_tun: true,
         })
         .unwrap();
@@ -148,6 +194,11 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             raw_config_sha256: raw_sha.clone(),
             staged_rules: Vec::new(),
             preferred_node: Some("香港 01".to_string()),
+            proxy_mode: ProxyMode::Tun,
+            routing_mode: LocalProxyRoutingMode::Rule,
+            local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
+            auto_set_system_proxy: false,
+            bypass_local_addresses: true,
             test_no_tun: true,
         })
         .unwrap();
@@ -219,7 +270,10 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             ..
         } => {
             println!("M0 StopSession: graceful={graceful}, network_clean={network_clean}");
-            assert!(graceful, "expected graceful Ctrl+Break shutdown of sing-box.exe!");
+            assert!(
+                graceful,
+                "expected graceful Ctrl+Break shutdown of sing-box.exe!"
+            );
             assert!(network_clean);
         }
         other => panic!("unexpected StopSession response: {other:?}"),
@@ -228,7 +282,10 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
 
     assert!(!protected_root.join("recovery.json").exists());
     assert!(!protected_root.join("sessions").join(sid).exists());
-    assert!(!is_pid_running(kernel_pid), "orphan sing-box.exe left running!");
+    assert!(
+        !is_pid_running(kernel_pid),
+        "orphan sing-box.exe left running!"
+    );
 
     // 4. W04: Client crash / sudden pipe disconnect MUST automatically kill sing-box.exe & clean up!
     let sid_crash = "m0-crash-02";
@@ -244,6 +301,11 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             raw_config_sha256: raw_sha,
             staged_rules: Vec::new(),
             preferred_node: None,
+            proxy_mode: ProxyMode::Tun,
+            routing_mode: LocalProxyRoutingMode::Rule,
+            local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
+            auto_set_system_proxy: false,
+            bypass_local_addresses: true,
             test_no_tun: true,
         })
         .unwrap();
@@ -265,7 +327,164 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert!(cleaned, "helper failed to kill sing-box and clean up after pipe disconnect!");
+    assert!(
+        cleaned,
+        "helper failed to kill sing-box and clean up after pipe disconnect!"
+    );
+
+    // 5. LocalProxy mode on REAL sing-box.exe: loopback mixed port + live Rule <-> Global Clash API switching!
+    let proxy_port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let sid_local = "m0-local-proxy-03";
+    let mut local_helper = launch_helper(&mode, &store, sid_local).unwrap();
+    let local_start = local_helper
+        .client
+        .send_request(&HelperRequest::StartSession {
+            session_id: sid_local.to_string(),
+            profile_id: "prf-test".to_string(),
+            revision: 1,
+            core_version: "1.14.9".to_string(),
+            raw_config_path: raw_cfg_path.to_string_lossy().into_owned(),
+            raw_config_sha256: hex::encode(Sha256::digest(VALID_MINIMAL.as_bytes())),
+            staged_rules: Vec::new(),
+            preferred_node: Some("香港 01".to_string()),
+            proxy_mode: ProxyMode::LocalProxy,
+            routing_mode: LocalProxyRoutingMode::Rule,
+            local_proxy_port: proxy_port,
+            auto_set_system_proxy: true,
+            bypass_local_addresses: true,
+            test_no_tun: true,
+        })
+        .unwrap();
+    let local_pid = match local_start {
+        HelperResponse::SessionStarted {
+            kernel_pid,
+            proxy_mode,
+            routing_mode,
+            local_proxy_port,
+            system_proxy_active,
+            ..
+        } => {
+            assert!(kernel_pid > 0);
+            assert_eq!(proxy_mode, ProxyMode::LocalProxy);
+            assert_eq!(routing_mode, Some(LocalProxyRoutingMode::Rule));
+            assert_eq!(local_proxy_port, Some(proxy_port));
+            assert!(system_proxy_active);
+            kernel_pid
+        }
+        other => panic!("unexpected LocalProxy StartSession response: {other:?}"),
+    };
+
+    // Verify mixed inbound is actually accepting TCP connections on 127.0.0.1:<proxy_port>
+    std::net::TcpStream::connect(("127.0.0.1", proxy_port))
+        .expect("sing-box mixed inbound should accept loopback TCP");
+
+    // Live switch Rule -> Global via Clash API PATCH /configs + readback
+    match local_helper
+        .client
+        .send_request(&HelperRequest::SetRoutingMode {
+            session_id: sid_local.to_string(),
+            mode: LocalProxyRoutingMode::Global,
+        })
+        .unwrap()
+    {
+        HelperResponse::RoutingModeSet { mode, .. } => {
+            assert_eq!(mode, LocalProxyRoutingMode::Global);
+        }
+        other => panic!("unexpected SetRoutingMode(Global) response: {other:?}"),
+    }
+
+    // Toggle simulated system proxy off, then check cached and forced status
+    match local_helper
+        .client
+        .send_request(&HelperRequest::SetSystemProxy {
+            session_id: sid_local.to_string(),
+            enabled: false,
+        })
+        .unwrap()
+    {
+        HelperResponse::SystemProxyUpdated { enabled, .. } => assert!(!enabled),
+        other => panic!("unexpected SetSystemProxy(false) response: {other:?}"),
+    }
+
+    // Background polling must see live control changes even during the cache TTL.
+    assert!(matches!(
+        local_helper
+            .client
+            .send_request(&HelperRequest::PollStatus {
+                session_id: sid_local.to_owned(),
+            })
+            .unwrap(),
+        HelperResponse::StatusReport {
+            alive: true,
+            control_api_healthy: true,
+            routing_mode: Some(LocalProxyRoutingMode::Global),
+            system_proxy_active: false,
+            ..
+        }
+    ));
+
+    match local_helper
+        .client
+        .send_request(&HelperRequest::QueryStatus {
+            session_id: sid_local.to_string(),
+        })
+        .unwrap()
+    {
+        HelperResponse::StatusReport {
+            alive,
+            control_api_healthy,
+            routing_mode,
+            system_proxy_active,
+            ..
+        } => {
+            assert!(alive);
+            assert!(control_api_healthy);
+            assert_eq!(routing_mode, Some(LocalProxyRoutingMode::Global));
+            assert!(!system_proxy_active);
+        }
+        other => panic!("unexpected LocalProxy QueryStatus response: {other:?}"),
+    }
+
+    // Live switch back Global -> Rule
+    match local_helper
+        .client
+        .send_request(&HelperRequest::SetRoutingMode {
+            session_id: sid_local.to_string(),
+            mode: LocalProxyRoutingMode::Rule,
+        })
+        .unwrap()
+    {
+        HelperResponse::RoutingModeSet { mode, .. } => {
+            assert_eq!(mode, LocalProxyRoutingMode::Rule);
+        }
+        other => panic!("unexpected SetRoutingMode(Rule) response: {other:?}"),
+    }
+
+    // Stop LocalProxy cleanly
+    match local_helper
+        .client
+        .send_request(&HelperRequest::StopSession {
+            session_id: sid_local.to_string(),
+            reason: "m0_local_proxy_done".to_string(),
+        })
+        .unwrap()
+    {
+        HelperResponse::SessionStopped {
+            graceful,
+            network_clean,
+            ..
+        } => {
+            assert!(graceful);
+            assert!(network_clean);
+        }
+        other => panic!("unexpected LocalProxy StopSession response: {other:?}"),
+    }
+    drop(local_helper);
+    assert!(!is_pid_running(local_pid));
+    assert!(!protected_root.join("recovery.json").exists());
 }
 
 fn is_pid_running(pid: u32) -> bool {

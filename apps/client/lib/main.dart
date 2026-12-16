@@ -55,7 +55,16 @@ class _ChengliuAppState extends ConsumerState<ChengliuApp> {
     ref.listen<ClientUiState>(clientControllerProvider, (prev, next) {
       if (prev?.snapshot.phase != next.snapshot.phase ||
           prev?.snapshot.profiles != next.snapshot.profiles ||
-          prev?.snapshot.displayNodeName != next.snapshot.displayNodeName) {
+          prev?.snapshot.displayNodeName != next.snapshot.displayNodeName ||
+          prev?.snapshot.effectiveProxyMode !=
+              next.snapshot.effectiveProxyMode ||
+          prev?.snapshot.effectiveRoutingMode !=
+              next.snapshot.effectiveRoutingMode ||
+          prev?.snapshot.effectiveLocalProxyPort !=
+              next.snapshot.effectiveLocalProxyPort ||
+          prev?.snapshot.systemProxyActive != next.snapshot.systemProxyActive ||
+          prev?.snapshot.preferences.autoSetSystemProxy !=
+              next.snapshot.preferences.autoSetSystemProxy) {
         _host?.syncTrayMenu(next.snapshot);
       }
     });

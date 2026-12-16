@@ -1,9 +1,12 @@
 use async_trait::async_trait;
 use chengliu_contract::{
-    AppError, ErrorCode, ErrorStage, HelperRequest, HelperResponse, RecoveryItem, StagedRuleFile,
+    AppError, ErrorCode, ErrorStage, HelperRequest, HelperResponse, LocalProxyRoutingMode,
+    ProxyMode, RecoveryItem, StagedRuleFile,
 };
 use chengliu_core_dist::run_kernel_check;
-use chengliu_windows_runtime::{launch_helper, HelperLaunchMode, LaunchedHelper, ProfileStore};
+use chengliu_windows_runtime::{
+    launch_helper_with_privilege, HelperLaunchMode, LaunchedHelper, ProfileStore,
+};
 use chrono::Utc;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -18,6 +21,11 @@ pub struct StartSessionArgs {
     pub raw_config_sha256: String,
     pub staged_rules: Vec<StagedRuleFile>,
     pub preferred_node: Option<String>,
+    pub proxy_mode: ProxyMode,
+    pub routing_mode: LocalProxyRoutingMode,
+    pub local_proxy_port: u16,
+    pub auto_set_system_proxy: bool,
+    pub bypass_local_addresses: bool,
     pub test_no_tun: bool,
 }
 
@@ -29,6 +37,10 @@ pub struct StartedSessionInfo {
     pub active_node: String,
     pub members: Vec<String>,
     pub adapter_name: Option<String>,
+    pub proxy_mode: ProxyMode,
+    pub routing_mode: Option<LocalProxyRoutingMode>,
+    pub local_proxy_port: Option<u16>,
+    pub system_proxy_active: bool,
     pub stripped_fields: Vec<String>,
 }
 
@@ -46,6 +58,8 @@ pub struct SessionStatusInfo {
     pub active_group: Option<String>,
     pub active_node: Option<String>,
     pub members: Vec<String>,
+    pub routing_mode: Option<LocalProxyRoutingMode>,
+    pub system_proxy_active: bool,
     pub download_bps: Option<u64>,
     pub upload_bps: Option<u64>,
     pub elapsed_secs: u64,
@@ -75,6 +89,7 @@ pub trait KernelRuntime: Send + Sync {
         expected_zip_sha256: &str,
         version: &str,
         arch: &str,
+        elevate: bool,
     ) -> Result<(), AppError>;
 
     async fn start_session(&self, args: StartSessionArgs) -> Result<StartedSessionInfo, AppError>;
@@ -86,6 +101,14 @@ pub trait KernelRuntime: Send + Sync {
         member_tag: &str,
     ) -> Result<SelectNodeInfo, AppError>;
 
+    async fn set_routing_mode(
+        &self,
+        session_id: &str,
+        mode: LocalProxyRoutingMode,
+    ) -> Result<LocalProxyRoutingMode, AppError>;
+
+    async fn set_system_proxy(&self, session_id: &str, enabled: bool) -> Result<bool, AppError>;
+
     async fn probe_nodes(
         &self,
         _sid: &str,
@@ -94,6 +117,9 @@ pub trait KernelRuntime: Send + Sync {
         Err(stale_session())
     }
     async fn query_status(&self, session_id: &str) -> Result<SessionStatusInfo, AppError>;
+    async fn poll_status(&self, session_id: &str) -> Result<SessionStatusInfo, AppError> {
+        self.query_status(session_id).await
+    }
 
     async fn stop_session(
         &self,
@@ -120,6 +146,48 @@ impl WindowsKernelRuntime {
             mode,
             store,
             active_helper: Default::default(),
+        }
+    }
+
+    async fn status(
+        &self,
+        session_id: &str,
+        req: HelperRequest,
+    ) -> Result<SessionStatusInfo, AppError> {
+        let resp = self.send_on_active(session_id, req).await?;
+        match resp {
+            HelperResponse::StatusReport {
+                alive,
+                control_api_healthy,
+                active_group,
+                active_node,
+                members,
+                routing_mode,
+                system_proxy_active,
+                download_bps,
+                upload_bps,
+                elapsed_secs,
+                recent_logs,
+                ..
+            } => Ok(SessionStatusInfo {
+                alive,
+                control_api_healthy,
+                active_group,
+                active_node,
+                members,
+                routing_mode,
+                system_proxy_active,
+                download_bps,
+                upload_bps,
+                elapsed_secs,
+                recent_logs,
+            }),
+            HelperResponse::Error { error } => Err(error),
+            _ => Err(AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                "状态查询收到非预期响应",
+            )),
         }
     }
 
@@ -177,6 +245,7 @@ impl KernelRuntime for WindowsKernelRuntime {
         expected_zip_sha256: &str,
         version: &str,
         arch: &str,
+        elevate: bool,
     ) -> Result<(), AppError> {
         let mode = self.mode.clone();
         let store = self.store.clone();
@@ -187,7 +256,7 @@ impl KernelRuntime for WindowsKernelRuntime {
 
         tokio::task::spawn_blocking(move || {
             let sid = format!("install-{}", uuid::Uuid::new_v4().simple());
-            let mut launched = launch_helper(&mode, &store, &sid)?;
+            let mut launched = launch_helper_with_privilege(&mode, &store, &sid, elevate)?;
             let resp = launched.client.send_request(&HelperRequest::InstallCore {
                 zip_path: zip_str,
                 expected_zip_sha256: sha,
@@ -218,9 +287,10 @@ impl KernelRuntime for WindowsKernelRuntime {
         let mode = self.mode.clone();
         let store = self.store.clone();
         let sid = args.session_id.clone();
+        let elevate = args.proxy_mode == ProxyMode::Tun;
 
         let (launched, resp) = tokio::task::spawn_blocking(move || {
-            let mut launched = launch_helper(&mode, &store, &sid)?;
+            let mut launched = launch_helper_with_privilege(&mode, &store, &sid, elevate)?;
             let req = HelperRequest::StartSession {
                 session_id: args.session_id,
                 profile_id: args.profile_id,
@@ -230,6 +300,11 @@ impl KernelRuntime for WindowsKernelRuntime {
                 raw_config_sha256: args.raw_config_sha256,
                 staged_rules: args.staged_rules,
                 preferred_node: args.preferred_node,
+                proxy_mode: args.proxy_mode,
+                routing_mode: args.routing_mode,
+                local_proxy_port: args.local_proxy_port,
+                auto_set_system_proxy: args.auto_set_system_proxy,
+                bypass_local_addresses: args.bypass_local_addresses,
                 test_no_tun: args.test_no_tun,
             };
             let resp = launched.client.send_request(&req)?;
@@ -240,7 +315,7 @@ impl KernelRuntime for WindowsKernelRuntime {
             AppError::new(
                 ErrorCode::Internal,
                 ErrorStage::Launch,
-                "提权启动任务意外中断",
+                "启动会话任务意外中断",
             )
         })??;
 
@@ -252,6 +327,10 @@ impl KernelRuntime for WindowsKernelRuntime {
                 active_node,
                 members,
                 adapter_name,
+                proxy_mode,
+                routing_mode,
+                local_proxy_port,
+                system_proxy_active,
                 stripped_fields,
             } => {
                 let mut slot = self.active_helper.lock().unwrap();
@@ -266,6 +345,10 @@ impl KernelRuntime for WindowsKernelRuntime {
                     active_node,
                     members,
                     adapter_name,
+                    proxy_mode,
+                    routing_mode,
+                    local_proxy_port,
+                    system_proxy_active,
                     stripped_fields,
                 })
             }
@@ -310,6 +393,42 @@ impl KernelRuntime for WindowsKernelRuntime {
         }
     }
 
+    async fn set_routing_mode(
+        &self,
+        session_id: &str,
+        mode: LocalProxyRoutingMode,
+    ) -> Result<LocalProxyRoutingMode, AppError> {
+        let req = HelperRequest::SetRoutingMode {
+            session_id: session_id.to_string(),
+            mode,
+        };
+        match self.send_on_active(session_id, req).await? {
+            HelperResponse::RoutingModeSet { mode, .. } => Ok(mode),
+            HelperResponse::Error { error } => Err(error),
+            _ => Err(AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                "切换分流模式收到非预期响应",
+            )),
+        }
+    }
+
+    async fn set_system_proxy(&self, session_id: &str, enabled: bool) -> Result<bool, AppError> {
+        let req = HelperRequest::SetSystemProxy {
+            session_id: session_id.to_string(),
+            enabled,
+        };
+        match self.send_on_active(session_id, req).await? {
+            HelperResponse::SystemProxyUpdated { enabled, .. } => Ok(enabled),
+            HelperResponse::Error { error } => Err(error),
+            _ => Err(AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                "修改系统代理收到非预期响应",
+            )),
+        }
+    }
+
     async fn probe_nodes(
         &self,
         sid: &str,
@@ -337,40 +456,23 @@ impl KernelRuntime for WindowsKernelRuntime {
     }
 
     async fn query_status(&self, session_id: &str) -> Result<SessionStatusInfo, AppError> {
-        let req = HelperRequest::QueryStatus {
-            session_id: session_id.to_string(),
-        };
-        let resp = self.send_on_active(session_id, req).await?;
-        match resp {
-            HelperResponse::StatusReport {
-                alive,
-                control_api_healthy,
-                active_group,
-                active_node,
-                members,
-                download_bps,
-                upload_bps,
-                elapsed_secs,
-                recent_logs,
-                ..
-            } => Ok(SessionStatusInfo {
-                alive,
-                control_api_healthy,
-                active_group,
-                active_node,
-                members,
-                download_bps,
-                upload_bps,
-                elapsed_secs,
-                recent_logs,
-            }),
-            HelperResponse::Error { error } => Err(error),
-            _ => Err(AppError::new(
-                ErrorCode::ControlApiLost,
-                ErrorStage::ControlApi,
-                "状态查询收到非预期响应",
-            )),
-        }
+        self.status(
+            session_id,
+            HelperRequest::QueryStatus {
+                session_id: session_id.into(),
+            },
+        )
+        .await
+    }
+
+    async fn poll_status(&self, session_id: &str) -> Result<SessionStatusInfo, AppError> {
+        self.status(
+            session_id,
+            HelperRequest::PollStatus {
+                session_id: session_id.into(),
+            },
+        )
+        .await
     }
 
     async fn stop_session(
@@ -437,57 +539,158 @@ impl KernelRuntime for WindowsKernelRuntime {
     }
 
     async fn check_recovery(&self) -> Result<(bool, i64, Vec<RecoveryItem>), AppError> {
-        // Non-elevated quick check: inspect if protected ProgramData\Chengliu\recovery.json exists.
-        let ledger_path = match &self.mode {
+        let now = Utc::now().timestamp_millis();
+        match &self.mode {
             HelperLaunchMode::DirectForTests { protected_root, .. } => {
-                protected_root.join("recovery.json")
+                let ledger_path = protected_root.join("recovery.json");
+                if matches!(ledger_path.try_exists(), Ok(false)) {
+                    return Ok((false, now, Vec::new()));
+                }
+                Ok((
+                    true,
+                    now,
+                    vec![RecoveryItem {
+                        category: "ledger".to_string(),
+                        identifier: "recovery.json".to_string(),
+                        description: "检测到上次异常退出残留的恢复记录，请核对网络与代理状态"
+                            .to_string(),
+                        owned_by_session: true,
+                        modified_externally: false,
+                    }],
+                ))
             }
             HelperLaunchMode::ElevatedUac { .. } => {
+                let mut items = Vec::new();
+                let local_ledger = self.store.root().join("recovery.json");
+                // LocalProxy recovery needs no UAC — recover automatically if an orphan ledger exists.
+                if !matches!(local_ledger.try_exists(), Ok(false))
+                    && self.active_helper.lock().unwrap().is_none()
+                {
+                    let mode = self.mode.clone();
+                    let store = self.store.clone();
+                    let local_res = tokio::task::spawn_blocking(move || {
+                        let sid = format!("local-rec-{}", uuid::Uuid::new_v4().simple());
+                        let mut helper = launch_helper_with_privilege(&mode, &store, &sid, false)?;
+                        helper.client.send_request(&HelperRequest::CheckRecovery)
+                    })
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                    match local_res {
+                        Some(HelperResponse::RecoveryReport { pending: false, .. }) => {}
+                        Some(HelperResponse::RecoveryReport { items: mut rem, .. })
+                            if !rem.is_empty() =>
+                        {
+                            items.append(&mut rem)
+                        }
+                        _ => items.push(RecoveryItem {
+                            category: "system_proxy".to_string(),
+                            identifier: "local-recovery.json".to_string(),
+                            description:
+                                "检测到上次本地代理异常退出残留记录，请核对 Windows 系统代理设置"
+                                    .to_string(),
+                            owned_by_session: true,
+                            modified_externally: false,
+                        }),
+                    }
+                }
+
                 let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
-                PathBuf::from(pd).join("Chengliu").join("recovery.json")
+                let tun_ledger = PathBuf::from(pd).join("Chengliu").join("recovery.json");
+                if !matches!(tun_ledger.try_exists(), Ok(false)) {
+                    items.push(RecoveryItem {
+                        category: "ledger".to_string(),
+                        identifier: "recovery.json".to_string(),
+                        description: "检测到上次 TUN 会话异常退出残留记录，请核对网卡与路由状态"
+                            .to_string(),
+                        owned_by_session: true,
+                        modified_externally: false,
+                    });
+                }
+
+                Ok((!items.is_empty(), now, items))
             }
-        };
-        let now = Utc::now().timestamp_millis();
-        if matches!(ledger_path.try_exists(), Ok(false)) {
-            return Ok((false, now, Vec::new()));
         }
-        Ok((
-            true,
-            now,
-            vec![RecoveryItem {
-                category: "ledger".to_string(),
-                identifier: "recovery.json".to_string(),
-                description: "检测到上次异常退出残留的恢复记录，请核对网卡与路由状态".to_string(),
-                owned_by_session: true,
-                modified_externally: false,
-            }],
-        ))
     }
     async fn verify_recovery(&self) -> Result<(bool, i64, Vec<RecoveryItem>), AppError> {
-        let status = self.check_recovery().await?;
-        if !status.0 {
-            return Ok(status);
-        }
         if self.active_helper.lock().unwrap().is_some() {
             return Err(stale_session());
         }
-        let mode = self.mode.clone();
-        let store = self.store.clone();
-        tokio::task::spawn_blocking(move || {
-            let sid = format!("recovery-{}", uuid::Uuid::new_v4().simple());
-            let mut helper = launch_helper(&mode, &store, &sid)?;
-            match helper.client.send_request(&HelperRequest::CheckRecovery)? {
-                HelperResponse::RecoveryReport {
-                    pending,
-                    checked_at_ms,
-                    items,
-                } => Ok((pending, checked_at_ms, items)),
-                HelperResponse::Error { error } => Err(error),
-                _ => Err(stale_session()),
+        let now = Utc::now().timestamp_millis();
+        match &self.mode {
+            HelperLaunchMode::DirectForTests { protected_root, .. } => {
+                let ledger_path = protected_root.join("recovery.json");
+                if matches!(ledger_path.try_exists(), Ok(false)) {
+                    return Ok((false, now, Vec::new()));
+                }
+                let mode = self.mode.clone();
+                let store = self.store.clone();
+                tokio::task::spawn_blocking(move || {
+                    let sid = format!("recovery-{}", uuid::Uuid::new_v4().simple());
+                    let mut helper = launch_helper_with_privilege(&mode, &store, &sid, false)?;
+                    match helper.client.send_request(&HelperRequest::CheckRecovery)? {
+                        HelperResponse::RecoveryReport {
+                            pending,
+                            checked_at_ms,
+                            items,
+                        } => Ok((pending, checked_at_ms, items)),
+                        HelperResponse::Error { error } => Err(error),
+                        _ => Err(stale_session()),
+                    }
+                })
+                .await
+                .map_err(|_| stale_session())?
             }
-        })
-        .await
-        .map_err(|_| stale_session())?
+            HelperLaunchMode::ElevatedUac { .. } => {
+                let mut all_items = Vec::new();
+                let local_ledger = self.store.root().join("recovery.json");
+                if !matches!(local_ledger.try_exists(), Ok(false)) {
+                    let mode = self.mode.clone();
+                    let store = self.store.clone();
+                    let (_, _, mut local_items) = tokio::task::spawn_blocking(move || {
+                        let sid = format!("recovery-local-{}", uuid::Uuid::new_v4().simple());
+                        let mut helper = launch_helper_with_privilege(&mode, &store, &sid, false)?;
+                        match helper.client.send_request(&HelperRequest::CheckRecovery)? {
+                            HelperResponse::RecoveryReport {
+                                pending,
+                                checked_at_ms,
+                                items,
+                            } => Ok((pending, checked_at_ms, items)),
+                            HelperResponse::Error { error } => Err(error),
+                            _ => Err(stale_session()),
+                        }
+                    })
+                    .await
+                    .map_err(|_| stale_session())??;
+                    all_items.append(&mut local_items);
+                }
+
+                let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+                let tun_ledger = PathBuf::from(pd).join("Chengliu").join("recovery.json");
+                if !matches!(tun_ledger.try_exists(), Ok(false)) {
+                    let mode = self.mode.clone();
+                    let store = self.store.clone();
+                    let (_, _, mut tun_items) = tokio::task::spawn_blocking(move || {
+                        let sid = format!("recovery-tun-{}", uuid::Uuid::new_v4().simple());
+                        let mut helper = launch_helper_with_privilege(&mode, &store, &sid, true)?;
+                        match helper.client.send_request(&HelperRequest::CheckRecovery)? {
+                            HelperResponse::RecoveryReport {
+                                pending,
+                                checked_at_ms,
+                                items,
+                            } => Ok((pending, checked_at_ms, items)),
+                            HelperResponse::Error { error } => Err(error),
+                            _ => Err(stale_session()),
+                        }
+                    })
+                    .await
+                    .map_err(|_| stale_session())??;
+                    all_items.append(&mut tun_items);
+                }
+
+                Ok((!all_items.is_empty(), now, all_items))
+            }
+        }
     }
 }
 
@@ -497,11 +700,17 @@ pub struct FakeKernelRuntime {
     pub fail_check: Mutex<Option<AppError>>,
     pub fail_start: Mutex<Option<AppError>>,
     pub fail_select: Mutex<Option<AppError>>,
+    pub fail_routing_mode: Mutex<Option<AppError>>,
+    pub fail_system_proxy: Mutex<Option<AppError>>,
     pub force_api_lost: Mutex<bool>,
     pub residual_on_stop: Mutex<Vec<RecoveryItem>>,
     pub current_group: Mutex<String>,
     pub current_node: Mutex<String>,
     pub members: Mutex<Vec<String>>,
+    pub current_proxy_mode: Mutex<Option<ProxyMode>>,
+    pub current_routing_mode: Mutex<Option<LocalProxyRoutingMode>>,
+    pub current_local_proxy_port: Mutex<Option<u16>>,
+    pub current_system_proxy_active: Mutex<bool>,
     pub running_session: Mutex<Option<String>>,
     pub start_delay_ms: Mutex<u64>,
     pub probe_results: Mutex<std::collections::HashMap<String, u32>>,
@@ -546,6 +755,7 @@ impl KernelRuntime for FakeKernelRuntime {
         _expected_zip_sha256: &str,
         _version: &str,
         _arch: &str,
+        _elevate: bool,
     ) -> Result<(), AppError> {
         Ok(())
     }
@@ -571,9 +781,18 @@ impl KernelRuntime for FakeKernelRuntime {
             .or_else(|| members.first().cloned())
             .unwrap_or_default();
 
+        let routing_mode = (args.proxy_mode == ProxyMode::LocalProxy).then_some(args.routing_mode);
+        let local_port =
+            (args.proxy_mode == ProxyMode::LocalProxy).then_some(args.local_proxy_port);
+        let sys_proxy = args.proxy_mode == ProxyMode::LocalProxy && args.auto_set_system_proxy;
+
         *self.current_group.lock().unwrap() = group.clone();
         *self.current_node.lock().unwrap() = active.clone();
         *self.members.lock().unwrap() = members.clone();
+        *self.current_proxy_mode.lock().unwrap() = Some(args.proxy_mode);
+        *self.current_routing_mode.lock().unwrap() = routing_mode;
+        *self.current_local_proxy_port.lock().unwrap() = local_port;
+        *self.current_system_proxy_active.lock().unwrap() = sys_proxy;
         *self.running_session.lock().unwrap() = Some(args.session_id.clone());
 
         Ok(StartedSessionInfo {
@@ -582,7 +801,13 @@ impl KernelRuntime for FakeKernelRuntime {
             active_group: group,
             active_node: active,
             members,
-            adapter_name: analyzed.tun_interface_name,
+            adapter_name: (args.proxy_mode == ProxyMode::Tun)
+                .then_some(analyzed.tun_interface_name)
+                .flatten(),
+            proxy_mode: args.proxy_mode,
+            routing_mode,
+            local_proxy_port: local_port,
+            system_proxy_active: sys_proxy,
             stripped_fields: analyzed.stripped_fields,
         })
     }
@@ -619,6 +844,46 @@ impl KernelRuntime for FakeKernelRuntime {
         })
     }
 
+    async fn set_routing_mode(
+        &self,
+        session_id: &str,
+        mode: LocalProxyRoutingMode,
+    ) -> Result<LocalProxyRoutingMode, AppError> {
+        if self.running_session.lock().unwrap().as_deref() != Some(session_id) {
+            return Err(stale_session());
+        }
+        if let Some(err) = self.fail_routing_mode.lock().unwrap().clone() {
+            return Err(err);
+        }
+        if *self.current_proxy_mode.lock().unwrap() != Some(ProxyMode::LocalProxy) {
+            return Err(AppError::new(
+                ErrorCode::ValidationFailed,
+                ErrorStage::ControlApi,
+                "仅本地代理模式支持切换规则与全局模式",
+            ));
+        }
+        *self.current_routing_mode.lock().unwrap() = Some(mode);
+        Ok(mode)
+    }
+
+    async fn set_system_proxy(&self, session_id: &str, enabled: bool) -> Result<bool, AppError> {
+        if self.running_session.lock().unwrap().as_deref() != Some(session_id) {
+            return Err(stale_session());
+        }
+        if let Some(err) = self.fail_system_proxy.lock().unwrap().clone() {
+            return Err(err);
+        }
+        if *self.current_proxy_mode.lock().unwrap() != Some(ProxyMode::LocalProxy) {
+            return Err(AppError::new(
+                ErrorCode::ValidationFailed,
+                ErrorStage::ControlApi,
+                "仅本地代理模式支持开关 Windows 系统代理",
+            ));
+        }
+        *self.current_system_proxy_active.lock().unwrap() = enabled;
+        Ok(enabled)
+    }
+
     async fn probe_nodes(
         &self,
         sid: &str,
@@ -643,6 +908,8 @@ impl KernelRuntime for FakeKernelRuntime {
             active_group: Some(self.current_group.lock().unwrap().clone()),
             active_node: Some(self.current_node.lock().unwrap().clone()),
             members: self.members.lock().unwrap().clone(),
+            routing_mode: *self.current_routing_mode.lock().unwrap(),
+            system_proxy_active: *self.current_system_proxy_active.lock().unwrap(),
             download_bps: if running && !api_lost {
                 Some(1_250_000)
             } else {
@@ -666,6 +933,10 @@ impl KernelRuntime for FakeKernelRuntime {
         let mut run = self.running_session.lock().unwrap();
         if run.as_deref() == Some(session_id) {
             *run = None;
+            *self.current_proxy_mode.lock().unwrap() = None;
+            *self.current_routing_mode.lock().unwrap() = None;
+            *self.current_local_proxy_port.lock().unwrap() = None;
+            *self.current_system_proxy_active.lock().unwrap() = false;
         }
         let residual = self.residual_on_stop.lock().unwrap().clone();
         Ok(StopSessionInfo {

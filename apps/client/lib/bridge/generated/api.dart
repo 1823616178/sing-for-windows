@@ -192,6 +192,12 @@ Future<String> selectNode({
   memberTag: memberTag,
 );
 
+Future<String> setRoutingMode({required String mode}) =>
+    ChengliuRustLib.instance.api.crateApiSetRoutingMode(mode: mode);
+
+Future<String> setSystemProxy({required bool enabled}) =>
+    ChengliuRustLib.instance.api.crateApiSetSystemProxy(enabled: enabled);
+
 Future<String> disconnect({String? sessionId}) =>
     ChengliuRustLib.instance.api.crateApiDisconnect(sessionId: sessionId);
 

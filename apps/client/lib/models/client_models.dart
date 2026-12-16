@@ -1,5 +1,61 @@
 import 'dart:convert';
 
+const int defaultLocalProxyPort = 3067;
+const int minLocalProxyPort = 1024;
+const int maxLocalProxyPort = 65535;
+
+enum ProxyMode {
+  localProxy,
+  tun;
+
+  static ProxyMode fromWire(String value) => switch (value) {
+    'tun' => tun,
+    'local_proxy' => localProxy,
+    _ => localProxy,
+  };
+
+  String get wire => switch (this) {
+    localProxy => 'local_proxy',
+    tun => 'tun',
+  };
+
+  String get label => switch (this) {
+    localProxy => '本地代理',
+    tun => 'TUN 虚拟网卡',
+  };
+
+  String get shortLabel => switch (this) {
+    localProxy => '本地代理',
+    tun => 'TUN',
+  };
+}
+
+enum LocalProxyRoutingMode {
+  rule,
+  global;
+
+  static LocalProxyRoutingMode fromWire(String value) => switch (value) {
+    'global' => global,
+    'rule' => rule,
+    _ => rule,
+  };
+
+  String get wire => switch (this) {
+    rule => 'rule',
+    global => 'global',
+  };
+
+  String get label => switch (this) {
+    rule => '规则模式',
+    global => '全局模式',
+  };
+
+  String get shortLabel => switch (this) {
+    rule => '规则',
+    global => '全局',
+  };
+}
+
 enum ConnectionPhase {
   missingCore,
   missingProfile,
@@ -538,6 +594,11 @@ class UserPreferences {
     this.closeNoticeShown = false,
     this.portalAutoSave = false,
     this.autoReconnect = false,
+    this.proxyMode = ProxyMode.localProxy,
+    this.localProxyRoutingMode = LocalProxyRoutingMode.rule,
+    this.localProxyPort = defaultLocalProxyPort,
+    this.autoSetSystemProxy = true,
+    this.bypassLocalAddresses = true,
   });
 
   final bool highContrast;
@@ -547,6 +608,11 @@ class UserPreferences {
   final bool closeNoticeShown;
   final bool portalAutoSave;
   final bool autoReconnect;
+  final ProxyMode proxyMode;
+  final LocalProxyRoutingMode localProxyRoutingMode;
+  final int localProxyPort;
+  final bool autoSetSystemProxy;
+  final bool bypassLocalAddresses;
 
   UserPreferences copyWith({
     bool? highContrast,
@@ -556,6 +622,11 @@ class UserPreferences {
     bool? closeNoticeShown,
     bool? portalAutoSave,
     bool? autoReconnect,
+    ProxyMode? proxyMode,
+    LocalProxyRoutingMode? localProxyRoutingMode,
+    int? localProxyPort,
+    bool? autoSetSystemProxy,
+    bool? bypassLocalAddresses,
   }) => UserPreferences(
     highContrast: highContrast ?? this.highContrast,
     sidebarWidth: sidebarWidth ?? this.sidebarWidth,
@@ -564,6 +635,11 @@ class UserPreferences {
     closeNoticeShown: closeNoticeShown ?? this.closeNoticeShown,
     portalAutoSave: portalAutoSave ?? this.portalAutoSave,
     autoReconnect: autoReconnect ?? this.autoReconnect,
+    proxyMode: proxyMode ?? this.proxyMode,
+    localProxyRoutingMode: localProxyRoutingMode ?? this.localProxyRoutingMode,
+    localProxyPort: localProxyPort ?? this.localProxyPort,
+    autoSetSystemProxy: autoSetSystemProxy ?? this.autoSetSystemProxy,
+    bypassLocalAddresses: bypassLocalAddresses ?? this.bypassLocalAddresses,
   );
 
   Map<String, dynamic> toJson() => {
@@ -574,6 +650,11 @@ class UserPreferences {
     'close_notice_shown': closeNoticeShown,
     'portal_auto_save': portalAutoSave,
     'auto_reconnect': autoReconnect,
+    'proxy_mode': proxyMode.wire,
+    'local_proxy_routing_mode': localProxyRoutingMode.wire,
+    'local_proxy_port': localProxyPort,
+    'auto_set_system_proxy': autoSetSystemProxy,
+    'bypass_local_addresses': bypassLocalAddresses,
   };
 
   factory UserPreferences.fromJson(Map<String, dynamic> j) => UserPreferences(
@@ -584,12 +665,21 @@ class UserPreferences {
     closeNoticeShown: (j['close_notice_shown'] as bool?) ?? false,
     portalAutoSave: (j['portal_auto_save'] as bool?) ?? false,
     autoReconnect: (j['auto_reconnect'] as bool?) ?? false,
+    proxyMode: ProxyMode.fromWire((j['proxy_mode'] as String?) ?? 'local_proxy'),
+    localProxyRoutingMode: LocalProxyRoutingMode.fromWire(
+      (j['local_proxy_routing_mode'] as String?) ?? 'rule',
+    ),
+    localProxyPort:
+        (j['local_proxy_port'] as num?)?.toInt() ?? defaultLocalProxyPort,
+    autoSetSystemProxy: (j['auto_set_system_proxy'] as bool?) ?? true,
+    bypassLocalAddresses: (j['bypass_local_addresses'] as bool?) ?? true,
   );
 }
 
 class PlatformCapabilities {
   const PlatformCapabilities({
     this.supportsTun = true,
+    this.supportsLocalProxy = true,
     this.supportsLiveSelect = true,
     this.supportsTraffic = true,
     this.canInstallCore = true,
@@ -597,6 +687,7 @@ class PlatformCapabilities {
   });
 
   final bool supportsTun;
+  final bool supportsLocalProxy;
   final bool supportsLiveSelect;
   final bool supportsTraffic;
   final bool canInstallCore;
@@ -605,6 +696,7 @@ class PlatformCapabilities {
   factory PlatformCapabilities.fromJson(Map<String, dynamic> j) =>
       PlatformCapabilities(
         supportsTun: (j['supports_tun'] as bool?) ?? true,
+        supportsLocalProxy: (j['supports_local_proxy'] as bool?) ?? true,
         supportsLiveSelect: (j['supports_live_select'] as bool?) ?? true,
         supportsTraffic: (j['supports_traffic'] as bool?) ?? true,
         canInstallCore: (j['can_install_core'] as bool?) ?? true,
@@ -626,6 +718,10 @@ class AppSnapshot {
     this.activeGroup,
     this.activeNode,
     this.preferredNode,
+    this.activeProxyMode,
+    this.activeRoutingMode,
+    this.activeLocalProxyPort,
+    this.systemProxyActive = false,
     required this.controlApiHealthy,
     this.connectedSinceMs,
     required this.elapsedSecs,
@@ -652,6 +748,10 @@ class AppSnapshot {
   final String? activeGroup;
   final String? activeNode;
   final String? preferredNode;
+  final ProxyMode? activeProxyMode;
+  final LocalProxyRoutingMode? activeRoutingMode;
+  final int? activeLocalProxyPort;
+  final bool systemProxyActive;
   final bool controlApiHealthy;
   final int? connectedSinceMs;
   final int elapsedSecs;
@@ -664,6 +764,22 @@ class AppSnapshot {
   final int? recoveryCheckedAtMs;
   final UserPreferences preferences;
   final PlatformCapabilities capabilities;
+
+  ProxyMode get effectiveProxyMode =>
+      activeProxyMode ??
+      (capabilities.supportsLocalProxy ? preferences.proxyMode : ProxyMode.tun);
+
+  LocalProxyRoutingMode get effectiveRoutingMode =>
+      activeRoutingMode ?? preferences.localProxyRoutingMode;
+
+  int get effectiveLocalProxyPort =>
+      activeLocalProxyPort ?? preferences.localProxyPort;
+
+  String get modeBadgeText => switch (effectiveProxyMode) {
+    ProxyMode.tun => 'TUN 虚拟网卡',
+    ProxyMode.localProxy =>
+      '本地代理 · ${effectiveRoutingMode.shortLabel} :$effectiveLocalProxyPort',
+  };
 
   ProfileSummary? get portalProfile {
     final profile = savedProfile;
@@ -715,6 +831,10 @@ class AppSnapshot {
     activeGroup: activeGroup,
     activeNode: activeNode,
     preferredNode: preferredNode,
+    activeProxyMode: activeProxyMode,
+    activeRoutingMode: activeRoutingMode,
+    activeLocalProxyPort: activeLocalProxyPort,
+    systemProxyActive: systemProxyActive,
     controlApiHealthy: controlApiHealthy,
     connectedSinceMs: connectedSinceMs,
     elapsedSecs: elapsedSecs ?? this.elapsedSecs,
@@ -748,6 +868,14 @@ class AppSnapshot {
     activeGroup: j['active_group'] as String?,
     activeNode: j['active_node'] as String?,
     preferredNode: j['preferred_node'] as String?,
+    activeProxyMode: j['active_proxy_mode'] is String
+        ? ProxyMode.fromWire(j['active_proxy_mode'] as String)
+        : null,
+    activeRoutingMode: j['active_routing_mode'] is String
+        ? LocalProxyRoutingMode.fromWire(j['active_routing_mode'] as String)
+        : null,
+    activeLocalProxyPort: (j['active_local_proxy_port'] as num?)?.toInt(),
+    systemProxyActive: (j['system_proxy_active'] as bool?) ?? false,
     controlApiHealthy: (j['control_api_healthy'] as bool?) ?? false,
     connectedSinceMs: (j['connected_since_ms'] as num?)?.toInt(),
     elapsedSecs: (j['elapsed_secs'] as num?)?.toInt() ?? 0,

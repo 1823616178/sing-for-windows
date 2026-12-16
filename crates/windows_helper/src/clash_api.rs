@@ -1,4 +1,4 @@
-use chengliu_contract::{AppError, ErrorCode, ErrorStage};
+use chengliu_contract::{AppError, ErrorCode, ErrorStage, LocalProxyRoutingMode};
 use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Deserialize;
@@ -252,6 +252,88 @@ impl ClashApiClient {
             ));
         }
         Ok(after)
+    }
+
+    /// Read active Clash routing mode via `GET /configs`.
+    pub async fn get_mode(&self) -> Result<Option<LocalProxyRoutingMode>, AppError> {
+        #[derive(Deserialize)]
+        struct ConfigsResponse {
+            #[serde(default)]
+            mode: Option<String>,
+        }
+        let url = format!("{}/configs", self.base_url);
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.secret)
+            .send()
+            .await
+            .map_err(|_| {
+                AppError::new(
+                    ErrorCode::ControlApiLost,
+                    ErrorStage::ControlApi,
+                    "读取内核代理模式失败",
+                )
+                .retryable(true)
+            })?;
+        if !resp.status().is_success() {
+            return Err(AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                format!("控制接口 /configs 返回异常状态码 ({})", resp.status().as_u16()),
+            ));
+        }
+        let parsed: ConfigsResponse = resp.json().await.map_err(|_| {
+            AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                "控制接口 /configs 响应格式无效",
+            )
+        })?;
+        Ok(parsed
+            .mode
+            .as_deref()
+            .and_then(LocalProxyRoutingMode::from_clash_mode))
+    }
+
+    /// Switch Clash routing mode (`rule` / `global`) via `PATCH /configs` and read back to confirm.
+    pub async fn set_mode(
+        &self,
+        mode: LocalProxyRoutingMode,
+    ) -> Result<LocalProxyRoutingMode, AppError> {
+        let url = format!("{}/configs", self.base_url);
+        let body = serde_json::json!({ "mode": mode.as_clash_mode() });
+        let resp = self
+            .http
+            .patch(&url)
+            .bearer_auth(&self.secret)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| {
+                AppError::new(
+                    ErrorCode::ControlApiLost,
+                    ErrorStage::ControlApi,
+                    "发送代理分流模式切换请求失败",
+                )
+                .retryable(true)
+            })?;
+        if !resp.status().is_success() {
+            return Err(AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                format!("代理分流模式切换被内核拒绝 ({})", resp.status().as_u16()),
+            ));
+        }
+        let after = self.get_mode().await?;
+        if after != Some(mode) {
+            return Err(AppError::new(
+                ErrorCode::ControlApiLost,
+                ErrorStage::ControlApi,
+                "内核回读的分流模式与目标不一致",
+            ));
+        }
+        Ok(mode)
     }
 
     /// Spawn a background task streaming `GET /traffic` into `LiveTrafficState`.

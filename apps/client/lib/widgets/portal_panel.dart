@@ -407,6 +407,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                                       controller,
                                       server: n.serverId,
                                       host: profile.sourceHost,
+                                      hostIsHttp: profile.sourceIsHttp,
                                     ),
                             ),
                             const SizedBox(width: 6),

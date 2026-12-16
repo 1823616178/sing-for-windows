@@ -26,6 +26,23 @@ impl HelperController {
 
         let sess = self.active.take().unwrap();
         let _ = sess.traffic_shutdown.send(true);
+
+        // Restore Windows system proxy BEFORE stopping sing-box so browsers stop sending
+        // traffic to the closing loopback port immediately.
+        let mut residual_items = Vec::new();
+        if let Some(ref applied) = sess.ledger.system_proxy {
+            if SystemProxyManager::windows().restore(applied).is_err() {
+                residual_items.push(RecoveryItem {
+                    category: "system_proxy".to_string(),
+                    identifier: applied.proxy_server.clone(),
+                    description: "断开时未能自动恢复 Windows 系统代理，请核查系统代理设置"
+                        .to_string(),
+                    owned_by_session: true,
+                    modified_externally: false,
+                });
+            }
+        }
+
         let graceful = sess.process.stop(GRACEFUL_STOP_TIMEOUT);
 
         // Promptly remove plaintext runtime config & session directory.
@@ -33,14 +50,9 @@ impl HelperController {
         remove_dir_forcing_writable(&sess.session_dir);
 
         // Give Windows a brief moment to tear down Wintun interface after kernel exit.
-        if !sess.test_no_tun {
+        if sess.proxy_mode == ProxyMode::Tun && !sess.test_no_tun {
             std::thread::sleep(Duration::from_millis(350));
-        }
-
-        let residual_items = if sess.test_no_tun {
-            Vec::new()
-        } else {
-            verify_network_restored(
+            let mut tun_res = verify_network_restored(
                 &sess.baseline,
                 sess.adapter_name.as_deref(),
                 sess.adapter_luid,
@@ -53,10 +65,10 @@ impl HelperController {
                     owned_by_session: false,
                     modified_externally: false,
                 }]
-            })
-        };
+            });
+            residual_items.append(&mut tun_res);
+        }
 
-        let mut residual_items = residual_items;
         if sess.session_dir.try_exists().unwrap_or(true)
             || (residual_items.is_empty() && self.remove_ledger().is_err())
         {
@@ -133,19 +145,35 @@ impl HelperController {
         if sdir != Path::new(&ledger.session_dir) || reject_reparse_points(&sdir).is_err() {
             return unknown();
         }
+        // Restore network access even if a locked file prevents directory cleanup.
+        let mut items = Vec::new();
+        if let Some(ref applied) = ledger.system_proxy {
+            if SystemProxyManager::windows().restore(applied).is_err() {
+                items.push(RecoveryItem {
+                    category: "system_proxy".into(),
+                    identifier: applied.proxy_server.clone(),
+                    description: "未能恢复 Windows 系统代理，请重新检查".into(),
+                    owned_by_session: true,
+                    modified_externally: false,
+                });
+            }
+        }
         if sdir.exists() {
             remove_dir_forcing_writable(&sdir);
         }
         if sdir.try_exists().unwrap_or(true) {
             return unknown();
         }
-        let Ok(items) = verify_network_restored(
-            &NetworkBaseline::default(),
-            ledger.adapter_name.as_deref(),
-            ledger.adapter_luid,
-        ) else {
-            return unknown();
-        };
+        if ledger.proxy_mode == ProxyMode::Tun {
+            let Ok(mut net_items) = verify_network_restored(
+                &NetworkBaseline::default(),
+                ledger.adapter_name.as_deref(),
+                ledger.adapter_luid,
+            ) else {
+                return unknown();
+            };
+            items.append(&mut net_items);
+        }
         if items.is_empty() && self.remove_ledger().is_err() {
             return unknown();
         }
@@ -157,21 +185,7 @@ impl HelperController {
     }
 
     pub(super) fn write_ledger(&self, ledger: &RecoveryLedger) -> Result<(), AppError> {
-        use std::io::Write;
-        let persist = || -> std::io::Result<()> {
-            let mut tmp = tempfile::NamedTempFile::new_in(&self.protected_root)?;
-            tmp.write_all(&serde_json::to_vec_pretty(ledger)?)?;
-            tmp.as_file().sync_all()?;
-            tmp.persist(self.ledger_path())?;
-            Ok(())
-        };
-        persist().map_err(|_| {
-            AppError::new(
-                ErrorCode::Storage,
-                ErrorStage::Recovery,
-                "无法原子更新恢复记录",
-            )
-        })
+        persist_ledger(&self.protected_root, ledger)
     }
 
     pub(super) fn remove_ledger(&self) -> std::io::Result<()> {
@@ -183,9 +197,37 @@ impl HelperController {
     }
 }
 
+pub(super) fn persist_ledger(root: &Path, ledger: &RecoveryLedger) -> Result<(), AppError> {
+    use std::io::Write;
+    let persist = || -> std::io::Result<()> {
+        let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+        tmp.write_all(&serde_json::to_vec_pretty(ledger)?)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(root.join("recovery.json"))?;
+        Ok(())
+    };
+    persist().map_err(|_| {
+        AppError::new(
+            ErrorCode::Storage,
+            ErrorStage::Recovery,
+            "无法原子更新恢复记录",
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_ledger_requires_tun_verification() {
+        let old = serde_json::json!({"session_id":"s","profile_id":"p","revision":1,
+            "kernel_pid":0,"adapter_name":"ChengliuTun","adapter_luid":123,
+            "session_dir":"sessions/s","started_at_ms":0});
+        let ledger: RecoveryLedger = serde_json::from_value(old).unwrap();
+        assert_eq!(ledger.proxy_mode, ProxyMode::Tun);
+        assert!(ledger.system_proxy.is_none());
+    }
 
     #[test]
     fn recovery_does_not_discard_unreadable_ledger() {

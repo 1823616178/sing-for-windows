@@ -1,12 +1,14 @@
-use crate::clash_api::{ClashApiClient, LiveTrafficState};
+use crate::clash_api::{ClashApiClient, LiveTrafficState, SelectorSnapshot};
 use crate::win_job::ManagedKernelProcess;
 use crate::win_net::{
     capture_network_baseline, check_tun_ready, verify_loopback_tcp_port_owner,
     verify_network_restored, NetworkBaseline,
 };
+use crate::win_proxy::{AppliedSystemProxy, SystemProxyManager};
 use crate::win_sec::reject_reparse_points;
 use chengliu_contract::{
-    AppError, ErrorCode, ErrorStage, HelperRequest, HelperResponse, RecoveryItem, StagedRuleFile,
+    AppError, ErrorCode, ErrorStage, HelperRequest, HelperResponse, LocalProxyRoutingMode,
+    ProxyMode, RecoveryItem, StagedRuleFile, MIN_LOCAL_PROXY_PORT,
 };
 use chengliu_core_dist::{
     manifest_for, run_kernel_check, sha256_file, verify_and_extract_zip, verify_installed_binary,
@@ -34,23 +36,51 @@ struct RecoveryLedger {
     profile_id: String,
     revision: u64,
     kernel_pid: u32,
+    // Ledgers predating dual-mode support always came from TUN sessions.
+    #[serde(default = "legacy_tun_mode")]
+    proxy_mode: ProxyMode,
     adapter_name: Option<String>,
     adapter_luid: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    system_proxy: Option<AppliedSystemProxy>,
     session_dir: String,
     started_at_ms: i64,
+}
+
+fn legacy_tun_mode() -> ProxyMode {
+    ProxyMode::Tun
+}
+
+impl RecoveryLedger {
+    fn set_proxy(&mut self, root: &Path, target: Option<(u16, bool)>) -> Result<(), AppError> {
+        let mut next = self.clone();
+        SystemProxyManager::windows().set(&mut self.system_proxy, target, |record| {
+            next.system_proxy = record.cloned();
+            recovery::persist_ledger(root, &next)
+        })
+    }
 }
 
 struct ActiveSession {
     _lease: fs::File,
     session_id: String,
     selector_tag: String,
+    selector: Option<SelectorSnapshot>,
+    selector_checked: Instant,
+    proxy_checked: Instant,
     api_port: u16,
     probe_members: Vec<String>,
+    proxy_mode: ProxyMode,
+    routing_mode: Option<LocalProxyRoutingMode>,
+    local_proxy_port: Option<u16>,
+    bypass_local_addresses: bool,
+    system_proxy_active: bool,
     adapter_name: Option<String>,
     adapter_luid: Option<u64>,
     test_no_tun: bool,
     session_dir: PathBuf,
     runtime_config_path: PathBuf,
+    ledger: RecoveryLedger,
     baseline: NetworkBaseline,
     process: ManagedKernelProcess,
     clash: ClashApiClient,
@@ -113,6 +143,7 @@ impl HelperController {
     }
 
     async fn dispatch(&mut self, req: HelperRequest) -> Result<HelperResponse, AppError> {
+        let polling = matches!(req, HelperRequest::PollStatus { .. });
         match req {
             HelperRequest::Handshake { .. } => Err(AppError::new(
                 ErrorCode::IpcAuthFailed,
@@ -166,6 +197,11 @@ impl HelperController {
                 raw_config_sha256,
                 staged_rules,
                 preferred_node,
+                proxy_mode,
+                routing_mode,
+                local_proxy_port,
+                auto_set_system_proxy,
+                bypass_local_addresses,
                 test_no_tun,
             } => {
                 self.start_session(
@@ -177,6 +213,11 @@ impl HelperController {
                     raw_config_sha256,
                     staged_rules,
                     preferred_node,
+                    proxy_mode,
+                    routing_mode,
+                    local_proxy_port,
+                    auto_set_system_proxy,
+                    bypass_local_addresses,
                     test_no_tun,
                 )
                 .await
@@ -186,7 +227,7 @@ impl HelperController {
                 group_tag,
                 member_tag,
             } => {
-                let sess = self.active.as_ref().ok_or_else(|| {
+                let sess = self.active.as_mut().ok_or_else(|| {
                     AppError::new(
                         ErrorCode::ControlApiLost,
                         ErrorStage::ControlApi,
@@ -208,11 +249,101 @@ impl HelperController {
                     ));
                 }
                 let snap = sess.clash.select_member(&group_tag, &member_tag).await?;
+                sess.selector = Some(snap.clone());
+                sess.selector_checked = Instant::now();
                 Ok(HelperResponse::NodeSelected {
                     session_id,
                     group_tag: snap.group_tag,
                     active_node: snap.active_node,
                     members: snap.members,
+                })
+            }
+            HelperRequest::SetRoutingMode { session_id, mode } => {
+                let sess = self.active.as_mut().ok_or_else(|| {
+                    AppError::new(
+                        ErrorCode::ControlApiLost,
+                        ErrorStage::ControlApi,
+                        "当前没有活动连接会话",
+                    )
+                })?;
+                if sess.session_id != session_id || !sess.process.is_alive() {
+                    return Err(AppError::new(
+                        ErrorCode::OperationCancelled,
+                        ErrorStage::ControlApi,
+                        "会话已过期，无法切换分流模式",
+                    ));
+                }
+                if sess.proxy_mode != ProxyMode::LocalProxy {
+                    return Err(AppError::new(
+                        ErrorCode::ValidationFailed,
+                        ErrorStage::ControlApi,
+                        "仅本地代理模式支持切换规则与全局模式",
+                    ));
+                }
+                if !verify_loopback_tcp_port_owner(sess.api_port, sess.process.pid())? {
+                    return Err(AppError::new(
+                        ErrorCode::ControlApiLost,
+                        ErrorStage::ControlApi,
+                        "无法核实内核控制端口归属",
+                    ));
+                }
+                let confirmed = sess.clash.set_mode(mode).await?;
+                sess.routing_mode = Some(confirmed);
+                Ok(HelperResponse::RoutingModeSet {
+                    session_id,
+                    mode: confirmed,
+                })
+            }
+            HelperRequest::SetSystemProxy {
+                session_id,
+                enabled,
+            } => {
+                let sess = self.active.as_mut().ok_or_else(|| {
+                    AppError::new(
+                        ErrorCode::ControlApiLost,
+                        ErrorStage::ControlApi,
+                        "当前没有活动连接会话",
+                    )
+                })?;
+                if sess.session_id != session_id || !sess.process.is_alive() {
+                    return Err(AppError::new(
+                        ErrorCode::OperationCancelled,
+                        ErrorStage::ControlApi,
+                        "会话已过期，无法修改系统代理",
+                    ));
+                }
+                if sess.proxy_mode != ProxyMode::LocalProxy {
+                    return Err(AppError::new(
+                        ErrorCode::ValidationFailed,
+                        ErrorStage::ControlApi,
+                        "仅本地代理模式支持开关 Windows 系统代理",
+                    ));
+                }
+                let port = sess.local_proxy_port.ok_or_else(|| {
+                    AppError::new(
+                        ErrorCode::Internal,
+                        ErrorStage::ControlApi,
+                        "当前本地代理端口不可用",
+                    )
+                })?;
+
+                if !sess.test_no_tun {
+                    if enabled && !verify_loopback_tcp_port_owner(port, sess.process.pid())? {
+                        return Err(AppError::new(
+                            ErrorCode::PortConflict,
+                            ErrorStage::ControlApi,
+                            "无法核实本地代理端口归属",
+                        ));
+                    }
+                    sess.ledger.set_proxy(
+                        &self.protected_root,
+                        enabled.then_some((port, sess.bypass_local_addresses)),
+                    )?;
+                }
+                sess.system_proxy_active = enabled;
+                Ok(HelperResponse::SystemProxyUpdated {
+                    session_id,
+                    enabled,
                 })
             }
             HelperRequest::ProbeNodes {
@@ -253,8 +384,9 @@ impl HelperController {
                 .await;
                 Ok(HelperResponse::NodeDelays { session_id, delays })
             }
-            HelperRequest::QueryStatus { session_id } => {
-                let sess = self.active.as_ref().ok_or_else(|| {
+            HelperRequest::PollStatus { session_id }
+            | HelperRequest::QueryStatus { session_id } => {
+                let sess = self.active.as_mut().ok_or_else(|| {
                     AppError::new(
                         ErrorCode::ControlApiLost,
                         ErrorStage::ControlApi,
@@ -270,20 +402,46 @@ impl HelperController {
                 }
                 let alive = sess.process.is_alive();
                 let logs = sess.process.drain_logs();
-                let selector = if alive {
-                    sess.clash.get_selector(&sess.selector_tag).await.ok()
-                } else {
-                    None
-                };
+                // Keep process and traffic checks at 1 Hz. Explicit queries always
+                // refresh, and a lost control API is retried on each heartbeat.
+                let refresh = !polling || sess.selector.is_none();
+                if alive && (refresh || sess.selector_checked.elapsed() >= Duration::from_secs(3)) {
+                    sess.selector = sess.clash.get_selector(&sess.selector_tag).await.ok();
+                    sess.selector_checked = Instant::now();
+                }
+                let selector = sess.selector.as_ref().filter(|_| alive);
                 let api_ok = selector.is_some();
+                if alive
+                    && sess.proxy_mode == ProxyMode::LocalProxy
+                    && (refresh || sess.proxy_checked.elapsed() >= Duration::from_secs(5))
+                {
+                    if api_ok {
+                        if let Ok(Some(mode)) = sess.clash.get_mode().await {
+                            sess.routing_mode = Some(mode);
+                        }
+                    }
+                    if !sess.test_no_tun {
+                        sess.system_proxy_active = match &sess.ledger.system_proxy {
+                            Some(applied) => SystemProxyManager::windows()
+                                .active(applied)
+                                .unwrap_or(sess.system_proxy_active),
+                            None => false,
+                        };
+                    }
+                    sess.proxy_checked = Instant::now();
+                }
+                let routing_mode = sess.routing_mode;
+                let system_proxy_active = sess.system_proxy_active;
                 let traffic_ok = api_ok && sess.traffic.healthy.load(Ordering::SeqCst);
                 Ok(HelperResponse::StatusReport {
                     session_id,
                     alive,
                     control_api_healthy: api_ok,
-                    active_group: selector.as_ref().map(|s| s.group_tag.clone()),
-                    active_node: selector.as_ref().map(|s| s.active_node.clone()),
-                    members: selector.map(|s| s.members).unwrap_or_default(),
+                    active_group: selector.map(|s| s.group_tag.clone()),
+                    active_node: selector.map(|s| s.active_node.clone()),
+                    members: selector.map(|s| s.members.clone()).unwrap_or_default(),
+                    routing_mode,
+                    system_proxy_active,
                     download_bps: traffic_ok
                         .then(|| sess.traffic.download_bps.load(Ordering::SeqCst)),
                     upload_bps: traffic_ok.then(|| sess.traffic.upload_bps.load(Ordering::SeqCst)),

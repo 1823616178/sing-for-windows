@@ -99,34 +99,55 @@ impl AppService {
         let (kernel_check_passed, kernel_check_message) = if core_verified {
             let check_dir = self.store.staging_dir().join("check");
             let _ = fs::create_dir_all(&check_dir);
-            let check_cfg_path = check_dir.join(format!("check-{}.json", Uuid::new_v4().simple()));
-            let check_cache = check_cfg_path.with_extension("db");
-            let mat = materialize_runtime_config(
-                &analyzed,
-                &RuntimeMaterializePlan {
-                    rule_local_paths,
-                    cache_db_path: check_cache.to_string_lossy().into_owned(),
-                    clash_api_port: 19099,
+            let plans = [
+                RuntimeMaterializePlan {
+                    rule_local_paths: rule_local_paths.clone(),
+                    cache_db_path: check_dir
+                        .join(format!("check-local-{}.db", Uuid::new_v4().simple()))
+                        .to_string_lossy()
+                        .into_owned(),
+                    clash_api_port: 19098,
                     clash_api_secret: "00000000000000000000000000000000".to_string(),
                     preferred_node: analyzed.default_node.clone(),
+                    proxy_mode: ProxyMode::LocalProxy,
+                    routing_mode: LocalProxyRoutingMode::Global,
+                    local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                     tun_interface_override: None,
                     test_no_tun: self.cfg.test_no_tun,
                 },
-            )?;
-            fs::write(&check_cfg_path, mat.json_text.as_bytes()).map_err(|_| {
-                AppError::new(
-                    ErrorCode::Storage,
-                    ErrorStage::Check,
-                    "无法写入待检查配置副本",
-                )
-            })?;
-            let check_res = self.runtime.check_config(&exe_path, &check_cfg_path).await;
-            let _ = fs::remove_file(&check_cfg_path);
-            let _ = fs::remove_file(&check_cache);
-            match check_res {
-                Ok(()) => (true, "内核 check 已通过".to_string()),
-                Err(e) => return Err(e),
+                RuntimeMaterializePlan {
+                    rule_local_paths,
+                    cache_db_path: check_dir
+                        .join(format!("check-tun-{}.db", Uuid::new_v4().simple()))
+                        .to_string_lossy()
+                        .into_owned(),
+                    clash_api_port: 19099,
+                    clash_api_secret: "00000000000000000000000000000000".to_string(),
+                    preferred_node: analyzed.default_node.clone(),
+                    proxy_mode: ProxyMode::Tun,
+                    routing_mode: LocalProxyRoutingMode::Rule,
+                    local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
+                    tun_interface_override: None,
+                    test_no_tun: self.cfg.test_no_tun,
+                },
+            ];
+            for plan in &plans {
+                let check_cfg_path =
+                    check_dir.join(format!("check-{}.json", Uuid::new_v4().simple()));
+                let mat = materialize_runtime_config(&analyzed, plan)?;
+                fs::write(&check_cfg_path, mat.json_text.as_bytes()).map_err(|_| {
+                    AppError::new(
+                        ErrorCode::Storage,
+                        ErrorStage::Check,
+                        "无法写入待检查配置副本",
+                    )
+                })?;
+                let check_res = self.runtime.check_config(&exe_path, &check_cfg_path).await;
+                let _ = fs::remove_file(&check_cfg_path);
+                let _ = fs::remove_file(&plan.cache_db_path);
+                check_res?;
             }
+            (true, "内核 check 已通过（兼容本地代理与 TUN 模式）".to_string())
         } else {
             (
                 false,

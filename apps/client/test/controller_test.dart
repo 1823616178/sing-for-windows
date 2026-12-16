@@ -10,7 +10,58 @@ class EventBackend extends FakeClientBackend {
   Stream<Map<String, dynamic>> subscribeEvents() => stream.stream;
 }
 
+class PendingModeBackend extends EventBackend {
+  bool starting = false;
+
+  @override
+  Future<String> connect(String profileId, int expectedRevision) async {
+    starting = true;
+    return 'pending-mode';
+  }
+
+  @override
+  Future<AppSnapshot> getSnapshot() async {
+    if (!starting) return super.getSnapshot();
+    return FakeClientBackend.createSampleConnectedSnapshot(
+      phase: ConnectionPhase.awaitingElevation,
+      preferences: const UserPreferences(proxyMode: ProxyMode.tun),
+    ).copyWith(seq: 20);
+  }
+}
+
 void main() {
+  for (final result in ['disconnected', 'recovery_pending', 'connected']) {
+    test('Delayed mode switch result: $result', () async {
+      final backend = PendingModeBackend();
+      final controller = ClientController(backend);
+      addTearDown(backend.stream.close);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.switchProxyModeAndReconnect(ProxyMode.tun);
+      expect(
+        controller.currentSnapshot.phase,
+        ConnectionPhase.awaitingElevation,
+      );
+      backend.stream.add({
+        'kind': 'snapshot',
+        'seq': 21,
+        'snapshot': {
+          'seq': 21,
+          'phase': result,
+          'core': {'verified': true},
+          'active_profile_id': 'prf-daily',
+          'profiles': [
+            {'id': 'prf-daily', 'revision': 3, 'can_activate': true},
+          ],
+          'preferences': {'proxy_mode': 'tun'},
+        },
+      });
+      expect(controller.modeRestore != null, result == 'disconnected');
+      controller.dismissModeRestore();
+      expect(controller.modeRestore != null, isFalse);
+    });
+  }
+
   for (final mode in [
     'success',
     'cancel',

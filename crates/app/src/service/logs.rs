@@ -6,6 +6,9 @@ pub(super) enum Diagnostic {
     Message(&'static str),
     StartFailure(ErrorStage, ErrorCode),
     SwitchFailure(ErrorCode),
+    RoutingModeChanged(LocalProxyRoutingMode),
+    RoutingModeFailure(ErrorCode),
+    SystemProxyFailure(ErrorCode),
     Saved(u64),
     RolledBack(u64),
     Rules(u32, u32, bool),
@@ -24,6 +27,12 @@ impl Diagnostic {
             Self::Message(s) => s.into(),
             Self::StartFailure(stage, code) => format!("启动失败（{stage:?} / {code:?}）"),
             Self::SwitchFailure(code) => format!("切换节点失败（{code:?}）"),
+            Self::RoutingModeChanged(mode) => match mode {
+                LocalProxyRoutingMode::Rule => "本地代理已切换为规则模式并回读核实".into(),
+                LocalProxyRoutingMode::Global => "本地代理已切换为全局模式并回读核实".into(),
+            },
+            Self::RoutingModeFailure(code) => format!("切换分流模式失败（{code:?}）"),
+            Self::SystemProxyFailure(code) => format!("更新 Windows 系统代理失败（{code:?}）"),
             Self::Saved(rev) => format!("已保存配置（版本 {rev}）"),
             Self::RolledBack(rev) => format!("已恢复至上一成功版本（版本 {rev}）"),
             Self::Rules(n, total, passed) => format!(

@@ -14,6 +14,22 @@ class ProgressBannerState {
   final double? progress;
 }
 
+typedef ModeRestore = ({
+  String profileId,
+  int revision,
+  ProxyMode mode,
+  LocalProxyRoutingMode routing,
+});
+
+bool _canStartMode(AppSnapshot snap, ModeRestore previous) =>
+    (snap.phase == ConnectionPhase.disconnected ||
+        snap.phase == ConnectionPhase.failed) &&
+    snap.sessionId == null &&
+    snap.operationId == null &&
+    snap.recoveryItems.isEmpty &&
+    snap.savedProfile?.id == previous.profileId &&
+    snap.savedProfile?.revision == previous.revision;
+
 class ClientUiState {
   const ClientUiState({
     required this.snapshot,
@@ -29,6 +45,7 @@ class ClientUiState {
     this.ruleStageProgress,
     this.busyAction = false,
     this.reconnectPending = false,
+    this.modeRestore,
   });
 
   final AppSnapshot snapshot;
@@ -44,6 +61,7 @@ class ClientUiState {
   final ProgressBannerState? ruleStageProgress;
   final bool busyAction;
   final bool reconnectPending;
+  final ModeRestore? modeRestore;
 
   ClientUiState copyWith({
     AppSnapshot? snapshot,
@@ -59,6 +77,7 @@ class ClientUiState {
     ProgressBannerState? Function()? ruleStageProgress,
     bool? busyAction,
     bool? reconnectPending,
+    ModeRestore? Function()? modeRestore,
   }) => ClientUiState(
     snapshot: snapshot ?? this.snapshot,
     initialized: initialized ?? this.initialized,
@@ -77,6 +96,7 @@ class ClientUiState {
         : this.ruleStageProgress,
     busyAction: busyAction ?? this.busyAction,
     reconnectPending: reconnectPending ?? this.reconnectPending,
+    modeRestore: modeRestore == null ? this.modeRestore : modeRestore(),
   );
 }
 
@@ -103,6 +123,8 @@ class ClientController extends StateNotifier<ClientUiState> {
   Timer? _reconnect;
   Timer? _cooldown;
   bool _stopping = false;
+  bool _switchingMode = false;
+  ModeRestore? _pendingSwitch;
 
   Future<List<int?>> probeNodes(String sessionId, List<String> members) =>
       _backend.probeNodes(sessionId, members);
@@ -119,6 +141,7 @@ class ClientController extends StateNotifier<ClientUiState> {
 
   void stopForExit() {
     _stopping = true;
+    dismissModeRestore();
     cancelReconnect();
   }
 
@@ -165,6 +188,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   AppSnapshot get currentSnapshot => state.snapshot;
+  ModeRestore? get modeRestore => state.modeRestore;
 
   Future<void> initialize({String? dataDir}) async {
     try {
@@ -181,7 +205,17 @@ class ClientController extends StateNotifier<ClientUiState> {
   void _acceptSnapshot(AppSnapshot snap) {
     if (mounted && snap.seq >= state.snapshot.seq) {
       final before = state.snapshot;
-      state = state.copyWith(snapshot: snap);
+      final previous = _pendingSwitch ?? state.modeRestore;
+      if (previous != null && !snap.phase.isBusyStarting) {
+        _pendingSwitch = null;
+        final offer = !_stopping && _canStartMode(snap, previous);
+        state = state.copyWith(
+          snapshot: snap,
+          modeRestore: () => offer ? previous : null,
+        );
+      } else {
+        state = state.copyWith(snapshot: snap);
+      }
       _considerReconnect(before, snap);
     }
   }
@@ -343,6 +377,10 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   Future<void> updatePreferences(UserPreferences prefs) async {
+    await _savePreferences(prefs);
+  }
+
+  Future<bool> _savePreferences(UserPreferences prefs) async {
     if (!prefs.autoReconnect) cancelReconnect();
     final previous = state.snapshot.preferences;
     // Optimistically update UI immediately, then persist in Rust.
@@ -351,17 +389,20 @@ class ClientController extends StateNotifier<ClientUiState> {
     );
     try {
       final saved = await _backend.updatePreferences(prefs);
+      if (!mounted) return false;
       state = state.copyWith(
         snapshot: state.snapshot.copyWith(preferences: saved),
       );
+      return true;
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       if (identical(state.snapshot.preferences, prefs)) {
         state = state.copyWith(
           snapshot: state.snapshot.copyWith(preferences: previous),
         );
       }
       showToast(e.toString());
+      return false;
     }
   }
 
@@ -392,6 +433,176 @@ class ClientController extends StateNotifier<ClientUiState> {
   Future<void> markCloseNoticeShown() => updatePreferences(
     state.snapshot.preferences.copyWith(closeNoticeShown: true),
   );
+
+  Future<void> setProxyMode(
+    ProxyMode mode, {
+    LocalProxyRoutingMode? routing,
+  }) async {
+    final prefs = state.snapshot.preferences;
+    if (prefs.proxyMode == mode &&
+        (routing == null || prefs.localProxyRoutingMode == routing)) {
+      return;
+    }
+    if (!await _savePreferences(
+      prefs.copyWith(proxyMode: mode, localProxyRoutingMode: routing),
+    )) {
+      return;
+    }
+    dismissModeRestore();
+    showToast('已设为${mode.label}，下次连接时生效');
+  }
+
+  void dismissModeRestore() {
+    _pendingSwitch = null;
+    if (mounted && state.modeRestore != null) {
+      state = state.copyWith(modeRestore: () => null);
+    }
+  }
+
+  Future<void> restorePreviousMode() async {
+    final previous = state.modeRestore;
+    if (previous == null || _switchingMode || _stopping) return;
+    if (!_canStartMode(state.snapshot, previous)) {
+      dismissModeRestore();
+      return;
+    }
+    _switchingMode = true;
+    try {
+      final saved = await _savePreferences(
+        state.snapshot.preferences.copyWith(
+          proxyMode: previous.mode,
+          localProxyRoutingMode: previous.routing,
+        ),
+      );
+      if (!mounted ||
+          !saved ||
+          _stopping ||
+          !_canStartMode(state.snapshot, previous)) {
+        return;
+      }
+      await connectActive();
+    } finally {
+      _switchingMode = false;
+    }
+  }
+
+  Future<void> switchProxyModeAndReconnect(
+    ProxyMode mode, {
+    LocalProxyRoutingMode? routing,
+  }) async {
+    if (_switchingMode || _stopping) return;
+    final before = state.snapshot;
+    if (!before.phase.isConnectedOrDegraded) {
+      if (!before.phase.isBusyStarting &&
+          before.phase != ConnectionPhase.disconnecting) {
+        await setProxyMode(mode, routing: routing);
+      }
+      return;
+    }
+    final profile = before.savedProfile;
+    if (before.effectiveProxyMode == mode || profile == null) return;
+    final previous = (
+      profileId: profile.id,
+      revision: profile.revision,
+      mode: before.effectiveProxyMode,
+      routing: before.effectiveRoutingMode,
+    );
+    _switchingMode = true;
+    try {
+      await disconnectActive();
+      if (!mounted || _stopping || !_canStartMode(state.snapshot, previous)) {
+        return;
+      }
+      final saved = await _savePreferences(
+        state.snapshot.preferences.copyWith(
+          proxyMode: mode,
+          localProxyRoutingMode: routing,
+        ),
+      );
+      if (!mounted || _stopping || !_canStartMode(state.snapshot, previous)) {
+        return;
+      }
+      if (!saved || state.snapshot.preferences.proxyMode != mode) {
+        state = state.copyWith(modeRestore: () => previous);
+        return;
+      }
+      await connectActive(restoreOnFailure: previous);
+    } finally {
+      _switchingMode = false;
+    }
+  }
+
+  Future<void> setRoutingMode(LocalProxyRoutingMode mode) async {
+    try {
+      final snap = await _backend.setRoutingMode(mode);
+      _acceptSnapshot(snap);
+      showToast(
+        snap.phase == ConnectionPhase.connected
+            ? '本地代理已切换为${mode.label}'
+            : '已保存${mode.label}，下次以本地代理启动时生效',
+      );
+    } catch (e) {
+      try {
+        _acceptSnapshot(await _backend.getSnapshot());
+      } catch (_) {}
+      showToast(e.toString());
+    }
+  }
+
+  Future<void> setSystemProxy(bool enabled) async {
+    try {
+      final snap = await _backend.setSystemProxy(enabled);
+      _acceptSnapshot(snap);
+      showToast(
+        snap.phase == ConnectionPhase.connected
+            ? (enabled ? '已开启 Windows 系统代理' : '已关闭 Windows 系统代理')
+            : (enabled ? '启动本地代理时将自动设置系统代理' : '已关闭启动时自动设置系统代理'),
+      );
+    } catch (e) {
+      try {
+        _acceptSnapshot(await _backend.getSnapshot());
+      } catch (_) {}
+      showToast(e.toString());
+    }
+  }
+
+  Future<bool> setLocalProxyPort(int port) async {
+    if (port < minLocalProxyPort || port > maxLocalProxyPort) {
+      showToast('代理端口须在 $minLocalProxyPort–$maxLocalProxyPort 之间');
+      return false;
+    }
+    if (state.snapshot.preferences.localProxyPort == port) {
+      showToast('本地代理端口未变化');
+      return true;
+    }
+    if (!await _savePreferences(
+      state.snapshot.preferences.copyWith(localProxyPort: port),
+    )) {
+      return false;
+    }
+    final connectedLocal =
+        state.snapshot.phase.isConnectedOrDegraded &&
+        state.snapshot.effectiveProxyMode == ProxyMode.localProxy;
+    showToast(
+      connectedLocal ? '本地代理端口已更新为 $port（断开重连后生效）' : '本地代理端口已保存为 $port',
+    );
+    return true;
+  }
+
+  Future<void> toggleBypassLocalAddresses() async {
+    final next = !state.snapshot.preferences.bypassLocalAddresses;
+    if (!await _savePreferences(
+      state.snapshot.preferences.copyWith(bypassLocalAddresses: next),
+    )) {
+      return;
+    }
+    final connectedLocal =
+        state.snapshot.phase.isConnectedOrDegraded &&
+        state.snapshot.effectiveProxyMode == ProxyMode.localProxy;
+    if (connectedLocal) {
+      showToast(next ? '已开启局域网绕过（重连后更新系统代理）' : '已关闭局域网绕过（重连后更新系统代理）');
+    }
+  }
 
   Future<void> downloadOfficialCore() async {
     if (state.busyAction) return;
@@ -430,7 +641,9 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
-  Future<void> connectActive() async {
+  Future<void> connectActive({ModeRestore? restoreOnFailure}) async {
+    if (_stopping) return;
+    dismissModeRestore();
     cancelReconnect();
     final profile = state.snapshot.activeProfile;
     if (profile == null) {
@@ -438,11 +651,20 @@ class ClientController extends StateNotifier<ClientUiState> {
       return;
     }
     try {
+      _pendingSwitch = restoreOnFailure;
       await _backend.connect(profile.id, profile.revision);
       final snap = await _backend.getSnapshot();
       _acceptSnapshot(snap);
     } catch (e) {
-      showToast(e.toString());
+      if (!mounted) return;
+      if (_pendingSwitch != null) {
+        try {
+          _acceptSnapshot(await _backend.getSnapshot());
+        } catch (_) {
+          _retryEvents();
+        }
+      }
+      if (mounted) showToast(e.toString());
     }
   }
 
@@ -459,6 +681,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   Future<void> cancelCurrentOperation() async {
+    dismissModeRestore();
     cancelReconnect();
     final op = state.snapshot.operationId;
     if (op == null) return;

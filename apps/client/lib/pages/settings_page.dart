@@ -1,7 +1,9 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
 import '../widgets/import_dialogs.dart';
@@ -61,6 +63,125 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 16),
+
+            if (caps.supportsLocalProxy && caps.canInstallCore) ...[
+              _section(context, '代理与网络'),
+              OrbitBox(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 4,
+                ),
+                child: Column(
+                  children: [
+                    OrbitRowLine(
+                      title: '接入模式',
+                      subtitle: snap.effectiveProxyMode == ProxyMode.localProxy
+                          ? '本机回环混合代理（HTTP + SOCKS5），无需管理员权限，可配合 Windows 系统代理使用'
+                          : 'Wintun 虚拟网卡接管系统路由，支持全部应用流量，启动时申请管理员权限',
+                      trailing: OrbitSegmentedControl<ProxyMode>(
+                        value: snap.effectiveProxyMode,
+                        enabled:
+                            !snap.phase.isBusyStarting &&
+                            snap.phase != ConnectionPhase.disconnecting,
+                        onChanged: (mode) =>
+                            confirmSwitchProxyMode(context, controller, mode),
+                        options: const [
+                          OrbitSegmentOption(
+                            value: ProxyMode.localProxy,
+                            label: '本地代理',
+                            icon: LucideIcons.globe,
+                          ),
+                          OrbitSegmentOption(
+                            value: ProxyMode.tun,
+                            label: 'TUN 虚拟网卡',
+                            icon: LucideIcons.shield,
+                          ),
+                        ],
+                      ),
+                    ),
+                    OrbitRowLine(
+                      title: '本地代理分流模式',
+                      subtitle:
+                          snap.effectiveRoutingMode ==
+                              LocalProxyRoutingMode.global
+                          ? '全局模式：所有经本地代理的流量均通过当前所选节点转发（局域网与私有地址直连）'
+                          : '规则模式：按配置中的路由规则集智能分流国内直连与海外代理流量',
+                      showTopBorder: true,
+                      trailing: OrbitSegmentedControl<LocalProxyRoutingMode>(
+                        value: snap.effectiveRoutingMode,
+                        enabled:
+                            !snap.phase.isBusyStarting &&
+                            snap.phase != ConnectionPhase.disconnecting &&
+                            snap.phase != ConnectionPhase.controlApiLost &&
+                            !(snap.phase == ConnectionPhase.connected &&
+                                snap.effectiveProxyMode == ProxyMode.tun),
+                        onChanged: (mode) {
+                          if (mode != snap.effectiveRoutingMode) {
+                            controller.setRoutingMode(mode);
+                          }
+                        },
+                        options: const [
+                          OrbitSegmentOption(
+                            value: LocalProxyRoutingMode.rule,
+                            label: '规则模式',
+                            icon: LucideIcons.gitFork,
+                          ),
+                          OrbitSegmentOption(
+                            value: LocalProxyRoutingMode.global,
+                            label: '全局模式',
+                            icon: LucideIcons.earth,
+                          ),
+                        ],
+                      ),
+                    ),
+                    OrbitRowLine(
+                      title: '本地代理端口',
+                      subtitle:
+                          '仅监听 127.0.0.1（HTTP / SOCKS5 混合入站，范围 $minLocalProxyPort–$maxLocalProxyPort，默认 $defaultLocalProxyPort）',
+                      showTopBorder: true,
+                      trailing: _LocalProxyPortEditor(
+                        port: prefs.localProxyPort,
+                        onApply: controller.setLocalProxyPort,
+                      ),
+                    ),
+                    OrbitRowLine(
+                      title: '自动设置 Windows 系统代理',
+                      subtitle:
+                          '以本地代理模式启动时自动写入当前用户 Internet Settings，断开或退出时自动恢复原设置',
+                      showTopBorder: true,
+                      trailing: OrbitSwitch(
+                        value: snap.phase == ConnectionPhase.connected &&
+                                snap.effectiveProxyMode == ProxyMode.localProxy
+                            ? snap.systemProxyActive
+                            : prefs.autoSetSystemProxy,
+                        semanticLabel: '自动设置 Windows 系统代理',
+                        onChanged:
+                            (snap.phase.isBusyStarting ||
+                                snap.phase == ConnectionPhase.disconnecting ||
+                                snap.phase == ConnectionPhase.controlApiLost ||
+                                (snap.phase == ConnectionPhase.connected &&
+                                    snap.effectiveProxyMode == ProxyMode.tun))
+                            ? null
+                            : controller.setSystemProxy,
+                      ),
+                    ),
+                    OrbitRowLine(
+                      title: '系统代理绕过本地与局域网地址',
+                      subtitle:
+                          '绕过 localhost、127.*、10.*、172.16–31.*、192.168.*、*.local 及 <local>',
+                      showTopBorder: true,
+                      trailing: OrbitSwitch(
+                        value: prefs.bypassLocalAddresses,
+                        semanticLabel: '系统代理绕过本地与局域网地址',
+                        onChanged: (_) =>
+                            controller.toggleBypassLocalAddresses(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
 
             _section(context, '窗口与连接'),
             OrbitBox(
@@ -260,7 +381,7 @@ class SettingsPage extends StatelessWidget {
                     subtitle: snap.sessionId != null
                         ? '当前会话正在运行，断开后可重新检查'
                         : snap.recoveryItems.isEmpty
-                        ? '未发现未清理的虚拟网卡或路由恢复记录'
+                        ? '未发现未清理的系统代理、虚拟网卡或路由恢复记录'
                         : '检测到 ${snap.recoveryItems.length} 项待确认记录',
                     trailing: Wrap(
                       spacing: 6,
@@ -352,3 +473,87 @@ Widget _section(BuildContext context, String title) => Padding(
     ).copyWith(color: context.orbit.accentPrimary),
   ),
 );
+
+class _LocalProxyPortEditor extends StatefulWidget {
+  const _LocalProxyPortEditor({required this.port, required this.onApply});
+
+  final int port;
+  final Future<bool> Function(int port) onApply;
+
+  @override
+  State<_LocalProxyPortEditor> createState() => _LocalProxyPortEditorState();
+}
+
+class _LocalProxyPortEditorState extends State<_LocalProxyPortEditor> {
+  late final TextEditingController _ctrl = TextEditingController(
+    text: widget.port.toString(),
+  );
+
+  @override
+  void didUpdateWidget(covariant _LocalProxyPortEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.port != widget.port &&
+        _ctrl.text != widget.port.toString()) {
+      _ctrl.text = widget.port.toString();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final parsed = int.tryParse(_ctrl.text.trim());
+    if (parsed == null) {
+      await widget.onApply(-1);
+      return;
+    }
+    await widget.onApply(parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: 82,
+          height: 30,
+          child: TextField(
+            controller: _ctrl,
+            keyboardType: TextInputType.number,
+            inputFormatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(5),
+            ],
+            onSubmitted: (_) => _submit(),
+            style: OrbitFonts.mono(context, size: 12.5),
+            textAlign: TextAlign.center,
+            decoration: InputDecoration(
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 6,
+              ),
+              filled: true,
+              fillColor: t.appBg,
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(5),
+                borderSide: BorderSide(color: t.borderControl),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(5),
+                borderSide: BorderSide(color: t.accentPrimary),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        OrbitButton(label: '应用', compact: true, onPressed: _submit),
+      ],
+    );
+  }
+}

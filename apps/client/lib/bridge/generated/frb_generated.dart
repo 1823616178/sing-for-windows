@@ -70,7 +70,7 @@ class ChengliuRustLib
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1008145485;
+  int get rustContentHash => -1707752950;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -222,6 +222,10 @@ abstract class ChengliuRustLibApi extends BaseApi {
     required String groupTag,
     required String memberTag,
   });
+
+  Future<String> crateApiSetRoutingMode({required String mode});
+
+  Future<String> crateApiSetSystemProxy({required bool enabled});
 
   Future<String> crateApiStageRules({
     required String previewId,
@@ -1417,6 +1421,62 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
   );
 
   @override
+  Future<String> crateApiSetRoutingMode({required String mode}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mode, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 38,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSetRoutingModeConstMeta,
+        argValues: [mode],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetRoutingModeConstMeta =>
+      const TaskConstMeta(debugName: "set_routing_mode", argNames: ["mode"]);
+
+  @override
+  Future<String> crateApiSetSystemProxy({required bool enabled}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_bool(enabled, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 39,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSetSystemProxyConstMeta,
+        argValues: [enabled],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetSystemProxyConstMeta =>
+      const TaskConstMeta(debugName: "set_system_proxy", argNames: ["enabled"]);
+
+  @override
   Future<String> crateApiStageRules({
     required String previewId,
     required String consentRawSha256,
@@ -1432,7 +1492,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 38,
+            funcId: 40,
             port: port_,
           );
         },
@@ -1464,7 +1524,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 39,
+              funcId: 41,
               port: port_,
             );
           },
@@ -1498,7 +1558,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 40,
+            funcId: 42,
             port: port_,
           );
         },
@@ -1528,7 +1588,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 43,
             port: port_,
           );
         },
