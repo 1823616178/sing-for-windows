@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:chengliu/main.dart';
+import 'package:chengliu/models/client_models.dart';
 import 'package:chengliu/models/portal.dart';
 import 'package:chengliu/state/client_controller.dart';
 import 'package:chengliu/state/portal_controller.dart';
@@ -223,4 +224,42 @@ void main() {
       }
     });
   }
+  testWidgets('unauthenticated welcome view renders and switches modes cleanly', (
+    t,
+  ) async {
+    final b = FakeClientBackend(initial: AppSnapshot.empty());
+    await start(t, b);
+    expect(find.text('SBM 用户门户'), findsOneWidget);
+    expect(find.text('纯内存日志 · 零盘刷写'), findsOneWidget);
+    expect(find.text('登录并获取配置'), findsOneWidget);
+    expect(find.text('实时流量'), findsNothing);
+    expect(find.text('节点列表'), findsNothing);
+    // Switch to register mode via segmented control
+    await press(t, find.text('注册账号'));
+    expect(find.text('提交注册'), findsOneWidget);
+    // Toggle password visibility
+    await press(t, find.byTooltip('显示密码').first);
+    expect(find.byTooltip('隐藏密码'), findsOneWidget);
+    // Responsive narrow & large text check on welcome view
+    t.view.physicalSize = const Size(390, 844);
+    t.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+  testWidgets('logs page supports keyword filtering, counts and zero-SSD badge', (
+    t,
+  ) async {
+    final c = await start(t, FakeClientBackend());
+    c.setPage(NavPage.logs);
+    await t.pumpAndSettle();
+    expect(find.text('纯内存 · 零盘写入'), findsOneWidget);
+    expect(find.text('规则来源含 HTTP，已确认本次快照'), findsOneWidget);
+    await t.enterText(find.byType(TextField).last, 'HTTP');
+    await t.pumpAndSettle();
+    expect(find.text('规则来源含 HTTP，已确认本次快照'), findsOneWidget);
+    expect(find.text('运行配置已通过检查'), findsNothing);
+    await press(t, find.byTooltip('清除日志筛选'));
+    expect(find.text('运行配置已通过检查'), findsOneWidget);
+  });
 }

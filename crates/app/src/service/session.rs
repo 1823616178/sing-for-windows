@@ -91,11 +91,19 @@ impl AppService {
             if inner.coordinator.state().phase == ConnectionPhase::Connected {
                 inner.coordinator.state().active_session_id.clone()
             } else {
-                let mut index = inner.index.clone();
-                if let Some(r) = index.profiles.iter_mut().find(|p| p.id == active_pid) {
-                    r.preferred_node = Some(member_tag.clone());
-                    self.store.save_index(&index)?;
-                    inner.index = index;
+                if inner
+                    .index
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == active_pid)
+                    .is_some_and(|p| p.preferred_node.as_deref() != Some(member_tag.as_str()))
+                {
+                    let mut index = inner.index.clone();
+                    if let Some(r) = index.profiles.iter_mut().find(|p| p.id == active_pid) {
+                        r.preferred_node = Some(member_tag.clone());
+                        self.store.save_index(&index)?;
+                        inner.index = index;
+                    }
                 }
                 None
             }
@@ -121,13 +129,23 @@ impl AppService {
                                 })
                             })
                         {
-                            let mut index = inner.index.clone();
-                            if let Some(r) = index.profiles.iter_mut().find(|p| p.id == active_pid)
+                            if inner
+                                .index
+                                .profiles
+                                .iter()
+                                .find(|p| p.id == active_pid)
+                                .is_some_and(|p| {
+                                    p.preferred_node.as_deref() != Some(sel.active_node.as_str())
+                                })
                             {
-                                r.preferred_node = Some(sel.active_node.clone());
-                                match self.store.save_index(&index) {
-                                    Ok(()) => inner.index = index,
-                                    Err(e) => inner.last_error = Some(e),
+                                let mut index = inner.index.clone();
+                                if let Some(r) = index.profiles.iter_mut().find(|p| p.id == active_pid)
+                                {
+                                    r.preferred_node = Some(sel.active_node.clone());
+                                    match self.store.save_index(&index) {
+                                        Ok(()) => inner.index = index,
+                                        Err(e) => inner.last_error = Some(e),
+                                    }
                                 }
                             }
                         }

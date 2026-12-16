@@ -261,13 +261,21 @@ impl AppService {
                     inner.elapsed_secs = 0;
                     inner.traffic_history.clear();
                     inner.last_error = None;
-                    // Only a ready tunnel can become a rollback target.
-                    let mut index = inner.index.clone();
-                    if let Some(rec) = index.profiles.iter_mut().find(|p| p.id == args.profile_id) {
-                        rec.last_good_revision = Some(args.revision);
-                        match self.store.save_index(&index) {
-                            Ok(()) => inner.index = index,
-                            Err(e) => inner.last_error = Some(e),
+                    // Only a ready tunnel can become a rollback target; avoid redundant SSD writes.
+                    if inner
+                        .index
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == args.profile_id)
+                        .is_some_and(|p| p.last_good_revision != Some(args.revision))
+                    {
+                        let mut index = inner.index.clone();
+                        if let Some(rec) = index.profiles.iter_mut().find(|p| p.id == args.profile_id) {
+                            rec.last_good_revision = Some(args.revision);
+                            match self.store.save_index(&index) {
+                                Ok(()) => inner.index = index,
+                                Err(e) => inner.last_error = Some(e),
+                            }
                         }
                     }
                 }

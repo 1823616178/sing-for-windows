@@ -34,7 +34,7 @@ class OrbitBox extends StatelessWidget {
   }
 }
 
-enum OrbitButtonStyle { primary, secondary, link, danger }
+enum OrbitButtonStyle { primary, tinted, secondary, link, danger }
 
 class OrbitButton extends StatefulWidget {
   const OrbitButton({
@@ -61,6 +61,7 @@ class OrbitButton extends StatefulWidget {
 class _OrbitButtonState extends State<OrbitButton> {
   bool _hovered = false;
   bool _pressed = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
@@ -77,25 +78,43 @@ class _OrbitButtonState extends State<OrbitButton> {
             ? t.borderControl
             : (_hovered ? t.accentPrimaryHover : t.accentPrimary);
         fg = !enabled ? t.textMuted : t.textOnAccent;
-        border = Colors.transparent;
+        border = _focused ? t.textPrimary : Colors.transparent;
+      case OrbitButtonStyle.tinted:
+        bg = !enabled
+            ? Colors.transparent
+            : (_hovered
+                  ? t.accentPrimary.withValues(alpha: 0.22)
+                  : t.accentPrimarySoft);
+        fg = !enabled
+            ? t.textDisabled
+            : (_hovered ? t.accentPrimaryHover : t.accentPrimary);
+        border = !enabled
+            ? t.borderSubtle
+            : (_focused
+                  ? t.accentPrimary
+                  : (_hovered ? t.accentPrimary : t.accentPrimaryRing));
       case OrbitButtonStyle.secondary:
         bg = _hovered && enabled ? t.surface2 : Colors.transparent;
         fg = !enabled
             ? t.textDisabled
             : (_hovered ? t.textPrimary : t.textSecondary);
-        border = _hovered && enabled ? t.accentPrimaryRing : t.borderControl;
+        border = _focused
+            ? t.accentPrimary
+            : (_hovered && enabled ? t.accentPrimaryRing : t.borderControl);
       case OrbitButtonStyle.link:
         bg = _hovered && enabled ? t.accentPrimarySoft : Colors.transparent;
         fg = !enabled
             ? t.textDisabled
             : (_hovered ? t.accentPrimaryHover : t.accentPrimary);
-        border = Colors.transparent;
+        border = _focused ? t.accentPrimaryRing : Colors.transparent;
       case OrbitButtonStyle.danger:
         bg = _hovered && enabled ? t.closeHover : Colors.transparent;
         fg = !enabled ? t.textDisabled : (_hovered ? t.textPrimary : t.error);
-        border = _hovered && enabled
-            ? t.closeHover
-            : t.error.withValues(alpha: 0.55);
+        border = _focused
+            ? t.error
+            : (_hovered && enabled
+                  ? t.closeHover
+                  : t.error.withValues(alpha: 0.55));
     }
 
     final minHeight = widget.compact ? 30.0 : 34.0;
@@ -108,6 +127,23 @@ class _OrbitButtonState extends State<OrbitButton> {
       child: FocusableActionDetector(
         enabled: enabled,
         onShowHoverHighlight: (v) => setState(() => _hovered = v),
+        onShowFocusHighlight: (v) => setState(() => _focused = v),
+        actions: enabled
+            ? <Type, Action<Intent>>{
+                ActivateIntent: CallbackAction<ActivateIntent>(
+                  onInvoke: (_) {
+                    widget.onPressed?.call();
+                    return null;
+                  },
+                ),
+                ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
+                  onInvoke: (_) {
+                    widget.onPressed?.call();
+                    return null;
+                  },
+                ),
+              }
+            : const <Type, Action<Intent>>{},
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
@@ -133,7 +169,18 @@ class _OrbitButtonState extends State<OrbitButton> {
                 decoration: BoxDecoration(
                   color: bg,
                   borderRadius: BorderRadius.circular(5),
-                  border: Border.all(color: border, width: 1),
+                  border: Border.all(
+                    color: border,
+                    width: _focused ? 1.4 : 1,
+                  ),
+                  boxShadow: _focused
+                      ? [
+                          BoxShadow(
+                            color: t.accentPrimaryRing,
+                            blurRadius: 6,
+                          ),
+                        ]
+                      : null,
                 ),
                 child: Row(
                   mainAxisSize: widget.expand
@@ -218,12 +265,16 @@ class OrbitTag extends StatelessWidget {
             Icon(icon, size: 12, color: fg),
             const SizedBox(width: 4),
           ],
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              color: fg,
-              fontWeight: FontWeight.w500,
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: fg,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ),
         ],
@@ -385,6 +436,7 @@ class OrbitRowLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14.0;
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 12),
       decoration: showTopBorder
@@ -392,31 +444,486 @@ class OrbitRowLine extends StatelessWidget {
               border: Border(top: BorderSide(color: t.border)),
             )
           : null,
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final stackVertical =
+              trailing != null &&
+              (constraints.maxWidth < 400 ||
+                  (constraints.maxWidth < 540 && textScale > 1.35));
+          final labels = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: t.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: TextStyle(fontSize: 12, color: t.textSecondary),
+              ),
+            ],
+          );
+          if (stackVertical) {
+            return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: t.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  style: TextStyle(fontSize: 12, color: t.textSecondary),
-                ),
+                labels,
+                const SizedBox(height: 10),
+                Align(alignment: Alignment.centerLeft, child: trailing!),
               ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: labels),
+              if (trailing != null) ...[const SizedBox(width: 12), trailing!],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class OrbitSegmentOption<T> {
+  const OrbitSegmentOption({
+    required this.value,
+    required this.label,
+    this.icon,
+    this.swatch,
+  });
+
+  final T value;
+  final String label;
+  final IconData? icon;
+  final Color? swatch;
+}
+
+/// Recessed Obsidian Gold segmented control for mode switches and compact choices.
+class OrbitSegmentedControl<T> extends StatelessWidget {
+  const OrbitSegmentedControl({
+    super.key,
+    required this.options,
+    required this.value,
+    required this.onChanged,
+    this.expand = false,
+    this.enabled = true,
+  });
+
+  final List<OrbitSegmentOption<T>> options;
+  final T value;
+  final ValueChanged<T> onChanged;
+  final bool expand;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final items = options.map((opt) {
+      final selected = opt.value == value;
+      return _SegmentItem(
+        option: opt,
+        selected: selected,
+        enabled: enabled,
+        onTap: () => onChanged(opt.value),
+      );
+    }).toList();
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: t.appBg,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: t.border),
+      ),
+      child: expand
+          ? Row(
+              mainAxisSize: MainAxisSize.max,
+              children: items.map((tile) => Expanded(child: tile)).toList(),
+            )
+          : Wrap(spacing: 2, runSpacing: 2, children: items),
+    );
+  }
+}
+
+class _SegmentItem<T> extends StatefulWidget {
+  const _SegmentItem({
+    required this.option,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final OrbitSegmentOption<T> option;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  State<_SegmentItem<T>> createState() => _SegmentItemState<T>();
+}
+
+class _SegmentItemState<T> extends State<_SegmentItem<T>> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final active = widget.selected;
+    final fg = !widget.enabled
+        ? t.textDisabled
+        : active
+        ? t.accentPrimaryHover
+        : (_hovered ? t.textPrimary : t.textSecondary);
+    return Semantics(
+      button: true,
+      selected: active,
+      enabled: widget.enabled,
+      label: widget.option.label,
+      child: FocusableActionDetector(
+        enabled: widget.enabled,
+        onShowHoverHighlight: (v) => setState(() => _hovered = v),
+        onShowFocusHighlight: (v) => setState(() => _focused = v),
+        actions: widget.enabled
+            ? <Type, Action<Intent>>{
+                ActivateIntent: CallbackAction<ActivateIntent>(
+                  onInvoke: (_) {
+                    widget.onTap();
+                    return null;
+                  },
+                ),
+              }
+            : const <Type, Action<Intent>>{},
+        child: MouseRegion(
+          cursor: widget.enabled
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.enabled ? widget.onTap : null,
+            child: AnimatedContainer(
+              duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
+              curve: OrbitMotion.out,
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              decoration: BoxDecoration(
+                color: active
+                    ? t.accentPrimarySoft
+                    : (_hovered && widget.enabled
+                          ? t.surface2
+                          : Colors.transparent),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(
+                  color: _focused
+                      ? t.accentPrimary
+                      : (active ? t.accentPrimaryRing : Colors.transparent),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (widget.option.swatch != null) ...[
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: widget.option.swatch,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: t.borderControl, width: 0.8),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ] else if (widget.option.icon != null) ...[
+                    Icon(widget.option.icon, size: 13.5, color: fg),
+                    const SizedBox(width: 6),
+                  ],
+                  Flexible(
+                    child: Text(
+                      widget.option.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                        color: fg,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-          if (trailing != null) ...[const SizedBox(width: 12), trailing!],
-        ],
+        ),
       ),
+    );
+  }
+}
+
+/// Crisp Obsidian Gold toggle switch with focus ring and tactile animation.
+class OrbitSwitch extends StatefulWidget {
+  const OrbitSwitch({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.semanticLabel,
+  });
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  final String? semanticLabel;
+
+  @override
+  State<OrbitSwitch> createState() => _OrbitSwitchState();
+}
+
+class _OrbitSwitchState extends State<OrbitSwitch> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final enabled = widget.onChanged != null;
+    final on = widget.value;
+    return Semantics(
+      toggled: on,
+      enabled: enabled,
+      label: widget.semanticLabel,
+      child: FocusableActionDetector(
+        enabled: enabled,
+        onShowHoverHighlight: (v) => setState(() => _hovered = v),
+        onShowFocusHighlight: (v) => setState(() => _focused = v),
+        actions: enabled
+            ? <Type, Action<Intent>>{
+                ActivateIntent: CallbackAction<ActivateIntent>(
+                  onInvoke: (_) {
+                    widget.onChanged?.call(!on);
+                    return null;
+                  },
+                ),
+              }
+            : const <Type, Action<Intent>>{},
+        child: MouseRegion(
+          cursor: enabled
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: enabled ? () => widget.onChanged!(!on) : null,
+            child: AnimatedContainer(
+              duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
+              curve: OrbitMotion.out,
+              width: 42,
+              height: 24,
+              padding: const EdgeInsets.all(2.5),
+              decoration: BoxDecoration(
+                color: !enabled
+                    ? t.surface1
+                    : on
+                    ? t.accentPrimary
+                    : (_hovered ? t.surface2 : t.appBg),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: _focused
+                      ? t.accentPrimaryHover
+                      : on
+                      ? t.accentPrimary
+                      : (_hovered ? t.accentPrimaryRing : t.borderControl),
+                  width: _focused ? 1.5 : 1,
+                ),
+                boxShadow: on && enabled
+                    ? [BoxShadow(color: t.accentPrimarySoft, blurRadius: 8)]
+                    : null,
+              ),
+              child: AnimatedAlign(
+                duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
+                curve: OrbitMotion.out,
+                alignment: on ? Alignment.centerRight : Alignment.centerLeft,
+                child: Container(
+                  width: 17,
+                  height: 17,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: !enabled
+                        ? t.textDisabled
+                        : on
+                        ? t.textOnAccent
+                        : (_hovered ? t.textPrimary : t.textSecondary),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Unified Obsidian Gold input field with optional label, prefix icon, read-only badge,
+/// and password visibility toggle.
+class OrbitTextField extends StatefulWidget {
+  const OrbitTextField({
+    super.key,
+    this.controller,
+    this.label,
+    this.labelTrailing,
+    this.hintText,
+    this.prefixIcon,
+    this.suffix,
+    this.obscureText = false,
+    this.showPasswordToggle = false,
+    this.readOnly = false,
+    this.enabled = true,
+    this.autofocus = false,
+    this.keyboardType,
+    this.textInputAction,
+    this.onChanged,
+    this.onSubmitted,
+  });
+
+  final TextEditingController? controller;
+  final String? label;
+  final Widget? labelTrailing;
+  final String? hintText;
+  final IconData? prefixIcon;
+  final Widget? suffix;
+  final bool obscureText;
+  final bool showPasswordToggle;
+  final bool readOnly;
+  final bool enabled;
+  final bool autofocus;
+  final TextInputType? keyboardType;
+  final TextInputAction? textInputAction;
+  final ValueChanged<String>? onChanged;
+  final ValueChanged<String>? onSubmitted;
+
+  @override
+  State<OrbitTextField> createState() => _OrbitTextFieldState();
+}
+
+class _OrbitTextFieldState extends State<OrbitTextField> {
+  late bool _obscured = widget.obscureText;
+
+  @override
+  void didUpdateWidget(covariant OrbitTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.obscureText != widget.obscureText) {
+      _obscured = widget.obscureText;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    Widget? suffixIcon = widget.suffix;
+    if (widget.obscureText && widget.showPasswordToggle) {
+      suffixIcon = IconButton(
+        tooltip: _obscured ? '显示密码' : '隐藏密码',
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+        icon: Icon(
+          _obscured ? LucideIcons.eye : LucideIcons.eyeOff,
+          size: 15,
+          color: t.textMuted,
+        ),
+        onPressed: widget.enabled
+            ? () => setState(() => _obscured = !_obscured)
+            : null,
+      );
+    } else if (widget.readOnly && suffixIcon == null) {
+      suffixIcon = Padding(
+        padding: const EdgeInsets.only(right: 10),
+        child: Icon(LucideIcons.lock, size: 13.5, color: t.textMuted),
+      );
+    }
+
+    final field = TextField(
+      controller: widget.controller,
+      readOnly: widget.readOnly,
+      enabled: widget.enabled,
+      autofocus: widget.autofocus,
+      autocorrect: false,
+      enableSuggestions: false,
+      obscureText: widget.obscureText ? _obscured : false,
+      keyboardType: widget.keyboardType,
+      textInputAction: widget.textInputAction,
+      onChanged: widget.onChanged,
+      onSubmitted: widget.onSubmitted,
+      style: TextStyle(
+        fontSize: 13,
+        color: widget.readOnly ? t.textSecondary : t.textPrimary,
+      ),
+      cursorColor: t.accentPrimary,
+      decoration: InputDecoration(
+        hintText: widget.hintText,
+        hintStyle: TextStyle(fontSize: 12.5, color: t.textMuted),
+        isDense: true,
+        filled: true,
+        fillColor: widget.readOnly ? t.surface2 : t.appBg,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 11,
+          vertical: 11,
+        ),
+        prefixIcon: widget.prefixIcon == null
+            ? null
+            : Icon(widget.prefixIcon, size: 15, color: t.textMuted),
+        prefixIconConstraints: const BoxConstraints(
+          minWidth: 36,
+          minHeight: 36,
+        ),
+        suffixIcon: suffixIcon,
+        suffixIconConstraints: const BoxConstraints(
+          minWidth: 32,
+          minHeight: 32,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(5),
+          borderSide: BorderSide(
+            color: widget.readOnly ? t.border : t.borderControl,
+          ),
+        ),
+        disabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(5),
+          borderSide: BorderSide(color: t.borderSubtle),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(5),
+          borderSide: BorderSide(
+            color: widget.readOnly ? t.borderControl : t.accentPrimary,
+            width: widget.readOnly ? 1 : 1.4,
+          ),
+        ),
+      ),
+    );
+
+    if (widget.label == null) return field;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                widget.label!,
+                style: TextStyle(
+                  color: t.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            if (widget.labelTrailing != null) widget.labelTrailing!,
+          ],
+        ),
+        const SizedBox(height: 6),
+        field,
+      ],
     );
   }
 }

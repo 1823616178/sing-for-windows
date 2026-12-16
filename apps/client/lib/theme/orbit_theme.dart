@@ -39,6 +39,9 @@ abstract final class OrbitFonts {
   static const monoFallback = <String>[
     'Cascadia Mono',
     'Consolas',
+    'Microsoft YaHei UI',
+    'PingFang SC',
+    'Noto Sans CJK SC',
     'monospace',
   ];
 
@@ -361,6 +364,82 @@ ThemeData buildOrbitTheme({required bool highContrast}) {
         border: Border.all(color: tokens.borderControl),
       ),
       textStyle: baseText.copyWith(fontSize: 11.5, color: tokens.textPrimary),
+    ),
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: tokens.accentPrimary,
+      selectionColor: tokens.accentPrimarySoft,
+      selectionHandleColor: tokens.accentPrimary,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      isDense: true,
+      filled: true,
+      fillColor: tokens.appBg,
+      hintStyle: baseText.copyWith(fontSize: 12.5, color: tokens.textMuted),
+      labelStyle: baseText.copyWith(fontSize: 12.5, color: tokens.textSecondary),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(5),
+        borderSide: BorderSide(color: tokens.borderControl),
+      ),
+      disabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(5),
+        borderSide: BorderSide(color: tokens.borderSubtle),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(5),
+        borderSide: BorderSide(color: tokens.accentPrimary, width: 1.4),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(5),
+        borderSide: BorderSide(color: tokens.error),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(5),
+        borderSide: BorderSide(color: tokens.error, width: 1.4),
+      ),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) return tokens.textDisabled;
+        if (states.contains(WidgetState.selected)) return tokens.textOnAccent;
+        return tokens.textSecondary;
+      }),
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.disabled)) return tokens.surface1;
+        if (states.contains(WidgetState.selected)) return tokens.accentPrimary;
+        return tokens.surface2;
+      }),
+      trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return Colors.transparent;
+        return tokens.borderControl;
+      }),
+      trackOutlineWidth: const WidgetStatePropertyAll(1),
+    ),
+    checkboxTheme: CheckboxThemeData(
+      fillColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.selected)) return tokens.accentPrimary;
+        return Colors.transparent;
+      }),
+      checkColor: WidgetStatePropertyAll(tokens.textOnAccent),
+      side: BorderSide(color: tokens.borderControl, width: 1.4),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(3)),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: tokens.surface2,
+      elevation: 12,
+      shadowColor: const Color(0xAA000000),
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(7),
+        side: BorderSide(color: tokens.borderControl),
+      ),
+      textStyle: baseText.copyWith(fontSize: 12.5, color: tokens.textPrimary),
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      color: tokens.accentPrimary,
+      linearTrackColor: tokens.surface2,
+      linearMinHeight: 4,
+      borderRadius: BorderRadius.circular(4),
     ),
     extensions: [tokens],
   );

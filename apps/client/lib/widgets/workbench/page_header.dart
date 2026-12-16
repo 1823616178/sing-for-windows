@@ -91,7 +91,7 @@ class _PageHeader extends StatelessWidget {
             style: OrbitButtonStyle.primary,
             onPressed: powerDisabled ? null : onPower,
           )
-        else if (page == NavPage.profiles)
+        else if (page == NavPage.profiles && snap.profiles.isNotEmpty)
           OrbitButton(
             label: '添加配置',
             icon: LucideIcons.plus,

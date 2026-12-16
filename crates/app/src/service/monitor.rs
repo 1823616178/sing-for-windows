@@ -1,9 +1,24 @@
 use super::*;
+use std::time::{Duration, Instant};
+
+const KERNEL_INFO_COALESCE_WINDOW: Duration = Duration::from_secs(60);
+const KERNEL_INFO_FLUSH_THRESHOLD: usize = 200;
+const KERNEL_WARN_COALESCE_WINDOW: Duration = Duration::from_secs(15);
+const KERNEL_ERR_COALESCE_WINDOW: Duration = Duration::from_secs(10);
 
 impl AppService {
     pub(super) async fn poll_active_session(self: Arc<Self>, session_id: String) {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        // Coalesce high-frequency kernel stdout markers in RAM so routine chatter never floods
+        // the 500-entry ring buffer or wakes UI streams every second.
+        let mut pending_info = 0usize;
+        let mut pending_warn = 0usize;
+        let mut pending_err = 0usize;
+        let mut last_info_flush = Instant::now();
+        let mut last_warn_flush: Option<Instant> = None;
+        let mut last_err_flush: Option<Instant> = None;
 
         loop {
             interval.tick().await;
@@ -22,11 +37,39 @@ impl AppService {
 
             match self.runtime.query_status(&session_id).await {
                 Ok(status) => {
-                    if !status.recent_logs.is_empty() {
-                        self.push_log(
-                            LogLevel::Info,
-                            Diagnostic::KernelEvents(status.recent_logs.len()),
-                        );
+                    for marker in &status.recent_logs {
+                        match marker.as_str() {
+                            "ERROR" => pending_err += 1,
+                            "WARN" => pending_warn += 1,
+                            _ => pending_info += 1,
+                        }
+                    }
+                    let tick_now = Instant::now();
+                    if pending_err > 0
+                        && (!status.alive
+                            || last_err_flush
+                                .is_none_or(|t| tick_now.duration_since(t) >= KERNEL_ERR_COALESCE_WINDOW))
+                    {
+                        self.push_log(LogLevel::Error, Diagnostic::KernelErrors(pending_err));
+                        pending_err = 0;
+                        last_err_flush = Some(tick_now);
+                    }
+                    if pending_warn > 0
+                        && (!status.alive
+                            || last_warn_flush
+                                .is_none_or(|t| tick_now.duration_since(t) >= KERNEL_WARN_COALESCE_WINDOW))
+                    {
+                        self.push_log(LogLevel::Warn, Diagnostic::KernelWarnings(pending_warn));
+                        pending_warn = 0;
+                        last_warn_flush = Some(tick_now);
+                    }
+                    if pending_info > 0
+                        && (pending_info >= KERNEL_INFO_FLUSH_THRESHOLD
+                            || tick_now.duration_since(last_info_flush) >= KERNEL_INFO_COALESCE_WINDOW)
+                    {
+                        self.push_log(LogLevel::Info, Diagnostic::KernelEvents(pending_info));
+                        pending_info = 0;
+                        last_info_flush = tick_now;
                     }
                     if !status.alive {
                         // Unexpected kernel exit!

@@ -93,6 +93,7 @@ class _RailItem extends StatefulWidget {
 
 class _RailItemState extends State<_RailItem> {
   bool _hovered = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
@@ -126,34 +127,51 @@ class _RailItemState extends State<_RailItem> {
                     ),
                   ),
                 ),
-              MouseRegion(
-                cursor: SystemMouseCursors.click,
-                onEnter: (_) => setState(() => _hovered = true),
-                onExit: (_) => setState(() => _hovered = false),
-                child: GestureDetector(
-                  onTap: widget.onTap,
-                  child: AnimatedContainer(
-                    duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: widget.selected
-                          ? t.accentPrimarySoft
-                          : (_hovered ? t.surface2 : Colors.transparent),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: widget.selected
-                            ? t.accentPrimaryRing
-                            : (_hovered ? t.borderControl : Colors.transparent),
+              FocusableActionDetector(
+                onShowHoverHighlight: (v) => setState(() => _hovered = v),
+                onShowFocusHighlight: (v) => setState(() => _focused = v),
+                actions: <Type, Action<Intent>>{
+                  ActivateIntent: CallbackAction<ActivateIntent>(
+                    onInvoke: (_) {
+                      widget.onTap();
+                      return null;
+                    },
+                  ),
+                },
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: widget.onTap,
+                    child: AnimatedContainer(
+                      duration: OrbitMotion.durationOf(
+                        context,
+                        OrbitMotion.fast,
                       ),
-                    ),
-                    alignment: Alignment.center,
-                    child: Icon(
-                      widget.icon,
-                      size: 19,
-                      color: widget.selected
-                          ? t.accentPrimaryHover
-                          : (_hovered ? t.textPrimary : t.textSecondary),
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: widget.selected
+                            ? t.accentPrimarySoft
+                            : (_hovered ? t.surface2 : Colors.transparent),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: _focused
+                              ? t.accentPrimary
+                              : widget.selected
+                              ? t.accentPrimaryRing
+                              : (_hovered
+                                    ? t.borderControl
+                                    : Colors.transparent),
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        widget.icon,
+                        size: 19,
+                        color: widget.selected
+                            ? t.accentPrimaryHover
+                            : (_hovered ? t.textPrimary : t.textSecondary),
+                      ),
                     ),
                   ),
                 ),

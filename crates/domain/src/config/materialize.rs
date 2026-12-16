@@ -46,9 +46,19 @@ pub fn materialize_runtime_config(
     let mut root = analyzed.root.clone();
     let mut stripped_fields = Vec::new();
 
-    // 1. Ensure log has no arbitrary file output.
-    if let Some(Value::Object(log_obj)) = root.get_mut("log") {
+    // 1. Ensure log never writes to disk (SSD-friendly) and clamp verbose levels to warn.
+    let log_entry = root
+        .entry("log".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Value::Object(log_obj) = log_entry {
         log_obj.remove("output");
+        let verbose = matches!(
+            log_obj.get("level").and_then(Value::as_str),
+            None | Some("trace" | "debug" | "info")
+        );
+        if verbose {
+            log_obj.insert("level".to_string(), Value::String("warn".to_string()));
+        }
     }
 
     // 2. Strip Linux-only TUN fields (or omit TUN in non-elevated test mode).
@@ -158,6 +168,9 @@ pub fn materialize_runtime_config(
         "path".to_string(),
         Value::String(plan.cache_db_path.clone()),
     );
+    // Keep SSD writes minimal: never persist per-packet FakeIP or DNS RDRC entries to bbolt.
+    cache_obj.insert("store_fakeip".to_string(), Value::Bool(false));
+    cache_obj.insert("store_rdrc".to_string(), Value::Bool(false));
     exp_obj.insert("cache_file".to_string(), Value::Object(cache_obj));
 
     let mut clash_obj = Map::new();

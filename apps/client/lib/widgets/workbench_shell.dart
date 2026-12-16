@@ -17,6 +17,7 @@ import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
 import 'import_dialogs.dart';
 import 'orbit_ui.dart';
+import 'welcome_view.dart';
 
 part 'workbench/title_bar.dart';
 part 'workbench/navigation.dart';
@@ -42,6 +43,7 @@ class WorkbenchShell extends ConsumerStatefulWidget {
 class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
   final TextEditingController _searchCtrl = TextEditingController();
   double? _dragWidth;
+  bool _resizeHovered = false;
 
   @override
   void dispose() {
@@ -188,6 +190,8 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
             builder: (ctx, constraints) {
               final totalW = constraints.maxWidth;
               final compact = totalW < 760;
+              final welcomeMode =
+                  snap.profiles.isEmpty && uiState.page == NavPage.overview;
 
               final maxSideW = math.max(180.0, math.min(480.0, totalW - 420.0));
               final sideW = (_dragWidth ?? prefs.sidebarWidth).clamp(
@@ -224,7 +228,9 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                 onSelectPage: ctrl.setPage,
                                 onToggleCollapse: ctrl.toggleSidebarCollapsed,
                               ),
-                            if (!compact && !prefs.sidebarCollapsed)
+                            if (!compact &&
+                                !prefs.sidebarCollapsed &&
+                                !welcomeMode)
                               SizedBox(
                                 width: sideW,
                                 child: Stack(
@@ -254,6 +260,12 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                       width: 5,
                                       child: MouseRegion(
                                         cursor: SystemMouseCursors.resizeColumn,
+                                        onEnter: (_) => setState(
+                                          () => _resizeHovered = true,
+                                        ),
+                                        onExit: (_) => setState(
+                                          () => _resizeHovered = false,
+                                        ),
                                         child: GestureDetector(
                                           behavior: HitTestBehavior.translucent,
                                           onDoubleTap: () {
@@ -273,7 +285,23 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                               ctrl.setSidebarWidth(committed);
                                             }
                                           },
-                                          child: const SizedBox.expand(),
+                                          child: Align(
+                                            alignment: Alignment.centerRight,
+                                            child: AnimatedContainer(
+                                              duration: OrbitMotion.durationOf(
+                                                context,
+                                                OrbitMotion.fast,
+                                              ),
+                                              width:
+                                                  (_resizeHovered ||
+                                                      _dragWidth != null)
+                                                  ? 2
+                                                  : 0,
+                                              color: _dragWidth != null
+                                                  ? t.accentPrimary
+                                                  : t.accentPrimaryRing,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -283,7 +311,12 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
 
                             // Main scrollable content
                             Expanded(
-                              child: LayoutBuilder(
+                              child: welcomeMode
+                                  ? UnauthenticatedWelcomeView(
+                                      uiState: uiState,
+                                      controller: ctrl,
+                                    )
+                                  : LayoutBuilder(
                                 builder: (ctx, mainBox) {
                                   final narrow = mainBox.maxWidth < 640;
                                   final pad = narrow ? 14.0 : 24.0;

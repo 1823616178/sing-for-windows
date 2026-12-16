@@ -10,6 +10,8 @@ pub(super) enum Diagnostic {
     RolledBack(u64),
     Rules(u32, u32, bool),
     KernelEvents(usize),
+    KernelWarnings(usize),
+    KernelErrors(usize),
 }
 impl From<&'static str> for Diagnostic {
     fn from(message: &'static str) -> Self {
@@ -33,6 +35,8 @@ impl Diagnostic {
                 }
             ),
             Self::KernelEvents(count) => format!("收到 {count} 条内核运行事件"),
+            Self::KernelWarnings(count) => format!("检测到 {count} 条内核警告事件"),
+            Self::KernelErrors(count) => format!("检测到 {count} 条内核错误事件"),
         }
     }
 }

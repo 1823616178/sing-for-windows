@@ -71,7 +71,7 @@ class _TitleBar extends StatelessWidget {
             ],
           ),
         ),
-        if (!compact) ...[
+        if (!compact && snap.profiles.isNotEmpty) ...[
           InkWell(
             onTap: onTapTab,
             child: Container(
@@ -113,6 +113,27 @@ class _TitleBar extends StatelessWidget {
             icon: Icon(LucideIcons.plus, size: 16, color: t.textSecondary),
             constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
           ),
+        ] else if (!compact) ...[
+          Container(
+            margin: const EdgeInsets.only(left: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: t.surface1,
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: t.borderSubtle),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                OrbitStatusDot(color: statusColor, size: 6),
+                const SizedBox(width: 6),
+                Text(
+                  snap.core.verified ? '内核已就绪 · 请登录或导入配置' : '首次使用引导',
+                  style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                ),
+              ],
+            ),
+          ),
         ],
         Expanded(
           child: enableWindowChrome
@@ -123,22 +144,14 @@ class _TitleBar extends StatelessWidget {
           _WinCaptionBtn(
             tooltip: '最小化',
             icon: LucideIcons.minus,
+            height: height,
             onTap: () => windowManager.minimize(),
           ),
-          _WinCaptionBtn(
-            tooltip: '最大化 / 还原',
-            icon: LucideIcons.square,
-            onTap: () async {
-              if (await windowManager.isMaximized()) {
-                await windowManager.unmaximize();
-              } else {
-                await windowManager.maximize();
-              }
-            },
-          ),
+          _WinMaximizeCaptionBtn(height: height),
           _WinCaptionBtn(
             tooltip: '关闭',
             icon: LucideIcons.x,
+            height: height,
             isClose: true,
             onTap: () {
               if (onCloseWindow != null) {
@@ -163,17 +176,52 @@ class _TitleBar extends StatelessWidget {
   }
 }
 
+class _WinMaximizeCaptionBtn extends StatefulWidget {
+  const _WinMaximizeCaptionBtn({required this.height});
+
+  final double height;
+
+  @override
+  State<_WinMaximizeCaptionBtn> createState() => _WinMaximizeCaptionBtnState();
+}
+
+class _WinMaximizeCaptionBtnState extends State<_WinMaximizeCaptionBtn> {
+  bool _maximized = false;
+
+  Future<void> _toggle() async {
+    final isMax = await windowManager.isMaximized();
+    if (isMax) {
+      await windowManager.unmaximize();
+    } else {
+      await windowManager.maximize();
+    }
+    if (mounted) setState(() => _maximized = !isMax);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _WinCaptionBtn(
+      tooltip: _maximized ? '还原窗口' : '最大化 / 还原',
+      icon: _maximized ? LucideIcons.copy : LucideIcons.square,
+      height: widget.height,
+      onTap: _toggle,
+    );
+  }
+}
+
 class _WinCaptionBtn extends StatefulWidget {
   const _WinCaptionBtn({
     required this.tooltip,
     required this.icon,
     required this.onTap,
+    required this.height,
     this.isClose = false,
   });
 
   final String tooltip;
   final IconData icon;
   final VoidCallback onTap;
+  final double height;
   final bool isClose;
 
   @override
@@ -196,7 +244,7 @@ class _WinCaptionBtnState extends State<_WinCaptionBtn> {
           onTap: widget.onTap,
           child: Container(
             width: 40,
-            height: 36,
+            height: widget.height,
             color: _hovered
                 ? (widget.isClose ? t.closeHover : t.surface2)
                 : Colors.transparent,

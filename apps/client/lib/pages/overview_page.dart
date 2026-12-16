@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -132,21 +133,64 @@ class OverviewPage extends StatelessWidget {
         ],
 
         if (profile == null && snap.portalProfile != null) ...[
-          OrbitButton(
-            label: '查看已保存的配置',
-            onPressed: () => controller.setPage(NavPage.profiles),
+          OrbitBox(
+            padding: const EdgeInsets.all(16),
+            borderColor: t.accentPrimaryRing,
+            child: Row(
+              children: [
+                const OrbitIconTile(icon: LucideIcons.fileCheck, lit: true),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '配置已保存，尚未设为当前活动配置',
+                        style: OrbitFonts.heading(context, size: 14),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        snap.core.verified
+                            ? '请前往配置管理启用已保存的 SBM 配置，随后即可建立连接。'
+                            : '请先在设置安装官方内核，再前往配置管理完成检查并启用。',
+                        style: TextStyle(fontSize: 12, color: t.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                OrbitButton(
+                  label: '查看已保存的配置',
+                  compact: true,
+                  style: OrbitButtonStyle.primary,
+                  onPressed: () => controller.setPage(NavPage.profiles),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 14),
         ] else if (profile == null) ...[
           OrbitBox(
             padding: const EdgeInsets.all(20),
+            borderColor: t.accentPrimaryRing,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('还没有配置', style: OrbitFonts.heading(context, size: 15)),
-                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const OrbitIconTile(icon: LucideIcons.fileText, lit: true),
+                    const SizedBox(width: 10),
+                    Text(
+                      snap.profiles.isEmpty ? '还没有配置' : '尚未选用活动配置',
+                      style: OrbitFonts.heading(context, size: 15),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
                 Text(
-                  '登录 SBM 获取已分配的节点，或导入本地文件和订阅链接。',
+                  snap.profiles.isEmpty
+                      ? '登录 SBM 获取已分配的节点，或导入本地文件和订阅链接。'
+                      : '本地已保存 ${snap.profiles.length} 份配置，请选择一份设为当前配置或导入新配置。',
                   style: TextStyle(fontSize: 13, color: t.textSecondary),
                 ),
                 const SizedBox(height: 14),
@@ -154,13 +198,21 @@ class OverviewPage extends StatelessWidget {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    OrbitButton(
-                      label: '登录 SBM 获取配置',
-                      icon: LucideIcons.userRound,
-                      style: OrbitButtonStyle.primary,
-                      onPressed: () =>
-                          showPortalImportFlow(context, controller),
-                    ),
+                    if (snap.profiles.isNotEmpty)
+                      OrbitButton(
+                        label: '前往配置管理',
+                        icon: LucideIcons.fileText,
+                        style: OrbitButtonStyle.primary,
+                        onPressed: () => controller.setPage(NavPage.profiles),
+                      )
+                    else
+                      OrbitButton(
+                        label: '登录 SBM 获取配置',
+                        icon: LucideIcons.userRound,
+                        style: OrbitButtonStyle.primary,
+                        onPressed: () =>
+                            showPortalImportFlow(context, controller),
+                      ),
                     OrbitButton(
                       label: '添加配置',
                       icon: LucideIcons.plus,
@@ -185,7 +237,7 @@ class OverviewPage extends StatelessWidget {
           const SizedBox(height: 14),
         ],
 
-        if (profile != null || snap.portalProfile == null) ...[
+        if (profile != null) ...[
           // 60s traffic chart
           Consumer(
             builder: (context, ref, _) {
@@ -330,6 +382,9 @@ class _PropertiesCard extends StatelessWidget {
         icon: LucideIcons.server,
         label: connected ? '当前节点' : '首选节点',
         value: snap.displayNodeName,
+        liveDotColor: snap.phase == ConnectionPhase.connected
+            ? t.accentSecondary
+            : null,
         onTap: onTapNode,
       ),
       Consumer(
@@ -438,6 +493,7 @@ class _PropCell extends StatelessWidget {
     required this.label,
     required this.value,
     this.monoValue = false,
+    this.liveDotColor,
     this.onTap,
   });
 
@@ -445,13 +501,14 @@ class _PropCell extends StatelessWidget {
   final String label;
   final String value;
   final bool monoValue;
+  final Color? liveDotColor;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
     final content = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.center,
@@ -473,6 +530,10 @@ class _PropCell extends StatelessWidget {
           const SizedBox(height: 6),
           Row(
             children: [
+              if (liveDotColor != null) ...[
+                OrbitStatusDot(color: liveDotColor!, size: 6.5, glow: true),
+                const SizedBox(width: 7),
+              ],
               Flexible(
                 child: Text(
                   value,
@@ -511,22 +572,53 @@ class _PropCell extends StatelessWidget {
   }
 }
 
-class LogRowWidget extends StatelessWidget {
-  const LogRowWidget({super.key, required this.entry, required this.narrow});
+class LogRowWidget extends StatefulWidget {
+  const LogRowWidget({
+    super.key,
+    required this.entry,
+    required this.narrow,
+    this.onCopied,
+  });
 
   final LogEntry entry;
   final bool narrow;
+  final VoidCallback? onCopied;
+
+  @override
+  State<LogRowWidget> createState() => _LogRowWidgetState();
+}
+
+class _LogRowWidgetState extends State<LogRowWidget> {
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
+    final entry = widget.entry;
+    final narrow = widget.narrow;
     final levelColor = switch (entry.level) {
       LogLevel.info => t.accentSecondary,
       LogLevel.warn => t.warning,
       LogLevel.error => t.error,
     };
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+    final accentRow = entry.level != LogLevel.info;
+    final row = Container(
+      decoration: BoxDecoration(
+        color: _hovered && widget.onCopied != null
+            ? t.surface1
+            : (entry.level == LogLevel.error
+                  ? t.error.withValues(alpha: 0.06)
+                  : entry.level == LogLevel.warn
+                  ? t.warning.withValues(alpha: 0.05)
+                  : Colors.transparent),
+        border: Border(
+          left: BorderSide(
+            color: accentRow ? levelColor : Colors.transparent,
+            width: 2,
+          ),
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -542,31 +634,72 @@ class LogRowWidget extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          SizedBox(
-            width: narrow ? 42 : 48,
+          Container(
+            width: narrow ? 44 : 50,
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+            decoration: BoxDecoration(
+              color: levelColor.withValues(alpha: 0.13),
+              borderRadius: BorderRadius.circular(3),
+            ),
+            alignment: Alignment.center,
             child: Text(
               entry.level.code,
               style: OrbitFonts.mono(
                 context,
-                size: narrow ? 11 : 12,
+                size: narrow ? 10.5 : 11,
                 weight: FontWeight.w600,
                 color: levelColor,
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 10),
           Expanded(
             child: Text(
               entry.message,
               style: TextStyle(
                 fontSize: narrow ? 12 : 12.5,
-                color: t.textSecondary,
+                color: entry.level == LogLevel.error
+                    ? t.textPrimary
+                    : t.textSecondary,
                 height: 1.5,
               ),
             ),
           ),
+          if (widget.onCopied != null && _hovered) ...[
+            const SizedBox(width: 6),
+            Tooltip(
+              message: '复制此条日志',
+              child: InkWell(
+                borderRadius: BorderRadius.circular(4),
+                onTap: () async {
+                  await Clipboard.setData(
+                    ClipboardData(
+                      text:
+                          '${entry.formattedTime} [${entry.level.code}] ${entry.message}',
+                    ),
+                  );
+                  widget.onCopied?.call();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(
+                    LucideIcons.copy,
+                    size: 13,
+                    color: t.accentPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
+    );
+
+    if (widget.onCopied == null) return row;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: row,
     );
   }
 }

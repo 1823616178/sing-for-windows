@@ -232,12 +232,19 @@ impl AppService {
             sidebar_width: prefs.sidebar_width.clamp(180.0, 480.0),
             ..prefs
         };
-        {
+        let changed = {
             let mut inner = self.inner.lock().unwrap();
-            self.store.save_preferences(&clamped)?;
-            inner.preferences = clamped.clone();
+            if inner.preferences == clamped {
+                false
+            } else {
+                self.store.save_preferences(&clamped)?;
+                inner.preferences = clamped.clone();
+                true
+            }
+        };
+        if changed {
+            self.emit_snapshot();
         }
-        self.emit_snapshot();
         Ok(clamped)
     }
 }

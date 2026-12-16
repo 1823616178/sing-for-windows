@@ -65,20 +65,44 @@ Future<void> showImportConfigFlow(
   if (choice == 'portal') {
     await showPortalImportFlow(context, controller);
   } else if (choice == 'file') {
-    const typeGroup = XTypeGroup(label: 'JSON', extensions: ['json']);
-    final file = await openFile(acceptedTypeGroups: [typeGroup]);
-    if (!context.mounted || file == null) return;
-    try {
-      final preview = await controller.previewImportFile(file.path);
-      if (!context.mounted) return;
-      await _showPreviewAndStageModal(context, controller, preview);
-    } catch (e) {
-      controller.showToast(e.toString());
-    }
+    await importFromLocalFileFlow(context, controller);
   } else if (choice == 'url') {
-    await _showUrlInputModal(context, controller);
+    await importFromUrlFlow(context, controller);
   }
 }
+
+Future<void> importFromLocalFileFlow(
+  BuildContext context,
+  ClientController controller,
+) async {
+  const typeGroup = XTypeGroup(label: 'JSON', extensions: ['json']);
+  final file = await openFile(acceptedTypeGroups: [typeGroup]);
+  if (!context.mounted || file == null) return;
+  try {
+    final preview = await controller.previewImportFile(file.path);
+    if (!context.mounted) return;
+    await _showPreviewAndStageModal(context, controller, preview);
+  } catch (e) {
+    controller.showToast(e.toString());
+  }
+}
+
+Future<void> importFromUrlFlow(
+  BuildContext context,
+  ClientController controller,
+) => _showUrlInputModal(context, controller);
+
+Future<void> completeImportPreviewFlow(
+  BuildContext context,
+  ClientController controller,
+  ImportPreview preview, {
+  int? expectedRevision,
+}) => _showPreviewAndStageModal(
+  context,
+  controller,
+  preview,
+  expectedRevision: expectedRevision,
+);
 
 Future<void> showPortalImportFlow(
   BuildContext context,
@@ -379,19 +403,12 @@ Future<void> _showPreviewAndStageModal(
                             ],
                             if (s.hasHttpRules && preview.canStageRules) ...[
                               const SizedBox(height: 10),
-                              for (final rule in s.ruleSources.where(
-                                (r) => r.isRemote && r.isHttp,
-                              ))
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 4),
-                                  child: Text(
-                                    'HTTP · ${rule.host ?? '来源未知'}  /  ${rule.tag}',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: t.warning,
-                                    ),
-                                  ),
-                                ),
+                              _HttpRulesBox(
+                                rules: s.ruleSources
+                                    .where((r) => r.isRemote && r.isHttp)
+                                    .toList(growable: false),
+                              ),
+                              const SizedBox(height: 6),
                               Material(
                                 type: MaterialType.transparency,
                                 child: CheckboxListTile(
@@ -834,6 +851,87 @@ Future<void> showRecoveryDialog(
       ),
     ],
   );
+}
+
+class _HttpRulesBox extends StatelessWidget {
+  const _HttpRulesBox({required this.rules});
+
+  final List<RuleSourceSummary> rules;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final grouped = <String, List<String>>{};
+    for (final r in rules) {
+      final host = r.host ?? '来源未知';
+      grouped.putIfAbsent(host, () => []).add(r.tag);
+    }
+    return Container(
+      constraints: const BoxConstraints(maxHeight: 132),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: t.appBg,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: t.accentPrimaryRing),
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final entry in grouped.entries) ...[
+              Row(
+                children: [
+                  Icon(LucideIcons.globe, size: 12.5, color: t.warning),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'HTTP · ${entry.key}（${entry.value.length} 项）',
+                      style: OrbitFonts.mono(
+                        context,
+                        size: 11.5,
+                        weight: FontWeight.w600,
+                        color: t.warning,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              Wrap(
+                spacing: 5,
+                runSpacing: 4,
+                children: entry.value
+                    .map(
+                      (tag) => Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: t.surface2,
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(color: t.borderSubtle),
+                        ),
+                        child: Text(
+                          tag,
+                          style: OrbitFonts.mono(
+                            context,
+                            size: 11,
+                            color: t.textSecondary,
+                          ),
+                        ),
+                      ),
+                    )
+                    .toList(),
+              ),
+              if (entry.key != grouped.entries.last.key)
+                const SizedBox(height: 8),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _SourceChoiceRow extends StatelessWidget {

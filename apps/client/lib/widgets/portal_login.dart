@@ -19,7 +19,7 @@ Future<ImportPreview?> showPortalLogin(
   title: profile == null ? 'SBM 用户门户' : '重新登录 SBM',
   icon: LucideIcons.userRound,
   barrierDismissible: false,
-  body: _PortalLoginForm(
+  body: PortalLoginForm(
     controller: controller,
     profile: profile,
     server: server,
@@ -28,22 +28,29 @@ Future<ImportPreview?> showPortalLogin(
   actions: const [],
 );
 
-class _PortalLoginForm extends StatefulWidget {
-  const _PortalLoginForm({
+class PortalLoginForm extends StatefulWidget {
+  const PortalLoginForm({
+    super.key,
     required this.controller,
+    this.onPreviewReady,
     this.profile,
     this.server,
     this.host,
+    this.compactHeader = false,
   });
-  final String? server, host;
+
+  final String? server;
+  final String? host;
   final ClientController controller;
   final ProfileSummary? profile;
+  final ValueChanged<ImportPreview>? onPreviewReady;
+  final bool compactHeader;
 
   @override
-  State<_PortalLoginForm> createState() => _PortalLoginFormState();
+  State<PortalLoginForm> createState() => _PortalLoginFormState();
 }
 
-class _PortalLoginFormState extends State<_PortalLoginForm> {
+class _PortalLoginFormState extends State<PortalLoginForm> {
   late final _server = TextEditingController(
     text: widget.host != null
         ? 'https://${widget.host!}'
@@ -71,6 +78,53 @@ class _PortalLoginFormState extends State<_PortalLoginForm> {
     _display.dispose();
     _invite.dispose();
     super.dispose();
+  }
+
+  void _switchMode(bool register) {
+    if (_busy || _register == register) return;
+    _password.clear();
+    _confirm.clear();
+    _invite.clear();
+    setState(() {
+      _notice = null;
+      _error = null;
+      _register = register;
+    });
+  }
+
+  Future<void> _probeServer() async {
+    if (_busy) return;
+    final baseUrl = _server.text.trim();
+    if (baseUrl.isEmpty) {
+      setState(() {
+        _notice = null;
+        _error = '请先输入中心地址，例如 https://panel.example.com';
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _probing = true;
+      _notice = null;
+      _error = null;
+    });
+    try {
+      final s = await widget.controller.portalHealth(baseUrl);
+      if (mounted) setState(() => _notice = s);
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _error = e is ClientError ? e.userMessage : '无法连接到中心，请核对地址与网络',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _probing = false;
+        });
+      }
+    }
   }
 
   Future<void> _submit() async {
@@ -145,9 +199,16 @@ class _PortalLoginFormState extends State<_PortalLoginForm> {
         profileId: widget.profile?.id,
         server: widget.server,
       );
-      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (!mounted) return;
       _password.clear();
-      Navigator.of(context).pop(result);
+      if (widget.onPreviewReady != null) {
+        setState(() => _busy = false);
+        widget.onPreviewReady!(result);
+      } else if (ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop(result);
+      } else {
+        setState(() => _busy = false);
+      }
     } catch (e) {
       if (!mounted) return;
       _password.clear();
@@ -159,101 +220,161 @@ class _PortalLoginFormState extends State<_PortalLoginForm> {
     }
   }
 
-  Widget _field(
-    String label,
-    TextEditingController controller, {
-    String? hint,
-    bool password = false,
-    bool readOnly = false,
-    bool autofocus = false,
-  }) {
-    final t = context.orbit;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(label, style: TextStyle(color: t.textSecondary, fontSize: 12.5)),
-          const SizedBox(height: 5),
-          TextField(
-            controller: controller,
-            readOnly: readOnly,
-            enabled: !_busy,
-            autofocus: autofocus,
-            autocorrect: false,
-            enableSuggestions: false,
-            obscureText: password,
-            textInputAction: password && (!_register || controller == _confirm)
-                ? TextInputAction.done
-                : TextInputAction.next,
-            onSubmitted: password && (!_register || controller == _confirm)
-                ? (_) => _submit()
-                : null,
-            style: TextStyle(fontSize: 13, color: t.textPrimary),
-            cursorColor: t.accentPrimary,
-            decoration: InputDecoration(
-              hintText: hint,
-              hintStyle: TextStyle(color: t.textMuted),
-              isDense: true,
-              filled: true,
-              fillColor: t.appBg,
-              contentPadding: const EdgeInsets.all(11),
-              enabledBorder: OutlineInputBorder(
-                borderSide: BorderSide(color: t.borderControl),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderSide: BorderSide(color: t.accentPrimary),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
+    final t = context.orbit;
     final refresh = widget.profile != null;
+    final canSwitchMode = !refresh && widget.server == null;
+    final serverReadOnly = refresh || widget.host != null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          _register
-              ? '创建 SBM 用户账号。管理员开启邀请注册时，请填写一次性邀请码。'
-              : refresh
-              ? '会话已失效。请使用原账号登录，确认预览后再更新配置。'
-              : '保存后每 15 分钟同步账号和节点，检查 TUIC / VLESS / Hysteria2 配置更新。Windows 会加密保存令牌，不保存密码。',
-          style: TextStyle(
-            fontSize: 12.5,
-            height: 1.5,
-            color: context.orbit.textSecondary,
+        if (canSwitchMode) ...[
+          OrbitSegmentedControl<bool>(
+            expand: true,
+            enabled: !_busy,
+            value: _register,
+            onChanged: _switchMode,
+            options: const [
+              OrbitSegmentOption(
+                value: false,
+                label: '登录 SBM',
+                icon: LucideIcons.logIn,
+              ),
+              OrbitSegmentOption(
+                value: true,
+                label: '注册账号',
+                icon: LucideIcons.userPlus,
+              ),
+            ],
           ),
-        ),
-        const SizedBox(height: 14),
-        _field(
-          '中心地址',
-          _server,
-          hint: 'https://panel.example.com',
-          readOnly: refresh || widget.host != null,
-          autofocus: !refresh,
-        ),
-        if (widget.server != null)
-          Text(
-            '单服务器配置 · ${widget.server!}，请登录以单独保存',
-            style: TextStyle(color: context.orbit.accentPrimary),
-          ),
-        _field('用户名', _name, autofocus: refresh),
-        if (_register) ...[
-          _field('昵称（可选）', _display),
-          _field('邀请码（按需填写）', _invite),
+          const SizedBox(height: 12),
         ],
-        _field(
-          '密码',
-          _password,
-          password: true,
-          hint: _register ? '至少 9 个字符，最多 72 个 UTF-8 字节' : null,
+        if (!widget.compactHeader || _register || refresh) ...[
+          Text(
+            _register
+                ? '创建 SBM 用户账号。若管理员开启邀请注册，请填写一次性邀请码。'
+                : refresh
+                ? '会话已失效。请使用原账号登录，确认预览后再更新配置。'
+                : '保存后每 15 分钟静默检查账号与节点更新，Windows 使用 DPAPI 加密保存令牌，不保存密码。',
+            style: TextStyle(fontSize: 12, height: 1.5, color: t.textSecondary),
+          ),
+          const SizedBox(height: 14),
+        ],
+        if (widget.server != null) ...[
+          OrbitBanner(
+            tone: OrbitBannerTone.notice,
+            message: '单服务器配置 · ${widget.server!}，请登录以单独保存',
+          ),
+          const SizedBox(height: 12),
+        ],
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: OrbitTextField(
+            label: '中心地址',
+            labelTrailing: InkWell(
+              onTap: _busy ? null : _probeServer,
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _probing ? LucideIcons.loader : LucideIcons.radio,
+                      size: 12,
+                      color: _busy ? t.textDisabled : t.accentPrimary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      _probing ? '检测中…' : '检测中心',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: _busy ? t.textDisabled : t.accentPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            controller: _server,
+            hintText: 'https://panel.example.com',
+            prefixIcon: LucideIcons.globe,
+            readOnly: serverReadOnly,
+            enabled: !_busy,
+            autofocus: !refresh && !widget.compactHeader,
+            textInputAction: TextInputAction.next,
+          ),
         ),
-        if (_register) _field('确认密码', _confirm, password: true),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: OrbitTextField(
+            label: '用户名',
+            controller: _name,
+            hintText: _register ? '小写字母或数字开头，1–32 位' : '输入门户用户名',
+            prefixIcon: LucideIcons.userRound,
+            enabled: !_busy,
+            autofocus: refresh,
+            textInputAction: TextInputAction.next,
+          ),
+        ),
+        if (_register) ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: OrbitTextField(
+              label: '昵称（可选）',
+              controller: _display,
+              hintText: '用于在概览卡片展示',
+              prefixIcon: LucideIcons.badgeInfo,
+              enabled: !_busy,
+              textInputAction: TextInputAction.next,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: OrbitTextField(
+              label: '邀请码（按需填写）',
+              controller: _invite,
+              hintText: '开启邀请注册时必填',
+              prefixIcon: LucideIcons.ticket,
+              enabled: !_busy,
+              textInputAction: TextInputAction.next,
+            ),
+          ),
+        ],
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: OrbitTextField(
+            label: '密码',
+            controller: _password,
+            hintText: _register ? '至少 9 个字符，最多 72 字节' : '输入门户密码',
+            prefixIcon: LucideIcons.lock,
+            obscureText: true,
+            showPasswordToggle: true,
+            enabled: !_busy,
+            textInputAction: _register
+                ? TextInputAction.next
+                : TextInputAction.done,
+            onSubmitted: _register ? null : (_) => _submit(),
+          ),
+        ),
+        if (_register)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: OrbitTextField(
+              label: '确认密码',
+              controller: _confirm,
+              hintText: '再次输入密码',
+              prefixIcon: LucideIcons.lockKeyhole,
+              obscureText: true,
+              showPasswordToggle: true,
+              enabled: !_busy,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+            ),
+          ),
         if (_notice != null) ...[
           OrbitBanner(tone: OrbitBannerTone.notice, message: _notice!),
           const SizedBox(height: 12),
@@ -262,72 +383,17 @@ class _PortalLoginFormState extends State<_PortalLoginForm> {
           OrbitBanner(tone: OrbitBannerTone.error, message: _error!),
           const SizedBox(height: 12),
         ],
+        const SizedBox(height: 2),
         OrbitButton(
           style: OrbitButtonStyle.primary,
           expand: true,
-          icon: _busy ? LucideIcons.loader : LucideIcons.logIn,
-          label: _probing
-              ? '正在检测中心…'
-              : _register
-              ? (_busy ? '正在注册…' : '提交注册')
-              : (_busy ? '正在登录并获取配置…' : '登录并获取配置'),
+          icon: _busy && !_probing
+              ? LucideIcons.loader
+              : (_register ? LucideIcons.userPlus : LucideIcons.logIn),
+          label: _register
+              ? (_busy && !_probing ? '正在注册…' : '提交注册')
+              : (_busy && !_probing ? '正在登录并获取配置…' : '登录并获取配置'),
           onPressed: _busy ? null : _submit,
-        ),
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          children: [
-            OrbitButton(
-              label: '检测中心',
-              compact: true,
-              style: OrbitButtonStyle.link,
-              onPressed: _busy
-                  ? null
-                  : () async {
-                      setState(() {
-                        _busy = true;
-                        _probing = true;
-                        _notice = null;
-                        _error = null;
-                      });
-                      try {
-                        final s = await widget.controller.portalHealth(
-                          _server.text.trim(),
-                        );
-                        if (mounted) setState(() => _notice = s);
-                      } catch (e) {
-                        if (mounted) setState(() => _error = e.toString());
-                      } finally {
-                        if (mounted) {
-                          setState(() {
-                            _busy = false;
-                            _probing = false;
-                          });
-                        }
-                      }
-                    },
-            ),
-            if (!refresh && widget.server == null)
-              Align(
-                widthFactor: 1,
-                alignment: Alignment.centerRight,
-                child: OrbitButton(
-                  style: OrbitButtonStyle.link,
-                  label: _register ? '返回登录' : '注册账号',
-                  onPressed: _busy
-                      ? null
-                      : () {
-                          _password.clear();
-                          _confirm.clear();
-                          _invite.clear();
-                          setState(() {
-                            _notice = null;
-                            _error = null;
-                            _register = !_register;
-                          });
-                        },
-                ),
-              ),
-          ],
         ),
       ],
     );

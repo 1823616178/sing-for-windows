@@ -74,15 +74,27 @@ class TrafficPanel extends StatelessWidget {
             decoration: BoxDecoration(
               border: Border(bottom: BorderSide(color: t.borderSubtle)),
             ),
-            child: Row(
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Icon(LucideIcons.activity, size: 17, color: t.accentPrimary),
-                const SizedBox(width: 8),
-                Text('实时流量', style: OrbitFonts.heading(context, size: 15)),
-                const Spacer(),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      LucideIcons.activity,
+                      size: 17,
+                      color: t.accentPrimary,
+                    ),
+                    const SizedBox(width: 8),
+                    Text('实时流量', style: OrbitFonts.heading(context, size: 15)),
+                  ],
+                ),
                 Text(
-                  '最近 60 秒',
-                  style: TextStyle(fontSize: 12, color: t.textSecondary),
+                  'MB/s · 最近 60 秒',
+                  style: TextStyle(fontSize: 12, color: t.textMuted),
                 ),
               ],
             ),
@@ -90,12 +102,12 @@ class TrafficPanel extends StatelessWidget {
           Padding(
             padding: EdgeInsets.fromLTRB(
               narrow ? 12 : 16,
-              14,
+              12,
               narrow ? 12 : 16,
-              10,
+              8,
             ),
             child: Wrap(
-              spacing: narrow ? 20 : 40,
+              spacing: narrow ? 20 : 36,
               runSpacing: 8,
               children: [
                 _RateMetric(
@@ -120,10 +132,10 @@ class TrafficPanel extends StatelessWidget {
               narrow ? 12 : 16,
               4,
               narrow ? 12 : 16,
-              14,
+              12,
             ),
             child: SizedBox(
-              height: math.max(narrow ? 132.0 : 166.0, scaled * 9),
+              height: math.max(narrow ? 118.0 : 138.0, scaled * 9),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -156,17 +168,47 @@ class TrafficPanel extends StatelessWidget {
                         Expanded(
                           child: Semantics(
                             label: '最近一分钟上下行速率曲线，单位 MB/s',
-                            child: CustomPaint(
-                              painter: _TrafficPainter(
-                                history: connectedAndHealthy
-                                    ? history
-                                    : const [],
-                                maxMbs: maxMbs,
-                                gridColor: t.border,
-                                downloadColor: t.accentSecondary,
-                                uploadColor: t.accentPrimary,
-                              ),
-                              size: Size.infinite,
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                CustomPaint(
+                                  painter: _TrafficPainter(
+                                    history: connectedAndHealthy
+                                        ? history
+                                        : const [],
+                                    maxMbs: maxMbs,
+                                    gridColor: t.border,
+                                    downloadColor: t.accentSecondary,
+                                    uploadColor: t.accentPrimary,
+                                  ),
+                                  size: Size.infinite,
+                                ),
+                                if (!connectedAndHealthy)
+                                  Center(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: t.surface1.withValues(
+                                          alpha: 0.9,
+                                        ),
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(
+                                          color: t.borderSubtle,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '未建立隧道 · 连接后显示实时速率',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          color: t.textMuted,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                         ),
@@ -309,12 +351,12 @@ class _TrafficPainter extends CustomPainter {
 
     // Area gradient under download line
     final firstX = (startSlot / (totalSlots - 1)) * size.width;
-    final fillPath = Path.from(dlPath)
+    final dlFillPath = Path.from(dlPath)
       ..lineTo(size.width, size.height - 1)
       ..lineTo(firstX, size.height - 1)
       ..close();
 
-    final fillPaint = Paint()
+    final dlFillPaint = Paint()
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
@@ -323,7 +365,23 @@ class _TrafficPainter extends CustomPainter {
           downloadColor.withValues(alpha: 0.01),
         ],
       ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
-    canvas.drawPath(fillPath, fillPaint);
+    canvas.drawPath(dlFillPath, dlFillPaint);
+
+    // Subtle area gradient under upload line
+    final ulFillPath = Path.from(ulPath)
+      ..lineTo(size.width, size.height - 1)
+      ..lineTo(firstX, size.height - 1)
+      ..close();
+    final ulFillPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          uploadColor.withValues(alpha: 0.10),
+          uploadColor.withValues(alpha: 0.0),
+        ],
+      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
+    canvas.drawPath(ulFillPath, ulFillPaint);
 
     final dlStroke = Paint()
       ..color = downloadColor
@@ -335,9 +393,32 @@ class _TrafficPainter extends CustomPainter {
     final ulStroke = Paint()
       ..color = uploadColor
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.7
+      ..strokeWidth = 1.6
       ..strokeJoin = StrokeJoin.round;
     canvas.drawPath(ulPath, ulStroke);
+
+    // Live endpoint markers at the latest sample
+    final latest = history.last;
+    final lastDlY =
+        size.height -
+        1 -
+        ((latest.downloadBps / (1024 * 1024)).clamp(0.0, maxMbs) / maxMbs) *
+            (size.height - 4);
+    final lastUlY =
+        size.height -
+        1 -
+        ((latest.uploadBps / (1024 * 1024)).clamp(0.0, maxMbs) / maxMbs) *
+            (size.height - 4);
+    canvas.drawCircle(
+      Offset(size.width - 1.5, lastDlY),
+      3.0,
+      Paint()..color = downloadColor,
+    );
+    canvas.drawCircle(
+      Offset(size.width - 1.5, lastUlY),
+      2.6,
+      Paint()..color = uploadColor,
+    );
   }
 
   @override

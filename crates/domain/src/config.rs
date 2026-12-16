@@ -1060,6 +1060,10 @@ mod tests {
             parsed["experimental"]["clash_api"]["external_controller"],
             "127.0.0.1:19091"
         );
+        assert_eq!(parsed["log"]["level"], "warn");
+        assert!(parsed["log"].get("output").is_none());
+        assert_eq!(parsed["experimental"]["cache_file"]["store_fakeip"], false);
+        assert_eq!(parsed["experimental"]["cache_file"]["store_rdrc"], false);
         assert_eq!(parsed["outbounds"][0]["default"], "ws-b");
     }
 }

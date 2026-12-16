@@ -23,13 +23,13 @@ class _DesktopStatusBar extends StatelessWidget {
 
     return Container(
       height: 26,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: t.surfaceChrome,
         border: Border(top: BorderSide(color: t.border)),
       ),
-      child: DefaultTextStyle(
-        style: TextStyle(fontSize: 11, color: t.textSecondary),
+      child: DefaultTextStyle.merge(
+        style: TextStyle(fontSize: 11, color: t.textSecondary, height: 1.2),
         child: Row(
           children: [
             Expanded(
@@ -38,7 +38,11 @@ class _DesktopStatusBar extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    OrbitStatusDot(color: statusColor, size: 6),
+                    OrbitStatusDot(
+                      color: statusColor,
+                      size: 6,
+                      glow: snap.phase == ConnectionPhase.connected,
+                    ),
                     const SizedBox(width: 6),
                     Text('${snap.phase.label} · ${snap.displayNodeName}'),
                     const SizedBox(width: 14),
@@ -46,41 +50,88 @@ class _DesktopStatusBar extends StatelessWidget {
                       'sing-box v${snap.core.targetVersion} · ${snap.core.targetArch}',
                       style: TextStyle(color: t.textMuted),
                     ),
-                    const SizedBox(width: 14),
-                    InkWell(
+                    const SizedBox(width: 10),
+                    _StatusAction(
+                      icon: LucideIcons.shieldCheck,
+                      label: rulesText,
                       onTap: onOpenProfiles,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            LucideIcons.shieldCheck,
-                            size: 12,
-                            color: t.textSecondary,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(rulesText),
-                        ],
-                      ),
                     ),
                   ],
                 ),
               ),
             ),
-            const SizedBox(width: 12),
-            Text(snap.reachability.label, style: TextStyle(color: t.textMuted)),
-            const SizedBox(width: 14),
-            InkWell(
-              onTap: onOpenLogs,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(LucideIcons.terminal, size: 12, color: t.textSecondary),
-                  const SizedBox(width: 4),
-                  const Text('运行日志'),
-                ],
+            const SizedBox(width: 10),
+            Tooltip(
+              message: '隐私优先：默认不主动探测外网，仅在手动测速时发起请求',
+              child: Text(
+                snap.reachability.label,
+                style: TextStyle(color: t.textMuted),
               ),
             ),
+            const SizedBox(width: 10),
+            _StatusAction(
+              icon: LucideIcons.terminal,
+              label: '运行日志',
+              onTap: onOpenLogs,
+            ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusAction extends StatefulWidget {
+  const _StatusAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  State<_StatusAction> createState() => _StatusActionState();
+}
+
+class _StatusActionState extends State<_StatusAction> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          decoration: BoxDecoration(
+            color: _hovered ? t.surface2 : Colors.transparent,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                widget.icon,
+                size: 12,
+                color: _hovered ? t.accentPrimary : t.textSecondary,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  color: _hovered ? t.textPrimary : t.textSecondary,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

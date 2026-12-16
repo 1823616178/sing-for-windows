@@ -30,9 +30,19 @@ class _NodeSidebar extends StatelessWidget {
 
     final query = uiState.searchQuery.trim().toLowerCase();
     final filter = uiState.protocolFilter;
+    final protocols = <String>['全部'];
+    for (final n in allNodes) {
+      final p = n.protocol.toUpperCase();
+      if (p.isNotEmpty && !protocols.contains(p)) {
+        protocols.add(p);
+      }
+    }
+    final activeFilter = protocols.contains(filter) ? filter : '全部';
+
     final filtered = allNodes
         .where((n) {
-          if (filter != '全部' && !n.protocol.toUpperCase().startsWith(filter)) {
+          if (activeFilter != '全部' &&
+              !n.protocol.toUpperCase().startsWith(activeFilter)) {
             return false;
           }
           if (query.isNotEmpty &&
@@ -44,14 +54,6 @@ class _NodeSidebar extends StatelessWidget {
           return true;
         })
         .toList(growable: false);
-
-    final protocols = <String>['全部', 'TUIC', 'VLESS'];
-    for (final n in allNodes) {
-      final p = n.protocol.toUpperCase();
-      if (p.isNotEmpty && !protocols.contains(p)) {
-        protocols.add(p);
-      }
-    }
 
     final connected = snap.phase == ConnectionPhase.connected;
 
@@ -120,105 +122,156 @@ class _NodeSidebar extends StatelessWidget {
             ),
           ),
 
-          // Search box (height 34 / compact 42)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
-            child: SizedBox(
-              height: compact ? 42 : 34,
-              child: TextField(
-                controller: searchCtrl,
-                onChanged: controller.setSearchQuery,
-                style: TextStyle(fontSize: 12.5, color: t.textPrimary),
-                cursorColor: t.accentPrimary,
-                decoration: InputDecoration(
-                  hintText: '搜索节点或协议',
-                  suffixIconConstraints: const BoxConstraints(
-                    maxHeight: 32,
-                    maxWidth: 32,
-                  ),
-                  suffixIcon: searchCtrl.text.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: '清除搜索',
-                          padding: EdgeInsets.zero,
-                          icon: const Icon(LucideIcons.x, size: 14),
-                          onPressed: () {
-                            searchCtrl.clear();
-                            controller.setSearchQuery('');
-                          },
-                        ),
-                  hintStyle: TextStyle(fontSize: 12.5, color: t.textMuted),
-                  prefixIcon: Icon(
-                    LucideIcons.search,
-                    size: 14,
-                    color: t.textMuted,
-                  ),
-                  prefixIconConstraints: const BoxConstraints(
-                    minWidth: 34,
-                    minHeight: 34,
-                  ),
-                  filled: true,
-                  fillColor: t.appBg,
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(5),
-                    borderSide: BorderSide(color: t.borderControl),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(5),
-                    borderSide: BorderSide(color: t.accentPrimary, width: 1.4),
+          if (allNodes.isNotEmpty) ...[
+            // Search box (height 34 / compact 42)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
+              child: SizedBox(
+                height: compact ? 42 : 34,
+                child: TextField(
+                  controller: searchCtrl,
+                  onChanged: controller.setSearchQuery,
+                  style: TextStyle(fontSize: 12.5, color: t.textPrimary),
+                  cursorColor: t.accentPrimary,
+                  decoration: InputDecoration(
+                    hintText: '搜索节点或协议',
+                    suffixIconConstraints: const BoxConstraints(
+                      maxHeight: 32,
+                      maxWidth: 32,
+                    ),
+                    suffixIcon: uiState.searchQuery.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: '清除搜索',
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              LucideIcons.x,
+                              size: 14,
+                              color: t.textMuted,
+                            ),
+                            onPressed: () {
+                              searchCtrl.clear();
+                              controller.setSearchQuery('');
+                            },
+                          ),
+                    hintStyle: TextStyle(fontSize: 12.5, color: t.textMuted),
+                    prefixIcon: Icon(
+                      LucideIcons.search,
+                      size: 14,
+                      color: t.textMuted,
+                    ),
+                    prefixIconConstraints: const BoxConstraints(
+                      minWidth: 34,
+                      minHeight: 34,
+                    ),
+                    filled: true,
+                    fillColor: t.appBg,
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(5),
+                      borderSide: BorderSide(color: t.borderControl),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(5),
+                      borderSide: BorderSide(
+                        color: t.accentPrimary,
+                        width: 1.4,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
 
-          // Protocol filter chips
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Wrap(
-              spacing: 5,
-              runSpacing: 5,
-              children: protocols.map((g) {
-                final active = g == filter;
-                return InkWell(
-                  onTap: () => controller.setProtocolFilter(g),
-                  borderRadius: BorderRadius.circular(4),
-                  child: Container(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: compact ? 12 : 9,
-                      vertical: compact ? 7 : 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: active ? t.accentPrimarySoft : Colors.transparent,
+            // Protocol filter chips (only shown when > 1 protocol exists)
+            if (protocols.length > 2)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Wrap(
+                  spacing: 5,
+                  runSpacing: 5,
+                  children: protocols.map((g) {
+                    final active = g == activeFilter;
+                    return InkWell(
+                      onTap: () => controller.setProtocolFilter(g),
                       borderRadius: BorderRadius.circular(4),
-                      border: Border.all(
-                        color: active ? t.accentPrimaryRing : t.borderControl,
+                      child: Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compact ? 12 : 9,
+                          vertical: compact ? 7 : 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: active
+                              ? t.accentPrimarySoft
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(
+                            color: active
+                                ? t.accentPrimaryRing
+                                : t.borderControl,
+                          ),
+                        ),
+                        child: Text(
+                          g,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: active ? t.accentPrimary : t.textSecondary,
+                          ),
+                        ),
                       ),
-                    ),
-                    child: Text(
-                      g,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: active ? t.accentPrimary : t.textSecondary,
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-          ),
-          const SizedBox(height: 8),
+                    );
+                  }).toList(),
+                ),
+              ),
+            const SizedBox(height: 8),
+          ],
 
           // Node list
           Expanded(
             child: filtered.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text(
-                      allNodes.isEmpty ? '尚未加载配置节点' : '没有匹配的节点',
-                      style: TextStyle(fontSize: 12, color: t.textMuted),
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: t.surface2,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: t.border),
+                            ),
+                            alignment: Alignment.center,
+                            child: Icon(
+                              allNodes.isEmpty
+                                  ? LucideIcons.serverOff
+                                  : LucideIcons.searchX,
+                              size: 17,
+                              color: t.textMuted,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            allNodes.isEmpty ? '尚未加载配置节点' : '没有匹配的节点',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: t.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            allNodes.isEmpty
+                                ? '登录 SBM 或导入配置后显示'
+                                : '尝试更换搜索词或筛选条件',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                          ),
+                        ],
+                      ),
                     ),
                   )
                 : ListView.separated(
@@ -314,7 +367,7 @@ class _NodeSidebar extends StatelessWidget {
                   ),
           ),
 
-          // Fixed bottom primary action ("添加配置")
+          // Fixed bottom action ("添加配置") — tinted gold when profiles exist so page CTA wins focus
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
@@ -323,7 +376,7 @@ class _NodeSidebar extends StatelessWidget {
             child: OrbitButton(
               label: '添加配置',
               icon: LucideIcons.plus,
-              style: OrbitButtonStyle.primary,
+              style: OrbitButtonStyle.tinted,
               expand: true,
               onPressed: onImport,
             ),

@@ -11,13 +11,22 @@ import 'import_dialogs.dart';
 import 'orbit_ui.dart';
 import 'portal_account.dart';
 
-class PortalPanel extends ConsumerWidget {
+class PortalPanel extends ConsumerStatefulWidget {
   const PortalPanel({super.key, required this.profile, this.showNodes = false});
   final ProfileSummary profile;
   final bool showNodes;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<PortalPanel> createState() => _PortalPanelState();
+}
+
+class _PortalPanelState extends ConsumerState<PortalPanel> {
+  bool? _userNodesExpanded;
+
+  @override
+  Widget build(BuildContext context) {
+    final profile = widget.profile;
+    final showNodes = widget.showNodes;
     final state = ref.watch(portalProvider);
     final controller = ref.read(clientControllerProvider.notifier);
     final data = state.data;
@@ -40,6 +49,10 @@ class PortalPanel extends ConsumerWidget {
             published.any(
               (n) => n.outbound != null && !tags.contains(n.outbound),
             ));
+    final hasUnreadyNodes = data?.nodes.any((n) => !n.ready) ?? false;
+    final nodesExpanded =
+        _userNodesExpanded ?? (mismatch || hasUnreadyNodes || local == null);
+
     final running = ref.watch(
       clientControllerProvider.select(
         (ui) => ui.snapshot.runningProfile?.revision,
@@ -53,150 +66,300 @@ class PortalPanel extends ConsumerWidget {
             PortalUpdate.review => '配置有更新',
             null => '',
           };
+    final signedOutManually =
+        state.expired && (state.message?.contains('退出') ?? false);
 
     return OrbitBox(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
+      borderColor: state.expired
+          ? t.border
+          : (pending ? t.accentPrimaryRing : t.border),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          // Header row
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Icon(
-                showNodes ? LucideIcons.server : LucideIcons.userRound,
-                size: 16,
-                color: t.accentPrimary,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  showNodes
-                      ? 'SBM 授权节点'
-                      : 'SBM · ${data?.title ?? profile.sourceHost ?? profile.name}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: OrbitFonts.heading(context, size: 14),
-                ),
-              ),
-              const SizedBox(width: 6),
-              if (state.expired)
-                OrbitButton(
-                  label: '重新登录',
-                  compact: true,
-                  onPressed: () => showPortalImportFlow(
-                    context,
-                    controller,
-                    profile: profile,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  OrbitIconTile(
+                    icon: showNodes ? LucideIcons.server : LucideIcons.userRound,
+                    lit: !state.expired,
                   ),
-                )
-              else
-                OrbitButton(
-                  compact: true,
-                  label: '同步',
-                  icon: LucideIcons.refreshCw,
-                  onPressed: state.busy
-                      ? null
-                      : ref.read(portalProvider.notifier).refresh,
-                ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              showNodes
+                                  ? 'SBM 授权节点'
+                                  : 'SBM · ${data?.title ?? profile.sourceHost ?? profile.name}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: OrbitFonts.heading(context, size: 14.5),
+                            ),
+                            if (state.expired)
+                              OrbitTag(
+                                label: signedOutManually ? '已退出' : '会话失效',
+                                muted: signedOutManually,
+                                warning: !signedOutManually,
+                              )
+                            else if (showNodes && data != null)
+                              OrbitTag(
+                                label:
+                                    '${data.readyCount} / ${data.nodes.length} 可用',
+                                warning: mismatch || hasUnreadyNodes,
+                              ),
+                          ],
+                        ),
+                        if (!state.expired && !showNodes && last != null)
+                          Text(
+                            '账号同步于 ${PortalOverview.dateText(last)}',
+                            style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (showNodes && data != null && data.nodes.isNotEmpty)
+                    OrbitButton(
+                      compact: true,
+                      style: OrbitButtonStyle.link,
+                      icon: nodesExpanded
+                          ? LucideIcons.chevronUp
+                          : LucideIcons.chevronDown,
+                      label: nodesExpanded ? '收起明细' : '展开明细',
+                      onPressed: () =>
+                          setState(() => _userNodesExpanded = !nodesExpanded),
+                    ),
+                  if (state.expired)
+                    OrbitButton(
+                      label: '重新登录',
+                      icon: LucideIcons.logIn,
+                      style: OrbitButtonStyle.primary,
+                      compact: true,
+                      onPressed: () => showPortalImportFlow(
+                        context,
+                        controller,
+                        profile: profile,
+                      ),
+                    )
+                  else
+                    OrbitButton(
+                      compact: true,
+                      label: '同步',
+                      icon: LucideIcons.refreshCw,
+                      onPressed: state.busy
+                          ? null
+                          : ref.read(portalProvider.notifier).refresh,
+                    ),
+                ],
+              ),
             ],
           ),
-          if (data != null && !showNodes) ...[
+
+          // Expired / signed-out reassurance panel
+          if (state.expired) ...[
             const SizedBox(height: 10),
+            OrbitBanner(
+              tone: signedOutManually
+                  ? OrbitBannerTone.notice
+                  : OrbitBannerTone.warning,
+              message:
+                  '${state.message ?? "当前登录会话已失效。"} 本地已保存的节点配置与运行中连接不受影响，重新登录后恢复自动同步。',
+            ),
+          ],
+
+          // Overview account quota & metadata
+          if (data != null && !showNodes) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: t.appBg,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: t.borderSubtle),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            data.unlimited
+                                ? '流量不限'
+                                : '剩余 ${PortalOverview.bytes(data.remaining!)}',
+                            style: OrbitFonts.heading(
+                              context,
+                              size: 17,
+                            ).copyWith(color: t.accentPrimary),
+                          ),
+                          Text(
+                            '本期已用 ${PortalOverview.bytes(data.used)}${data.unlimited ? "" : " / ${PortalOverview.bytes(data.limit)}"}',
+                            style: detail,
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (data.usage != null)
+                            Text(
+                              '${(data.usage! * 100).round()}%',
+                              style: OrbitFonts.mono(
+                                context,
+                                size: 11.5,
+                                weight: FontWeight.w600,
+                                color: data.usage! >= 0.9
+                                    ? t.warning
+                                    : t.textSecondary,
+                              ),
+                            ),
+                          OrbitButton(
+                            compact: true,
+                            icon: LucideIcons.server,
+                            label:
+                                '授权节点 ${data.readyCount}/${data.nodes.length}',
+                            style: OrbitButtonStyle.link,
+                            onPressed: () => controller.setPage(NavPage.nodes),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  if (!data.unlimited) ...[
+                    const SizedBox(height: 8),
+                    LinearProgressIndicator(
+                      value: data.usage,
+                      minHeight: 5,
+                      color: data.usage! >= 0.98
+                          ? t.error
+                          : data.usage! >= 0.88
+                          ? t.warning
+                          : t.accentPrimary,
+                      backgroundColor: t.surface2,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      _MetaPill(
+                        icon: LucideIcons.calendar,
+                        text: data.expires == null
+                            ? '长期有效'
+                            : '到期 ${PortalOverview.dateText(data.expires!)}',
+                      ),
+                      if (data.periodEnd != null)
+                        _MetaPill(
+                          icon: LucideIcons.clock,
+                          text: '本期结束 ${PortalOverview.dateText(data.periodEnd!)}',
+                        ),
+                      if (data.groups.isNotEmpty)
+                        _MetaPill(
+                          icon: LucideIcons.users,
+                          text: '用户组 ${data.groups.join("、")}',
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          // Nodes page authorized nodes section
+          if (data != null && showNodes) ...[
+            const SizedBox(height: 8),
             Wrap(
-              spacing: 16,
-              runSpacing: 6,
+              spacing: 12,
+              runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  data.unlimited
-                      ? '流量不限'
-                      : '剩余 ${PortalOverview.bytes(data.remaining!)}',
-                  style: OrbitFonts.heading(
-                    context,
-                    size: 17,
-                  ).copyWith(color: t.accentPrimary),
-                ),
-                Text(
-                  '本期已用 ${PortalOverview.bytes(data.used)}${data.unlimited ? "" : " / ${PortalOverview.bytes(data.limit)}"}',
+                  '已生效且兼容 ${data.readyCount} / ${data.nodes.length} · ${profile.isActive ? '下方本地节点可用于切换' : '启用配置后可切换节点'}',
                   style: detail,
                 ),
-
-                OrbitButton(
-                  compact: true,
-                  label: '授权节点 ${data.readyCount}/${data.nodes.length}',
-                  style: OrbitButtonStyle.link,
-                  onPressed: () => controller.setPage(NavPage.nodes),
-                ),
+                if (data.server != null)
+                  OrbitTag(label: '单服务器 · ${data.server!}', muted: true),
               ],
             ),
-            if (!data.unlimited) ...[
-              const SizedBox(height: 9),
-              LinearProgressIndicator(
-                value: data.usage,
-                minHeight: 5,
-                color: data.usage! >= 0.9 ? t.warning : t.accentPrimary,
-                backgroundColor: t.surface2,
-                borderRadius: BorderRadius.circular(4),
+            if (mismatch) ...[
+              const SizedBox(height: 8),
+              OrbitBanner(
+                tone: OrbitBannerTone.warning,
+                message: '中心授权与本地节点不同，请核对发布状态和配置版本。',
+                trailing: data.downloadable
+                    ? OrbitButton(
+                        compact: true,
+                        label: '预览更新',
+                        style: OrbitButtonStyle.tinted,
+                        onPressed: () =>
+                            showRefreshProfileFlow(context, controller, profile),
+                      )
+                    : null,
               ),
             ],
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 16,
-              runSpacing: 6,
-              children: [
-                Text(
-                  data.expires == null
-                      ? '长期有效'
-                      : '到期 ${PortalOverview.dateText(data.expires!)}',
-                  style: detail,
+            if (nodesExpanded && data.nodes.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                constraints: const BoxConstraints(maxHeight: 204),
+                decoration: BoxDecoration(
+                  color: t.appBg,
+                  borderRadius: BorderRadius.circular(5),
+                  border: Border.all(color: t.borderSubtle),
                 ),
-                if (data.periodEnd != null)
-                  Text(
-                    '本期结束 ${PortalOverview.dateText(data.periodEnd!)}',
-                    style: detail,
-                  ),
-                if (data.groups.isNotEmpty)
-                  Text(
-                    '用户组 ${data.groups.join("、")}',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: detail,
-                  ),
-              ],
-            ),
-          ],
-          if (data != null && showNodes) ...[
-            const SizedBox(height: 8),
-            Text(
-              '已生效且兼容 ${data.readyCount} / ${data.nodes.length} · ${profile.isActive ? '下方本地节点可用于切换' : '启用配置后可切换节点'}',
-              style: detail,
-            ),
-            if (data.server != null)
-              Text('当前配置仅同步服务器 ${data.server!}', style: detail),
-            if (mismatch)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  '中心授权与本地节点不同，请核对发布状态和配置版本。',
-                  style: detail.copyWith(color: t.warning),
-                ),
-              ),
-            if (data.nodes.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 220),
-                child: ListView.builder(
+                clipBehavior: Clip.antiAlias,
+                child: ListView.separated(
                   primary: false,
                   shrinkWrap: true,
                   itemCount: data.nodes.length,
+                  separatorBuilder: (_, _) =>
+                      Divider(height: 1, thickness: 1, color: t.borderSubtle),
                   itemBuilder: (context, i) {
                     final n = data.nodes[i];
+                    final linked = n.outbound != null && tags.contains(n.outbound);
+                    final isRec = n.ready && n.serverId == data.recommended;
                     return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 7),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
                       child: Row(
                         children: [
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 Text(
                                   n.serverName,
@@ -205,19 +368,24 @@ class PortalPanel extends ConsumerWidget {
                                   style: TextStyle(
                                     color: t.textPrimary,
                                     fontSize: 13,
+                                    fontWeight: FontWeight.w500,
                                   ),
                                 ),
                                 Text(
                                   '${n.protocol.toUpperCase()} · ${n.inbound}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: detail,
+                                  style: OrbitFonts.mono(
+                                    context,
+                                    size: 11.5,
+                                    color: t.textMuted,
+                                  ),
                                 ),
                               ],
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          if (n.outbound != null && tags.contains(n.outbound))
+                          const SizedBox(width: 8),
+                          if (linked) ...[
                             Tooltip(
                               message: '本地节点 · ${n.outbound!}',
                               child: Icon(
@@ -226,14 +394,12 @@ class PortalPanel extends ConsumerWidget {
                                 color: t.accentSecondary,
                               ),
                             ),
-                          if (n.ready && profile.sourceHost != null)
-                            IconButton(
+                            const SizedBox(width: 6),
+                          ],
+                          if (n.ready && profile.sourceHost != null) ...[
+                            _CompactIconAction(
                               tooltip: '仅导入此服务器 · ${n.serverName}',
-                              icon: Icon(
-                                LucideIcons.download,
-                                size: 15,
-                                color: t.accentPrimary,
-                              ),
+                              icon: LucideIcons.download,
                               onPressed: state.busy
                                   ? null
                                   : () => showPortalImportFlow(
@@ -243,16 +409,21 @@ class PortalPanel extends ConsumerWidget {
                                       host: profile.sourceHost,
                                     ),
                             ),
-                          if (n.ready && n.serverId == data.recommended)
-                            Text(
-                              '推荐  ',
-                              style: detail.copyWith(color: t.accentPrimary),
+                            const SizedBox(width: 6),
+                          ],
+                          if (isRec) ...[
+                            const OrbitTag(
+                              label: '推荐',
+                              icon: LucideIcons.sparkles,
+                              warning: true,
                             ),
-                          Text(
-                            n.label,
-                            style: detail.copyWith(
-                              color: n.ready ? t.success : t.textMuted,
-                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          OrbitTag(
+                            label: n.label,
+                            muted: !n.ready && n.status != 'failed',
+                            error: n.status == 'failed' ||
+                                n.status == 'rollback_failed',
                           ),
                         ],
                       ),
@@ -262,37 +433,49 @@ class PortalPanel extends ConsumerWidget {
               ),
             ],
           ],
-          if (state.message != null) ...[
+
+          // Transient / error messages
+          if (!state.expired && state.message != null) ...[
             const SizedBox(height: 10),
-            Text(state.message!, style: detail.copyWith(color: t.warning)),
-          ],
-          if (running != null && running != profile.revision) ...[
-            const SizedBox(height: 8),
-            Text(
-              '连接仍使用 v$running，已保存的 v${profile.revision} 将在重连后生效。',
-              style: detail,
+            OrbitBanner(
+              tone: OrbitBannerTone.warning,
+              message: state.message!,
             ),
           ],
-          if (!state.expired) ...[
+          if (running != null && running != profile.revision) ...[
+            const SizedBox(height: 10),
+            OrbitBanner(
+              tone: OrbitBannerTone.notice,
+              message:
+                  '连接仍使用 v$running，已保存的 v${profile.revision} 将在重连后生效。',
+            ),
+          ],
+
+          // Sync status & update review bar
+          if (!state.expired &&
+              (status.isNotEmpty || (showNodes && last != null))) ...[
             const SizedBox(height: 10),
             Wrap(
-              spacing: 12,
+              spacing: 10,
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (last != null)
-                  Text('账号同步于 ${PortalOverview.dateText(last)}', style: detail),
-                if (status.isNotEmpty)
+                if (showNodes && last != null)
                   Text(
-                    status,
-                    style: detail.copyWith(
-                      color: pending ? t.accentPrimary : t.textSecondary,
-                    ),
+                    '账号同步于 ${PortalOverview.dateText(last)}',
+                    style: TextStyle(fontSize: 11.5, color: t.textMuted),
                   ),
-                if ((pending || (showNodes && mismatch)) &&
-                    data?.downloadable == true)
+                if (status.isNotEmpty)
+                  OrbitTag(
+                    label: status,
+                    warning: pending,
+                    muted: !pending && state.update != PortalUpdate.saved,
+                  ),
+                if (pending && data?.downloadable == true && !(showNodes && mismatch))
                   OrbitButton(
                     compact: true,
+                    style: OrbitButtonStyle.tinted,
+                    icon: LucideIcons.refreshCw,
                     label: '预览更新',
                     onPressed: () =>
                         showRefreshProfileFlow(context, controller, profile),
@@ -300,8 +483,10 @@ class PortalPanel extends ConsumerWidget {
               ],
             ),
           ],
+
+          // Overview account actions & announcement
           if (!showNodes && !state.expired) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             PortalActions(
               controller: ref.read(portalProvider.notifier),
               busy: state.busy,
@@ -311,6 +496,95 @@ class PortalPanel extends ConsumerWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _MetaPill extends StatelessWidget {
+  const _MetaPill({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: t.surface1,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: t.borderSubtle),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: t.textMuted),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompactIconAction extends StatefulWidget {
+  const _CompactIconAction({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback? onPressed;
+
+  @override
+  State<_CompactIconAction> createState() => _CompactIconActionState();
+}
+
+class _CompactIconActionState extends State<_CompactIconAction> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final enabled = widget.onPressed != null;
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onPressed,
+          child: Container(
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: _hovered && enabled ? t.accentPrimarySoft : t.surface1,
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(
+                color: _hovered && enabled ? t.accentPrimaryRing : t.border,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              widget.icon,
+              size: 13.5,
+              color: enabled ? t.accentPrimary : t.textDisabled,
+            ),
+          ),
+        ),
       ),
     );
   }

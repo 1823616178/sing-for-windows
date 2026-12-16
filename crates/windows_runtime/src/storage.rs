@@ -322,6 +322,9 @@ impl ProfileStore {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
+    if path.is_file() && fs::read(path).ok().as_deref() == Some(bytes) {
+        return Ok(());
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|_| {
             AppError::new(ErrorCode::Storage, ErrorStage::Storage, "无法创建父目录")
@@ -364,5 +367,13 @@ mod tests {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
         atomic_write(&path, b"new").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
+        // Identical payload must be a no-op (zero SSD write / no lock conflict).
+        let locked_same = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        atomic_write(&path, b"new").unwrap();
+        drop(locked_same);
     }
 }

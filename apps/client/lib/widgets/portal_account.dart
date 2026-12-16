@@ -82,25 +82,16 @@ class _PortalActionsState extends State<PortalActions> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Align(
-          alignment: Alignment.centerLeft,
-          child: OrbitButton(
-            compact: true,
-            style: OrbitButtonStyle.link,
-            label: expanded ? '收起账号操作' : '展开账号操作与公告',
-            icon: expanded ? LucideIcons.chevronUp : LucideIcons.chevronDown,
-            onPressed: () => setState(() => expanded = !expanded),
-          ),
-        ),
-        if (expanded && announcement.isNotEmpty)
+        if (announcement.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: OrbitBox(
               backgroundColor: t.surface2,
+              borderColor: t.accentPrimaryRing.withValues(alpha: 0.45),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               child: Row(
                 children: [
-                  Icon(LucideIcons.megaphone, size: 15, color: t.accentPrimary),
+                  Icon(LucideIcons.megaphone, size: 14, color: t.accentPrimary),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -131,9 +122,56 @@ class _PortalActionsState extends State<PortalActions> {
               ),
             ),
           ),
-        if (expanded)
+        Row(
+          children: [
+            InkWell(
+              onTap: () => setState(() => expanded = !expanded),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      expanded
+                          ? LucideIcons.chevronUp
+                          : LucideIcons.chevronDown,
+                      size: 13.5,
+                      color: t.textMuted,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      expanded ? '收起账号操作' : '展开账号操作',
+                      style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const Spacer(),
+            OrbitButton(
+              label: '退出登录',
+              icon: LucideIcons.logOut,
+              style: OrbitButtonStyle.link,
+              compact: true,
+              onPressed: busy
+                  ? null
+                  : () async {
+                      final ok = await _confirm(
+                        context,
+                        '退出 SBM 登录？',
+                        '将清除「$profile」的登录令牌并请求中心撤销会话，停止账号同步。已保存的节点配置和当前连接会保留。',
+                        '确认退出',
+                      );
+                      if (ok) await controller.logout();
+                    },
+            ),
+          ],
+        ),
+        if (expanded) ...[
+          const SizedBox(height: 6),
           Wrap(
-            spacing: 8,
+            spacing: 6,
             runSpacing: 6,
             children: [
               OrbitButton(
@@ -147,6 +185,16 @@ class _PortalActionsState extends State<PortalActions> {
                 ),
               ),
               OrbitButton(
+                label: '个人统计',
+                icon: LucideIcons.trendingUp,
+                compact: true,
+                onPressed: () => open(
+                  '个人统计',
+                  LucideIcons.trendingUp,
+                  _Stats(controller),
+                ),
+              ),
+              OrbitButton(
                 label: '登录设备',
                 icon: LucideIcons.monitor,
                 compact: true,
@@ -157,13 +205,8 @@ class _PortalActionsState extends State<PortalActions> {
                 ),
               ),
               OrbitButton(
-                label: '个人统计',
-                compact: true,
-                onPressed: () =>
-                    open('个人统计', LucideIcons.chartColumn, _Stats(controller)),
-              ),
-              OrbitButton(
                 label: '订阅链接',
+                icon: LucideIcons.link,
                 compact: true,
                 onPressed: busy
                     ? null
@@ -175,6 +218,7 @@ class _PortalActionsState extends State<PortalActions> {
               ),
               OrbitButton(
                 label: '修改昵称',
+                icon: LucideIcons.pencil,
                 compact: true,
                 onPressed: busy
                     ? null
@@ -186,6 +230,7 @@ class _PortalActionsState extends State<PortalActions> {
               ),
               OrbitButton(
                 label: '修改密码',
+                icon: LucideIcons.keyRound,
                 compact: true,
                 onPressed: busy
                     ? null
@@ -195,24 +240,9 @@ class _PortalActionsState extends State<PortalActions> {
                         _AccountForm(controller, '', true),
                       ),
               ),
-              OrbitButton(
-                label: '退出登录',
-                style: OrbitButtonStyle.link,
-                compact: true,
-                onPressed: busy
-                    ? null
-                    : () async {
-                        final ok = await _confirm(
-                          context,
-                          '退出 SBM 登录？',
-                          '将清除「$profile」的登录令牌并请求中心撤销会话，停止账号同步。已保存的节点配置和当前连接会保留。',
-                          '确认退出',
-                        );
-                        if (ok) await controller.logout();
-                      },
-              ),
             ],
           ),
+        ],
       ],
     );
   }
@@ -267,24 +297,31 @@ class _DevicesState extends State<_Devices> {
           children: [
             Expanded(
               child: Text(
-                '每次登录对应一个会话',
+                '每次登录对应一个独立会话',
                 style: TextStyle(fontSize: 12, color: t.textSecondary),
               ),
             ),
             OrbitButton(
               label: '刷新',
+              icon: LucideIcons.refreshCw,
               compact: true,
               onPressed: _busy ? null : _reload,
             ),
           ],
         ),
-        if (_error != null)
+        const SizedBox(height: 12),
+        if (_error != null) ...[
           OrbitBanner(message: _error!, tone: OrbitBannerTone.error),
+          const SizedBox(height: 12),
+        ],
         FutureBuilder<List<PortalDevice>>(
           future: _items,
           builder: (ctx, snap) {
             if (snap.connectionState != ConnectionState.done) {
-              return const LinearProgressIndicator();
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: LinearProgressIndicator(),
+              );
             }
             if (snap.hasError) {
               return OrbitBanner(
@@ -300,9 +337,9 @@ class _DevicesState extends State<_Devices> {
             }
             return Column(
               children: [
-                for (final d in snap.data!)
+                for (final (i, d) in snap.data!.indexed)
                   OrbitRowLine(
-                    showTopBorder: true,
+                    showTopBorder: i > 0,
                     title: d.name,
                     subtitle:
                         '登录 ${PortalOverview.dateText(d.last)}\n过期 ${PortalOverview.dateText(d.expires)}',
@@ -310,6 +347,7 @@ class _DevicesState extends State<_Devices> {
                         ? const OrbitTag(label: '当前会话')
                         : OrbitButton(
                             label: '撤销',
+                            style: OrbitButtonStyle.danger,
                             compact: true,
                             onPressed: _busy ? null : () => _revoke(d),
                           ),
@@ -345,20 +383,20 @@ class _HistoryState extends State<_History> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Wrap(
-          spacing: 8,
-          runSpacing: 6,
+          spacing: 10,
+          runSpacing: 8,
+          alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            for (final days in [7, 30])
-              OrbitButton(
-                label: '近 $days 天',
-                compact: true,
-                style: days == _days
-                    ? OrbitButtonStyle.primary
-                    : OrbitButtonStyle.secondary,
-                onPressed: () => _load(days),
-              ),
-            Text('按北京时间统计，含今天', style: detail),
+            OrbitSegmentedControl<int>(
+              value: _days,
+              onChanged: _load,
+              options: const [
+                OrbitSegmentOption(value: 7, label: '近 7 天'),
+                OrbitSegmentOption(value: 30, label: '近 30 天'),
+              ],
+            ),
+            Text('按北京时间统计，含今天', style: TextStyle(fontSize: 11.5, color: t.textMuted)),
           ],
         ),
         const SizedBox(height: 16),
@@ -366,7 +404,10 @@ class _HistoryState extends State<_History> {
           future: _history,
           builder: (ctx, snap) {
             if (snap.connectionState != ConnectionState.done) {
-              return const LinearProgressIndicator();
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: LinearProgressIndicator(),
+              );
             }
             if (snap.hasError) {
               return OrbitBanner(
@@ -388,40 +429,48 @@ class _HistoryState extends State<_History> {
                   style: OrbitFonts.heading(ctx, size: 20),
                 ),
                 const SizedBox(height: 6),
+                // Unified color semantics with live TrafficPanel: cyan download, gold upload
                 Wrap(
                   spacing: 16,
                   runSpacing: 6,
                   children: [
                     Text(
                       '↓ 下载 ${PortalOverview.bytes(h.summary.down)}',
-                      style: detail.copyWith(color: t.accentPrimary),
+                      style: detail.copyWith(color: t.accentSecondary),
                     ),
                     Text(
                       '↑ 上传 ${PortalOverview.bytes(h.summary.up)}',
-                      style: detail.copyWith(color: t.accentSecondary),
+                      style: detail.copyWith(color: t.accentPrimary),
                     ),
                   ],
                 ),
-                if (h.partial)
+                if (h.partial) ...[
+                  const SizedBox(height: 6),
                   Text(
                     '部分日期超出中心保留范围',
                     style: detail.copyWith(color: t.warning),
                   ),
+                ],
                 const SizedBox(height: 14),
                 _DayChart(key: ValueKey(h), history: h),
                 if (h.servers.isNotEmpty) ...[
                   const SizedBox(height: 16),
                   Text('按服务器统计', style: OrbitFonts.heading(ctx, size: 14)),
-                  const SizedBox(height: 8),
-                  for (final s in h.servers)
+                  const SizedBox(height: 6),
+                  for (final (i, s) in h.servers.indexed)
                     OrbitRowLine(
-                      showTopBorder: true,
+                      showTopBorder: i > 0,
                       title: s.name,
                       subtitle:
                           '↓ ${PortalOverview.bytes(s.usage.down)}    ↑ ${PortalOverview.bytes(s.usage.up)}',
                       trailing: Text(
                         PortalOverview.bytes(s.usage.total),
-                        style: detail,
+                        style: OrbitFonts.mono(
+                          ctx,
+                          size: 12,
+                          weight: FontWeight.w600,
+                          color: t.textPrimary,
+                        ),
                       ),
                     ),
                 ],
@@ -442,16 +491,26 @@ class _DayChart extends StatefulWidget {
 }
 
 class _DayChartState extends State<_DayChart> {
-  late int _selected = widget.history.records.length - 1;
+  late int _selected = widget.history.records.isEmpty
+      ? 0
+      : widget.history.records.length - 1;
+
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
     final records = widget.history.records;
+    if (records.isEmpty) {
+      return const OrbitBanner(
+        message: '该时段暂无流量记录',
+        tone: OrbitBannerTone.notice,
+      );
+    }
+    final selected = _selected.clamp(0, records.length - 1);
     final peak = records.fold<BigInt>(BigInt.one, (v, r) {
       final total = r.usage?.total ?? BigInt.zero;
       return total > v ? total : v;
     });
-    final detail = TextStyle(fontSize: 12, color: t.textSecondary);
+    final detail = TextStyle(fontSize: 11.5, color: t.textMuted);
     String description(int i) {
       final r = records[i];
       final u = r.usage;
@@ -470,7 +529,7 @@ class _DayChartState extends State<_DayChart> {
         child: Semantics(
           label: description(i),
           button: true,
-          selected: i == _selected,
+          selected: i == selected,
           child: MouseRegion(
             onEnter: (_) => choose(),
             cursor: SystemMouseCursors.click,
@@ -479,7 +538,10 @@ class _DayChartState extends State<_DayChart> {
               behavior: HitTestBehavior.opaque,
               child: Container(
                 alignment: Alignment.bottomCenter,
-                color: i == _selected ? t.accentPrimarySoft : null,
+                decoration: BoxDecoration(
+                  color: i == selected ? t.accentPrimarySoft : null,
+                  borderRadius: BorderRadius.circular(3),
+                ),
                 padding: EdgeInsets.symmetric(
                   horizontal: records.length > 7 ? 1 : 5,
                   vertical: 4,
@@ -491,19 +553,37 @@ class _DayChartState extends State<_DayChart> {
                     if (usage == null || usage.total == BigInt.zero)
                       Container(
                         height: 2,
-                        color: usage == null
-                            ? t.borderControl
-                            : t.accentSecondary,
+                        decoration: BoxDecoration(
+                          color: usage == null
+                              ? t.borderControl
+                              : t.accentSecondary,
+                          borderRadius: BorderRadius.circular(1),
+                        ),
                       )
                     else ...[
-                      Container(
-                        height: 100 * (usage.up / peak),
-                        color: t.accentSecondary,
-                      ),
-                      Container(
-                        height: 100 * (usage.down / peak),
-                        color: t.accentPrimary,
-                      ),
+                      // Upload (gold) stacked on top of download (cyan)
+                      if (usage.up > BigInt.zero)
+                        Container(
+                          height: (100 * (usage.up / peak)).clamp(2.0, 100.0),
+                          decoration: BoxDecoration(
+                            color: t.accentPrimary,
+                            borderRadius: const BorderRadius.vertical(
+                              top: Radius.circular(2),
+                            ),
+                          ),
+                        ),
+                      if (usage.down > BigInt.zero)
+                        Container(
+                          height: (100 * (usage.down / peak)).clamp(2.0, 100.0),
+                          decoration: BoxDecoration(
+                            color: t.accentSecondary,
+                            borderRadius: usage.up == BigInt.zero
+                                ? const BorderRadius.vertical(
+                                    top: Radius.circular(2),
+                                  )
+                                : null,
+                          ),
+                        ),
                     ],
                   ],
                 ),
@@ -514,30 +594,44 @@ class _DayChartState extends State<_DayChart> {
       );
     }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(
-          height: 112,
-          child: Row(
-            children: [for (int i = 0; i < records.length; i++) bar(i)],
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+      decoration: BoxDecoration(
+        color: t.appBg,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: t.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 112,
+            child: Row(
+              children: [for (int i = 0; i < records.length; i++) bar(i)],
+            ),
           ),
-        ),
-        const SizedBox(height: 4),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(records.first.date, style: detail),
-            Text(records[records.length ~/ 2].date, style: detail),
-            Text(records.last.date, style: detail),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Text(
-          description(_selected),
-          style: detail.copyWith(color: t.textPrimary),
-        ),
-      ],
+          Divider(height: 1, thickness: 1, color: t.borderSubtle),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(records.first.date, style: detail),
+              Text(records[records.length ~/ 2].date, style: detail),
+              Text(records.last.date, style: detail),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            description(selected),
+            style: OrbitFonts.mono(
+              context,
+              size: 12,
+              weight: FontWeight.w500,
+              color: t.textPrimary,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -64,19 +64,22 @@ class _AccountFormState extends State<_AccountForm> {
     }
   }
 
-  Widget field(String label, TextEditingController controller) => Padding(
-    padding: const EdgeInsets.only(bottom: 14),
-    child: TextField(
-      enabled: !busy,
-      autocorrect: false,
-      enableSuggestions: false,
+  Widget field(
+    String label,
+    TextEditingController controller, {
+    required IconData icon,
+    bool submit = false,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: OrbitTextField(
+      label: label,
       controller: controller,
+      prefixIcon: icon,
+      enabled: !busy,
       obscureText: widget.password,
-      decoration: InputDecoration(
-        labelText: label,
-        border: const OutlineInputBorder(),
-        isDense: true,
-      ),
+      showPasswordToggle: widget.password,
+      textInputAction: submit ? TextInputAction.done : TextInputAction.next,
+      onSubmitted: submit ? (_) => save() : null,
     ),
   );
 
@@ -89,21 +92,31 @@ class _AccountFormState extends State<_AccountForm> {
           tone: OrbitBannerTone.warning,
           message: '修改成功后，所有设备都需要重新登录。已下载的节点配置仍保留。',
         ),
-        const SizedBox(height: 16),
-        field('原密码', _first),
-        field('新密码', _next),
-        field('确认新密码', _repeat),
+        const SizedBox(height: 14),
+        field('原密码', _first, icon: LucideIcons.lock),
+        field('新密码', _next, icon: LucideIcons.keyRound),
+        field('确认新密码', _repeat, icon: LucideIcons.lockKeyhole, submit: true),
       ] else
-        field('昵称（最多 64 个字符）', _first),
-      if (message != null)
+        field(
+          '昵称（最多 64 个字符）',
+          _first,
+          icon: LucideIcons.userRound,
+          submit: true,
+        ),
+      if (message != null) ...[
         OrbitBanner(message: message!, tone: OrbitBannerTone.error),
+        const SizedBox(height: 12),
+      ],
+      const SizedBox(height: 4),
       OrbitButton(
         label: busy
             ? '正在保存…'
             : widget.password
             ? '确认改密并退出登录'
             : '保存昵称',
+        icon: widget.password ? LucideIcons.keyRound : LucideIcons.check,
         style: OrbitButtonStyle.primary,
+        expand: true,
         onPressed: busy ? null : save,
       ),
     ],
@@ -120,11 +133,11 @@ class _Stats extends StatefulWidget {
 class _StatsState extends State<_Stats> {
   int days = 7;
   late Future<Map<String, dynamic>> future = widget.controller.statistics(days);
-  Widget summary(String title, Map values) {
+  Widget summary(String title, Map values, {bool showTopBorder = true}) {
     final usage = Usage.fromJson(Map<String, dynamic>.from(values));
     final conns = values['conns'];
     return OrbitRowLine(
-      showTopBorder: true,
+      showTopBorder: showTopBorder,
       title: '$title · ${PortalOverview.bytes(usage.total)}',
       subtitle:
           '上传 ${PortalOverview.bytes(usage.up)}  /  下载 ${PortalOverview.bytes(usage.down)}${conns == null ? '' : '  /  $conns 次连接'}',
@@ -132,63 +145,73 @@ class _StatsState extends State<_Stats> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Wrap(
-        spacing: 8,
-        runSpacing: 6,
-        children: [
-          for (final n in [7, 30])
-            OrbitButton(
-              label: '近 $n 天',
-              compact: true,
-              style: days == n
-                  ? OrbitButtonStyle.primary
-                  : OrbitButtonStyle.secondary,
-              onPressed: () => setState(() {
-                days = n;
-                future = widget.controller.statistics(days);
-              }),
-            ),
-        ],
-      ),
-      const SizedBox(height: 14),
-      FutureBuilder<Map<String, dynamic>>(
-        future: future,
-        builder: (context, s) {
-          if (s.connectionState != ConnectionState.done) {
-            return const LinearProgressIndicator();
-          }
-          if (s.hasError) {
-            return OrbitBanner(
-              message: _message(s.error),
-              tone: OrbitBannerTone.warning,
-            );
-          }
-          final data = s.data!;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              summary('当前时段', data['current'] as Map),
-              if (data['previous'] is Map)
-                summary('上一时段', data['previous'] as Map),
-              if (data['partial'] == true) const Text('中心仅保留部分时段的数据'),
-              Text(
-                data['source'] == 'traffic'
-                    ? '中心未提供兼容的统计数据，当前显示流量历史汇总。'
-                    : '数据来自中心个人统计，包含今天已入账的流量。',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: context.orbit.textSecondary,
-                ),
-              ),
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OrbitSegmentedControl<int>(
+            value: days,
+            onChanged: (n) => setState(() {
+              days = n;
+              future = widget.controller.statistics(days);
+            }),
+            options: const [
+              OrbitSegmentOption(value: 7, label: '近 7 天'),
+              OrbitSegmentOption(value: 30, label: '近 30 天'),
             ],
-          );
-        },
-      ),
-    ],
-  );
+          ),
+        ),
+        const SizedBox(height: 14),
+        FutureBuilder<Map<String, dynamic>>(
+          future: future,
+          builder: (context, s) {
+            if (s.connectionState != ConnectionState.done) {
+              return const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: LinearProgressIndicator(),
+              );
+            }
+            if (s.hasError) {
+              return OrbitBanner(
+                message: _message(s.error),
+                tone: OrbitBannerTone.warning,
+              );
+            }
+            final data = s.data!;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                summary(
+                  '当前时段',
+                  data['current'] as Map,
+                  showTopBorder: false,
+                ),
+                if (data['previous'] is Map)
+                  summary('上一时段', data['previous'] as Map),
+                if (data['partial'] == true) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '中心仅保留部分时段的数据',
+                    style: TextStyle(fontSize: 12, color: t.warning),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Text(
+                  data['source'] == 'traffic'
+                      ? '中心未提供兼容的统计数据，当前显示流量历史汇总。'
+                      : '数据来自中心个人统计，包含今天已入账的流量。',
+                  style: TextStyle(fontSize: 12, color: t.textMuted),
+                ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
 }
 
 class _Subscription extends StatefulWidget {
@@ -203,18 +226,26 @@ class _SubscriptionState extends State<_Subscription> {
   String? message;
   bool busy = false;
   int days = 30;
-  String limit = '';
+  final _limitCtrl = TextEditingController();
+
   @override
   void initState() {
     super.initState();
     run('status');
   }
 
+  @override
+  void dispose() {
+    _limitCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> run(String op) async {
     if (busy) return;
-    final times = int.tryParse(limit.trim());
+    final rawLimit = _limitCtrl.text.trim();
+    final times = int.tryParse(rawLimit);
     if (op == 'create' &&
-        limit.trim().isNotEmpty &&
+        rawLimit.isNotEmpty &&
         (times == null || times < 1 || times > 100000)) {
       setState(() => message = '访问次数应为 1 至 100000，留空表示不限');
       return;
@@ -260,6 +291,7 @@ class _SubscriptionState extends State<_Subscription> {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.orbit;
     final active = info?['active'] == true;
     final expires = info?['expires_ts'] as int?;
     final count = info?['access_count'] ?? 0;
@@ -278,15 +310,21 @@ class _SubscriptionState extends State<_Subscription> {
               : '使用中心 FTP 提供 Windows TUN 配置',
           trailing: OrbitButton(
             label: '刷新',
+            icon: LucideIcons.refreshCw,
             compact: true,
             onPressed: busy ? null : () => run('status'),
           ),
         ),
-        if (active && expires != null)
-          Text(
-            '到期 ${PortalOverview.dateText(DateTime.fromMillisecondsSinceEpoch(expires * 1000))}',
+        if (active && expires != null) ...[
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(
+              '到期 ${PortalOverview.dateText(DateTime.fromMillisecondsSinceEpoch(expires * 1000))}',
+              style: TextStyle(fontSize: 12, color: t.textSecondary),
+            ),
           ),
-        if (active)
+        ],
+        if (active) ...[
           Wrap(
             spacing: 8,
             runSpacing: 6,
@@ -294,55 +332,70 @@ class _SubscriptionState extends State<_Subscription> {
               OrbitButton(
                 label: '复制链接',
                 icon: LucideIcons.copy,
+                compact: true,
                 onPressed: busy ? null : () => run('copy'),
               ),
               OrbitButton(
                 label: '撤销链接',
+                icon: LucideIcons.trash2,
                 style: OrbitButtonStyle.danger,
+                compact: true,
                 onPressed: busy ? null : () => run('revoke'),
               ),
             ],
           ),
+        ],
         if (info != null) ...[
-          const SizedBox(height: 18),
-          Text('新链接有效期', style: TextStyle(color: context.orbit.textSecondary)),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final n in [1, 7, 30, 90])
-                OrbitButton(
-                  label: '$n 天',
-                  compact: true,
-                  style: n == days
-                      ? OrbitButtonStyle.primary
-                      : OrbitButtonStyle.secondary,
-                  onPressed: busy ? null : () => setState(() => days = n),
-                ),
-            ],
-          ),
           const SizedBox(height: 16),
-          TextField(
-            enabled: !busy,
-            keyboardType: TextInputType.number,
-            onChanged: (v) => limit = v,
-            decoration: const InputDecoration(
-              labelText: '访问次数上限（留空不限）',
-              isDense: true,
-              border: OutlineInputBorder(),
+          Divider(height: 1, color: t.border),
+          const SizedBox(height: 14),
+          Text(
+            '新链接有效期',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: t.textSecondary,
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
+          OrbitSegmentedControl<int>(
+            expand: true,
+            enabled: !busy,
+            value: days,
+            onChanged: (n) => setState(() => days = n),
+            options: const [
+              OrbitSegmentOption(value: 1, label: '1 天'),
+              OrbitSegmentOption(value: 7, label: '7 天'),
+              OrbitSegmentOption(value: 30, label: '30 天'),
+              OrbitSegmentOption(value: 90, label: '90 天'),
+            ],
+          ),
+          const SizedBox(height: 14),
+          OrbitTextField(
+            label: '访问次数上限（留空不限）',
+            controller: _limitCtrl,
+            prefixIcon: LucideIcons.hash,
+            hintText: '1 – 100000',
+            enabled: !busy,
+            keyboardType: TextInputType.number,
+          ),
+          const SizedBox(height: 14),
           OrbitButton(
             label: active ? '替换现有链接' : '生成订阅链接',
+            icon: LucideIcons.link,
             style: OrbitButtonStyle.primary,
+            expand: true,
             onPressed: busy ? null : () => run('create'),
           ),
         ],
-        if (busy) const LinearProgressIndicator(),
-        if (message != null)
+        if (busy) ...[
+          const SizedBox(height: 12),
+          const LinearProgressIndicator(),
+        ],
+        if (message != null) ...[
+          const SizedBox(height: 12),
           OrbitBanner(message: message!, tone: OrbitBannerTone.notice),
+        ],
       ],
     );
   }
