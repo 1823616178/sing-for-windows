@@ -6,12 +6,14 @@ class _DesktopStatusBar extends StatelessWidget {
     required this.statusColor,
     required this.onOpenProfiles,
     required this.onOpenLogs,
+    required this.onOpenUpdate,
   });
 
   final AppSnapshot snap;
   final Color statusColor;
   final VoidCallback onOpenProfiles;
   final VoidCallback onOpenLogs;
+  final VoidCallback onOpenUpdate;
 
   @override
   Widget build(BuildContext context) {
@@ -82,6 +84,14 @@ class _DesktopStatusBar extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 10),
+            if (snap.appUpdate.hasUpdate) ...[
+              _StatusAction(
+                icon: LucideIcons.arrowUpCircle,
+                label: '新版本 v${snap.appUpdate.latestVersion ?? ''}',
+                onTap: onOpenUpdate,
+              ),
+              const SizedBox(width: 10),
+            ],
             Tooltip(
               message: '隐私优先：默认不主动探测外网，仅在手动测速时发起请求',
               child: Text(

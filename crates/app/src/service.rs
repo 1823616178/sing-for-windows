@@ -3,8 +3,8 @@ use crate::downloader::{
 };
 use crate::runtime_trait::{KernelRuntime, StartSessionArgs};
 use chengliu_contract::{
-    AppError, AppEvent, AppSnapshot, ConnectionPhase, CoreInfo, ErrorCode, ErrorStage,
-    ImportPreview, LocalProxyRoutingMode, LogEntry, LogLevel, PlatformCapabilities,
+    AppError, AppEvent, AppSnapshot, AppUpdateInfo, ConnectionPhase, CoreInfo, ErrorCode,
+    ErrorStage, ImportPreview, LocalProxyRoutingMode, LogEntry, LogLevel, PlatformCapabilities,
     ProfileSourceKind, ProfileSummary, ProxyMode, ReachabilityState, RecoveryItem, RuleHashEntry,
     RuleStageStatus, StageResult, StagedRuleFile, TrafficPoint, UserPreferences,
     DEFAULT_LOCAL_PROXY_PORT, MAX_LOG_ENTRIES, MAX_TRAFFIC_POINTS, MIN_LOCAL_PROXY_PORT,
@@ -34,6 +34,8 @@ pub struct AppConfig {
     pub allow_loopback_urls_for_tests: bool,
     pub test_no_tun: bool,
     pub assume_core_ready_for_tests: bool,
+    pub update_repo_url: Option<String>,
+    pub current_app_version_override: Option<String>,
 }
 
 #[derive(Clone)]
@@ -99,6 +101,8 @@ struct AppInner {
     last_error: Option<AppError>,
     recovery_items: Vec<RecoveryItem>,
     recovery_checked_at_ms: Option<i64>,
+    app_version: String,
+    app_update: AppUpdateInfo,
     previews: HashMap<String, Arc<PendingPreview>>,
     staged: HashMap<String, Arc<PendingStaged>>,
 }
@@ -179,6 +183,17 @@ impl AppService {
             core.installed_arch = Some(format!("windows/{}", manifest.arch));
         }
 
+        let app_version = cfg
+            .current_app_version_override
+            .clone()
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+        let release_page_url = format!(
+            "{}/-/releases",
+            cfg.update_repo_url
+                .as_deref()
+                .unwrap_or(update::DEFAULT_UPDATE_REPO_URL)
+                .trim_end_matches('/')
+        );
         let (events, _) = broadcast::channel(256);
         let mut inner = AppInner {
             seq: 1,
@@ -204,6 +219,8 @@ impl AppService {
             last_error: None,
             recovery_items: Vec::new(),
             recovery_checked_at_ms: None,
+            app_version: app_version.clone(),
+            app_update: AppUpdateInfo::idle(app_version, release_page_url),
             previews: HashMap::new(),
             staged: HashMap::new(),
         };
@@ -239,6 +256,7 @@ mod preview;
 mod profiles;
 mod rules;
 mod session;
+mod update;
 impl AppService {
     pub fn update_preferences(&self, prefs: UserPreferences) -> Result<UserPreferences, AppError> {
         let local_proxy_port = if prefs.local_proxy_port < MIN_LOCAL_PROXY_PORT {

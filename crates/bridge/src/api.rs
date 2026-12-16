@@ -495,3 +495,41 @@ pub async fn portal_statistics(profile_id: String, days: u32) -> Result<String, 
             .map_err(serialize_err)?,
     )
 }
+
+pub async fn check_app_update() -> Result<String, String> {
+    let info = get_service()?
+        .check_app_update()
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&info)
+}
+
+pub async fn download_app_update() -> Result<String, String> {
+    let info = get_service()?
+        .download_app_update()
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&info)
+}
+
+pub async fn launch_app_update_installer() -> Result<String, String> {
+    #[derive(Serialize)]
+    struct LaunchResult {
+        path: String,
+    }
+    let path = get_service()?
+        .launch_app_update_installer()
+        .map_err(serialize_err)?;
+    serialize_ok(&LaunchResult { path })
+}
+
+pub async fn open_release_page() -> Result<String, String> {
+    #[derive(Serialize)]
+    struct OpenResult {
+        url: String,
+    }
+    let url = get_service()?
+        .open_update_release_page()
+        .map_err(serialize_err)?;
+    serialize_ok(&OpenResult { url })
+}

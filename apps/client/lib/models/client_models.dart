@@ -3,6 +3,117 @@ import 'dart:convert';
 const int defaultLocalProxyPort = 3067;
 const int minLocalProxyPort = 1024;
 const int maxLocalProxyPort = 65535;
+const String defaultReleasePageUrl =
+    'https://cnb.cool/kakusun/sing-box-windows/-/releases';
+
+enum UpdateCheckStatus {
+  idle,
+  upToDate,
+  updateAvailable,
+  downloaded,
+  error;
+
+  static UpdateCheckStatus fromWire(String value) => switch (value) {
+    'up_to_date' => upToDate,
+    'update_available' => updateAvailable,
+    'downloaded' => downloaded,
+    'error' => error,
+    _ => idle,
+  };
+
+  String get label => switch (this) {
+    idle => '未检查',
+    upToDate => '已是最新',
+    updateAvailable => '发现新版本',
+    downloaded => '安装包已就绪',
+    error => '检查失败',
+  };
+}
+
+class AppUpdateInfo {
+  const AppUpdateInfo({
+    required this.currentVersion,
+    this.status = UpdateCheckStatus.idle,
+    this.checkedAtMs,
+    this.latestVersion,
+    this.releaseTag,
+    this.releaseName,
+    this.releaseNotes,
+    this.publishedAt,
+    this.releasePageUrl = defaultReleasePageUrl,
+    this.assetName,
+    this.assetDownloadUrl,
+    this.assetSizeBytes,
+    this.assetSha256,
+    this.downloadedPath,
+    this.message,
+  });
+
+  const AppUpdateInfo.idle({
+    this.currentVersion = '0.2.0',
+    this.releasePageUrl = defaultReleasePageUrl,
+  }) : status = UpdateCheckStatus.idle,
+       checkedAtMs = null,
+       latestVersion = null,
+       releaseTag = null,
+       releaseName = null,
+       releaseNotes = null,
+       publishedAt = null,
+       assetName = null,
+       assetDownloadUrl = null,
+       assetSizeBytes = null,
+       assetSha256 = null,
+       downloadedPath = null,
+       message = null;
+
+  final String currentVersion;
+  final UpdateCheckStatus status;
+  final int? checkedAtMs;
+  final String? latestVersion;
+  final String? releaseTag;
+  final String? releaseName;
+  final String? releaseNotes;
+  final String? publishedAt;
+  final String releasePageUrl;
+  final String? assetName;
+  final String? assetDownloadUrl;
+  final int? assetSizeBytes;
+  final String? assetSha256;
+  final String? downloadedPath;
+  final String? message;
+
+  bool get hasUpdate =>
+      status == UpdateCheckStatus.updateAvailable ||
+      status == UpdateCheckStatus.downloaded;
+
+  bool get isDownloaded =>
+      status == UpdateCheckStatus.downloaded &&
+      downloadedPath != null &&
+      downloadedPath!.isNotEmpty;
+
+  bool get canDownload =>
+      status == UpdateCheckStatus.updateAvailable &&
+      assetDownloadUrl != null &&
+      assetDownloadUrl!.isNotEmpty;
+
+  factory AppUpdateInfo.fromJson(Map<String, dynamic> j) => AppUpdateInfo(
+    currentVersion: (j['current_version'] as String?) ?? '0.2.0',
+    status: UpdateCheckStatus.fromWire((j['status'] as String?) ?? 'idle'),
+    checkedAtMs: (j['checked_at_ms'] as num?)?.toInt(),
+    latestVersion: j['latest_version'] as String?,
+    releaseTag: j['release_tag'] as String?,
+    releaseName: j['release_name'] as String?,
+    releaseNotes: j['release_notes'] as String?,
+    publishedAt: j['published_at'] as String?,
+    releasePageUrl: (j['release_page_url'] as String?) ?? defaultReleasePageUrl,
+    assetName: j['asset_name'] as String?,
+    assetDownloadUrl: j['asset_download_url'] as String?,
+    assetSizeBytes: (j['asset_size_bytes'] as num?)?.toInt(),
+    assetSha256: j['asset_sha256'] as String?,
+    downloadedPath: j['downloaded_path'] as String?,
+    message: j['message'] as String?,
+  );
+}
 
 enum ProxyMode {
   localProxy,
@@ -599,6 +710,7 @@ class UserPreferences {
     this.localProxyPort = defaultLocalProxyPort,
     this.autoSetSystemProxy = true,
     this.bypassLocalAddresses = true,
+    this.autoCheckUpdates = true,
   });
 
   final bool highContrast;
@@ -613,6 +725,7 @@ class UserPreferences {
   final int localProxyPort;
   final bool autoSetSystemProxy;
   final bool bypassLocalAddresses;
+  final bool autoCheckUpdates;
 
   UserPreferences copyWith({
     bool? highContrast,
@@ -627,6 +740,7 @@ class UserPreferences {
     int? localProxyPort,
     bool? autoSetSystemProxy,
     bool? bypassLocalAddresses,
+    bool? autoCheckUpdates,
   }) => UserPreferences(
     highContrast: highContrast ?? this.highContrast,
     sidebarWidth: sidebarWidth ?? this.sidebarWidth,
@@ -640,6 +754,7 @@ class UserPreferences {
     localProxyPort: localProxyPort ?? this.localProxyPort,
     autoSetSystemProxy: autoSetSystemProxy ?? this.autoSetSystemProxy,
     bypassLocalAddresses: bypassLocalAddresses ?? this.bypassLocalAddresses,
+    autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
   );
 
   Map<String, dynamic> toJson() => {
@@ -655,6 +770,7 @@ class UserPreferences {
     'local_proxy_port': localProxyPort,
     'auto_set_system_proxy': autoSetSystemProxy,
     'bypass_local_addresses': bypassLocalAddresses,
+    'auto_check_updates': autoCheckUpdates,
   };
 
   factory UserPreferences.fromJson(Map<String, dynamic> j) => UserPreferences(
@@ -673,6 +789,7 @@ class UserPreferences {
         (j['local_proxy_port'] as num?)?.toInt() ?? defaultLocalProxyPort,
     autoSetSystemProxy: (j['auto_set_system_proxy'] as bool?) ?? true,
     bypassLocalAddresses: (j['bypass_local_addresses'] as bool?) ?? true,
+    autoCheckUpdates: (j['auto_check_updates'] as bool?) ?? true,
   );
 }
 
@@ -732,6 +849,8 @@ class AppSnapshot {
     this.lastError,
     required this.recoveryItems,
     this.recoveryCheckedAtMs,
+    this.appVersion = '0.2.0',
+    this.appUpdate = const AppUpdateInfo.idle(),
     required this.preferences,
     required this.capabilities,
   });
@@ -762,6 +881,8 @@ class AppSnapshot {
   final ClientError? lastError;
   final List<RecoveryItem> recoveryItems;
   final int? recoveryCheckedAtMs;
+  final String appVersion;
+  final AppUpdateInfo appUpdate;
   final UserPreferences preferences;
   final PlatformCapabilities capabilities;
 
@@ -817,6 +938,7 @@ class AppSnapshot {
     int? uploadBps,
     List<TrafficPoint>? trafficHistory,
     List<LogEntry>? logs,
+    AppUpdateInfo? appUpdate,
     UserPreferences? preferences,
   }) => AppSnapshot(
     seq: seq ?? this.seq,
@@ -845,6 +967,8 @@ class AppSnapshot {
     lastError: lastError,
     recoveryItems: recoveryItems,
     recoveryCheckedAtMs: recoveryCheckedAtMs,
+    appVersion: appVersion,
+    appUpdate: appUpdate ?? this.appUpdate,
     preferences: preferences ?? this.preferences,
     capabilities: capabilities,
   );
@@ -894,6 +1018,12 @@ class AppSnapshot {
         .map((e) => RecoveryItem.fromJson(e as Map<String, dynamic>))
         .toList(growable: false),
     recoveryCheckedAtMs: (j['recovery_checked_at_ms'] as num?)?.toInt(),
+    appVersion: (j['app_version'] as String?) ?? '0.2.0',
+    appUpdate: j['app_update'] is Map<String, dynamic>
+        ? AppUpdateInfo.fromJson(j['app_update'] as Map<String, dynamic>)
+        : AppUpdateInfo.idle(
+            currentVersion: (j['app_version'] as String?) ?? '0.2.0',
+          ),
     preferences: j['preferences'] is Map<String, dynamic>
         ? UserPreferences.fromJson(j['preferences'] as Map<String, dynamic>)
         : const UserPreferences(),

@@ -33,6 +33,7 @@ pub enum ErrorStage {
     ControlApi,
     Disconnect,
     Recovery,
+    Update,
     Storage,
     Internal,
 }
@@ -76,6 +77,9 @@ pub enum ErrorCode {
     ProfileNotFound,
     ProfileActiveCannotDelete,
     RecoveryPending,
+    UpdateCheckFailed,
+    UpdateIntegrityFailed,
+    UpdateLaunchFailed,
     OperationCancelled,
     Busy,
     Storage,
@@ -160,6 +164,89 @@ pub struct TrafficPoint {
     pub timestamp_ms: i64,
     pub download_bps: u64,
     pub upload_bps: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateCheckStatus {
+    #[default]
+    Idle,
+    UpToDate,
+    UpdateAvailable,
+    Downloaded,
+    Error,
+}
+
+pub const DEFAULT_RELEASE_PAGE_URL: &str =
+    "https://cnb.cool/kakusun/sing-box-windows/-/releases";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    #[serde(default)]
+    pub status: UpdateCheckStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    #[serde(default = "default_release_page_url")]
+    pub release_page_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_download_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+fn default_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+fn default_release_page_url() -> String {
+    DEFAULT_RELEASE_PAGE_URL.to_string()
+}
+
+impl Default for AppUpdateInfo {
+    fn default() -> Self {
+        Self::idle(default_app_version(), default_release_page_url())
+    }
+}
+
+impl AppUpdateInfo {
+    pub fn idle(current_version: impl Into<String>, release_page_url: impl Into<String>) -> Self {
+        Self {
+            current_version: current_version.into(),
+            status: UpdateCheckStatus::Idle,
+            checked_at_ms: None,
+            latest_version: None,
+            release_tag: None,
+            release_name: None,
+            release_notes: None,
+            published_at: None,
+            release_page_url: release_page_url.into(),
+            asset_name: None,
+            asset_download_url: None,
+            asset_size_bytes: None,
+            asset_sha256: None,
+            downloaded_path: None,
+            message: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,6 +455,8 @@ pub struct UserPreferences {
     pub auto_set_system_proxy: bool,
     #[serde(default = "default_true")]
     pub bypass_local_addresses: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for UserPreferences {
@@ -385,6 +474,7 @@ impl Default for UserPreferences {
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: true,
             bypass_local_addresses: true,
+            auto_check_updates: true,
         }
     }
 }
@@ -447,6 +537,10 @@ pub struct AppSnapshot {
     pub last_error: Option<AppError>,
     pub recovery_items: Vec<RecoveryItem>,
     pub recovery_checked_at_ms: Option<i64>,
+    #[serde(default = "default_app_version")]
+    pub app_version: String,
+    #[serde(default)]
+    pub app_update: AppUpdateInfo,
     pub preferences: UserPreferences,
     pub capabilities: PlatformCapabilities,
 }
@@ -486,6 +580,13 @@ pub enum AppEvent {
         completed: u32,
         total: u32,
         current_tag: Option<String>,
+    },
+    UpdateProgress {
+        seq: u64,
+        observed_at_ms: i64,
+        stage: String,
+        bytes_done: u64,
+        bytes_total: Option<u64>,
     },
 }
 

@@ -95,6 +95,10 @@ impl ProfileStore {
         self.staging_dir().join("cores").join(zip_name)
     }
 
+    pub fn updates_dir(&self) -> PathBuf {
+        self.staging_dir().join("updates")
+    }
+
     fn index_path(&self) -> PathBuf {
         self.root.join("index.json")
     }

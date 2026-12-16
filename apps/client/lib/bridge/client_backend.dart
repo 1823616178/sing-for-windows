@@ -103,6 +103,11 @@ abstract class ClientBackend {
   Future<UserPreferences> updatePreferences(UserPreferences prefs);
   Future<AppSnapshot> clearLogs();
   Future<String> exportSanitizedLogs();
+
+  Future<AppUpdateInfo> checkAppUpdate();
+  Future<AppUpdateInfo> downloadAppUpdate();
+  Future<String> launchAppUpdateInstaller();
+  Future<String> openReleasePage();
 }
 
 /// Real Rust backend communicating via `flutter_rust_bridge` v2.
@@ -546,4 +551,20 @@ class RustClientBackend implements ClientBackend {
       throw ClientError.parseFromBridge(e);
     }
   }
+
+  @override
+  Future<AppUpdateInfo> checkAppUpdate() =>
+      _call(rust_api.checkAppUpdate, AppUpdateInfo.fromJson);
+
+  @override
+  Future<AppUpdateInfo> downloadAppUpdate() =>
+      _call(rust_api.downloadAppUpdate, AppUpdateInfo.fromJson);
+
+  @override
+  Future<String> launchAppUpdateInstaller() =>
+      _call(rust_api.launchAppUpdateInstaller, (j) => (j['path'] as String?) ?? '');
+
+  @override
+  Future<String> openReleasePage() =>
+      _call(rust_api.openReleasePage, (j) => (j['url'] as String?) ?? '');
 }

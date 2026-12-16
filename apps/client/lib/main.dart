@@ -77,6 +77,7 @@ class _ChengliuAppState extends ConsumerState<ChengliuApp> {
       home: WorkbenchShell(
         enableWindowChrome: widget.enableDesktopHost && Platform.isWindows,
         onWindowCloseRequested: () => _host?.handleCloseButton(),
+        onExitForUpdate: () async => _host?.exitForUpdate(),
       ),
     );
   }

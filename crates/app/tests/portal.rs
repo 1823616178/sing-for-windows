@@ -30,6 +30,7 @@ fn service_with(dir: &tempfile::TempDir, allow_loopback: bool) -> Arc<AppService
             allow_loopback_urls_for_tests: allow_loopback,
             test_no_tun: true,
             assume_core_ready_for_tests: true,
+            ..Default::default()
         },
     )
     .unwrap()

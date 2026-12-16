@@ -17,6 +17,7 @@ import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
 import 'import_dialogs.dart';
 import 'orbit_ui.dart';
+import 'update_dialog.dart';
 import 'welcome_view.dart';
 
 part 'workbench/title_bar.dart';
@@ -31,10 +32,12 @@ class WorkbenchShell extends ConsumerStatefulWidget {
     super.key,
     this.enableWindowChrome = true,
     this.onWindowCloseRequested,
+    this.onExitForUpdate,
   });
 
   final bool enableWindowChrome;
   final VoidCallback? onWindowCloseRequested;
+  final Future<void> Function()? onExitForUpdate;
 
   @override
   ConsumerState<WorkbenchShell> createState() => _WorkbenchShellState();
@@ -157,6 +160,8 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           s.snapshot.activeRoutingMode,
           s.snapshot.activeLocalProxyPort,
           s.snapshot.systemProxyActive,
+          s.snapshot.appVersion,
+          s.snapshot.appUpdate,
           s.initialized,
           s.page,
           s.searchQuery,
@@ -167,6 +172,10 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           s.toastMessage,
           s.coreProgress,
           s.ruleStageProgress,
+          s.updateProgress,
+          s.checkingUpdate,
+          s.downloadingUpdate,
+          s.updateBannerDismissed,
           s.busyAction,
           s.reconnectPending,
           s.modeRestore,
@@ -230,6 +239,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                               _DesktopNavRail(
                                 currentPage: uiState.page,
                                 collapsed: prefs.sidebarCollapsed,
+                                hasAppUpdate: snap.appUpdate.hasUpdate,
                                 onSelectPage: ctrl.setPage,
                                 onToggleCollapse: ctrl.toggleSidebarCollapsed,
                               ),
@@ -360,6 +370,16 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                         const SizedBox(height: 12),
                                         _modeRestoreBanner(ctrl, previous, narrow),
                                       ],
+                                      if (snap.appUpdate.hasUpdate &&
+                                          !uiState.updateBannerDismissed) ...[
+                                        const SizedBox(height: 12),
+                                        _updateAvailableBanner(
+                                          context,
+                                          ctrl,
+                                          snap.appUpdate,
+                                          narrow,
+                                        ),
+                                      ],
                                       const SizedBox(height: 18),
                                     ],
                                   );
@@ -426,6 +446,10 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                           statusColor: _statusColor(t, snap.phase),
                           onOpenProfiles: () => ctrl.setPage(NavPage.profiles),
                           onOpenLogs: () => ctrl.setPage(NavPage.logs),
+                          onOpenUpdate: () => showAppUpdateDialog(
+                            context,
+                            onExitForUpdate: widget.onExitForUpdate,
+                          ),
                         )
                       else
                         _CompactBottomNav(
@@ -548,6 +572,47 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
     );
   }
 
+  Widget _updateAvailableBanner(
+    BuildContext context,
+    ClientController ctrl,
+    AppUpdateInfo update,
+    bool narrow,
+  ) {
+    final actions = Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        OrbitButton(
+          label: '稍后',
+          compact: true,
+          onPressed: ctrl.dismissUpdateBanner,
+        ),
+        OrbitButton(
+          label: update.isDownloaded ? '立即安装更新' : '查看更新',
+          compact: true,
+          style: OrbitButtonStyle.primary,
+          onPressed: () => showAppUpdateDialog(
+            context,
+            onExitForUpdate: widget.onExitForUpdate,
+          ),
+        ),
+      ],
+    );
+    final label = update.isDownloaded
+        ? '澄流 v${update.latestVersion ?? ''} 安装包已就绪，可立即升级。'
+        : '发现澄流新版本 v${update.latestVersion ?? ''}（当前 v${update.currentVersion}）。';
+    final banner = OrbitBanner(
+      tone: OrbitBannerTone.notice,
+      message: label,
+      trailing: narrow ? null : actions,
+    );
+    if (!narrow) return banner;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [banner, const SizedBox(height: 8), actions],
+    );
+  }
+
   Widget _buildPage(ClientUiState uiState, ClientController ctrl, bool narrow) {
     return switch (uiState.page) {
       NavPage.overview => OverviewPage(
@@ -562,7 +627,11 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
         controller: ctrl,
         narrow: narrow,
       ),
-      NavPage.settings => SettingsPage(uiState: uiState, controller: ctrl),
+      NavPage.settings => SettingsPage(
+        uiState: uiState,
+        controller: ctrl,
+        onExitForUpdate: widget.onExitForUpdate,
+      ),
     };
   }
 }

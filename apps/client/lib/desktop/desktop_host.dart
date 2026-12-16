@@ -188,6 +188,23 @@ class DesktopHost with WindowListener, TrayListener {
     } catch (_) {}
   }
 
+  /// Exit the desktop process cleanly after launching the MSI installer so Windows Installer
+  /// can replace binaries without triggering a "Files in Use" prompt.
+  Future<void> exitForUpdate() async {
+    if (!Platform.isWindows || _quitting) return;
+    _quitting = true;
+    controller.stopForExit();
+    try {
+      if (_trayReady) {
+        await trayManager.destroy();
+      }
+      await windowManager.setPreventClose(false);
+      await windowManager.destroy();
+    } catch (_) {
+      _quitting = false;
+    }
+  }
+
   Future<void> handleCloseButton() async {
     final prefs = controller.currentSnapshot.preferences;
     if (prefs.closeToTray && _trayReady) {

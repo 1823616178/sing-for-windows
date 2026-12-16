@@ -857,7 +857,7 @@ class FakeClientBackend implements ClientBackend {
       phase: ConnectionPhase.disconnected,
       capabilities: _snapshot.capabilities,
       preferences: _snapshot.preferences,
-    ).copyWith(seq: ++_seq);
+    ).copyWith(seq: ++_seq, appUpdate: _snapshot.appUpdate);
     return _snapshot;
   }
 
@@ -886,4 +886,62 @@ class FakeClientBackend implements ClientBackend {
   Future<String> exportSanitizedLogs() async => _snapshot.logs
       .map((e) => '${e.formattedTime} [${e.level.code}] ${e.message}')
       .join('\n');
+
+  int updateCheckCount = 0;
+  int updateDownloadCount = 0;
+  int updateLaunchCount = 0;
+  int openReleasePageCount = 0;
+  AppUpdateInfo? nextUpdateResult;
+
+  @override
+  Future<AppUpdateInfo> checkAppUpdate() async {
+    updateCheckCount++;
+    final info =
+        nextUpdateResult ??
+        AppUpdateInfo(
+          currentVersion: _snapshot.appVersion,
+          status: UpdateCheckStatus.upToDate,
+          checkedAtMs: DateTime.now().millisecondsSinceEpoch,
+          message: '当前 v${_snapshot.appVersion} 已是最新版本',
+        );
+    _snapshot = _snapshot.copyWith(seq: ++_seq, appUpdate: info);
+    return info;
+  }
+
+  @override
+  Future<AppUpdateInfo> downloadAppUpdate() async {
+    updateDownloadCount++;
+    final cur = _snapshot.appUpdate;
+    final downloaded = AppUpdateInfo(
+      currentVersion: cur.currentVersion,
+      status: UpdateCheckStatus.downloaded,
+      checkedAtMs: cur.checkedAtMs,
+      latestVersion: cur.latestVersion ?? '0.3.0',
+      releaseTag: cur.releaseTag ?? 'v0.3.0',
+      releaseName: cur.releaseName,
+      releaseNotes: cur.releaseNotes,
+      publishedAt: cur.publishedAt,
+      releasePageUrl: cur.releasePageUrl,
+      assetName: cur.assetName ?? 'Chengliu-0.3.0-x64.msi',
+      assetDownloadUrl: cur.assetDownloadUrl,
+      assetSizeBytes: cur.assetSizeBytes ?? 18 * 1024 * 1024,
+      assetSha256: cur.assetSha256 ?? 'a' * 64,
+      downloadedPath: r'C:\Users\demo\AppData\Local\Chengliu\staging\updates\Chengliu-0.3.0-x64.msi',
+      message: '新版本 v${cur.latestVersion ?? '0.3.0'} 安装包已下载并校验通过',
+    );
+    _snapshot = _snapshot.copyWith(seq: ++_seq, appUpdate: downloaded);
+    return downloaded;
+  }
+
+  @override
+  Future<String> launchAppUpdateInstaller() async {
+    updateLaunchCount++;
+    return _snapshot.appUpdate.downloadedPath ?? '';
+  }
+
+  @override
+  Future<String> openReleasePage() async {
+    openReleasePageCount++;
+    return _snapshot.appUpdate.releasePageUrl;
+  }
 }

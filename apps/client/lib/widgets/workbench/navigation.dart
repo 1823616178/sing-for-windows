@@ -4,12 +4,14 @@ class _DesktopNavRail extends StatelessWidget {
   const _DesktopNavRail({
     required this.currentPage,
     required this.collapsed,
+    this.hasAppUpdate = false,
     required this.onSelectPage,
     required this.onToggleCollapse,
   });
 
   final NavPage currentPage;
   final bool collapsed;
+  final bool hasAppUpdate;
   final ValueChanged<NavPage> onSelectPage;
   final VoidCallback onToggleCollapse;
 
@@ -66,6 +68,7 @@ class _DesktopNavRail extends StatelessWidget {
             tooltip: '设置',
             icon: LucideIcons.slidersHorizontal,
             selected: currentPage == NavPage.settings,
+            showBadge: hasAppUpdate,
             onTap: () => onSelectPage(NavPage.settings),
           ),
         ],
@@ -79,12 +82,14 @@ class _RailItem extends StatefulWidget {
     required this.tooltip,
     required this.icon,
     required this.selected,
+    this.showBadge = false,
     required this.onTap,
   });
 
   final String tooltip;
   final IconData icon;
   final bool selected;
+  final bool showBadge;
   final VoidCallback onTap;
 
   @override
@@ -165,12 +170,34 @@ class _RailItemState extends State<_RailItem> {
                         ),
                       ),
                       alignment: Alignment.center,
-                      child: Icon(
-                        widget.icon,
-                        size: 19,
-                        color: widget.selected
-                            ? t.accentPrimaryHover
-                            : (_hovered ? t.textPrimary : t.textSecondary),
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Icon(
+                            widget.icon,
+                            size: 19,
+                            color: widget.selected
+                                ? t.accentPrimaryHover
+                                : (_hovered ? t.textPrimary : t.textSecondary),
+                          ),
+                          if (widget.showBadge)
+                            Positioned(
+                              right: -2,
+                              top: -2,
+                              child: Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  color: t.accentPrimary,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: t.surfaceRail,
+                                    width: 1,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),

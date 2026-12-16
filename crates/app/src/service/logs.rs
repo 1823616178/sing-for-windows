@@ -15,6 +15,8 @@ pub(super) enum Diagnostic {
     KernelEvents(usize),
     KernelWarnings(usize),
     KernelErrors(usize),
+    UpdateAvailable,
+    UpdateCheckFailed(ErrorCode),
 }
 impl From<&'static str> for Diagnostic {
     fn from(message: &'static str) -> Self {
@@ -46,6 +48,8 @@ impl Diagnostic {
             Self::KernelEvents(count) => format!("收到 {count} 条内核运行事件"),
             Self::KernelWarnings(count) => format!("检测到 {count} 条内核警告事件"),
             Self::KernelErrors(count) => format!("检测到 {count} 条内核错误事件"),
+            Self::UpdateAvailable => "检测到新的客户端发行版本".into(),
+            Self::UpdateCheckFailed(code) => format!("检查客户端更新失败（{code:?}）"),
         }
     }
 }

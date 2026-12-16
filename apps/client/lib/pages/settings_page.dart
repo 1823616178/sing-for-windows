@@ -8,16 +8,19 @@ import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
 import '../widgets/import_dialogs.dart';
 import '../widgets/orbit_ui.dart';
+import '../widgets/update_dialog.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     super.key,
     required this.uiState,
     required this.controller,
+    this.onExitForUpdate,
   });
 
   final ClientUiState uiState;
   final ClientController controller;
+  final Future<void> Function()? onExitForUpdate;
 
   @override
   Widget build(BuildContext context) {
@@ -371,6 +374,16 @@ class SettingsPage extends StatelessWidget {
               const SizedBox(height: 16),
             ],
 
+            if (caps.canInstallCore) ...[
+              _section(context, '应用更新'),
+              _AppUpdateCard(
+                uiState: uiState,
+                controller: controller,
+                onExitForUpdate: onExitForUpdate,
+              ),
+              const SizedBox(height: 16),
+            ],
+
             _section(context, '诊断与存储'),
             OrbitBox(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -443,7 +456,7 @@ class SettingsPage extends StatelessWidget {
               alignment: WrapAlignment.spaceBetween,
               children: [
                 Text(
-                  '澄流 v0.2.0 · sing-box Windows 客户端',
+                  '澄流 v${snap.appVersion} · sing-box Windows 客户端',
                   style: TextStyle(fontSize: 11.5, color: t.textMuted),
                 ),
                 Text(
@@ -473,6 +486,145 @@ Widget _section(BuildContext context, String title) => Padding(
     ).copyWith(color: context.orbit.accentPrimary),
   ),
 );
+
+class _AppUpdateCard extends StatelessWidget {
+  const _AppUpdateCard({
+    required this.uiState,
+    required this.controller,
+    this.onExitForUpdate,
+  });
+
+  final ClientUiState uiState;
+  final ClientController controller;
+  final Future<void> Function()? onExitForUpdate;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final snap = uiState.snapshot;
+    final prefs = snap.preferences;
+    final update = snap.appUpdate;
+    final busy = uiState.checkingUpdate || uiState.downloadingUpdate;
+
+    final statusLabel = switch (update.status) {
+      UpdateCheckStatus.downloaded => 'v${update.latestVersion ?? ''} 已就绪',
+      UpdateCheckStatus.updateAvailable => '发现 v${update.latestVersion ?? ''}',
+      UpdateCheckStatus.upToDate => '已是最新',
+      UpdateCheckStatus.error => '检查失败',
+      UpdateCheckStatus.idle => '未检查',
+    };
+    final subtitle =
+        update.message ?? '当前版本 v${snap.appVersion} · 发布源 CNB Releases';
+
+    return OrbitBox(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          OrbitRowLine(
+            title: '澄流客户端 v${snap.appVersion}',
+            subtitle: subtitle,
+            trailing: OrbitTag(
+              icon: update.hasUpdate
+                  ? LucideIcons.arrowUpCircle
+                  : update.status == UpdateCheckStatus.error
+                  ? LucideIcons.circleAlert
+                  : LucideIcons.shieldCheck,
+              label: statusLabel,
+              warning: update.status == UpdateCheckStatus.updateAvailable,
+              error: update.status == UpdateCheckStatus.error,
+              muted: update.status == UpdateCheckStatus.idle,
+            ),
+          ),
+          if (uiState.updateProgress != null) ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    uiState.updateProgress!.label,
+                    style: TextStyle(fontSize: 12, color: t.accentSecondary),
+                  ),
+                  const SizedBox(height: 6),
+                  LinearProgressIndicator(
+                    value: uiState.updateProgress!.progress,
+                    backgroundColor: t.surface2,
+                    valueColor: AlwaysStoppedAnimation(t.accentPrimary),
+                    minHeight: 4,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OrbitButton(
+                  label: uiState.checkingUpdate ? '正在检查…' : '检查更新',
+                  icon: LucideIcons.refreshCw,
+                  style: update.hasUpdate
+                      ? OrbitButtonStyle.secondary
+                      : OrbitButtonStyle.tinted,
+                  onPressed: busy ? null : () => controller.checkAppUpdate(),
+                ),
+                if (update.canDownload)
+                  OrbitButton(
+                    label: uiState.downloadingUpdate ? '下载中…' : '下载 MSI 更新',
+                    icon: LucideIcons.download,
+                    style: OrbitButtonStyle.primary,
+                    onPressed: busy ? null : controller.downloadAppUpdate,
+                  ),
+                if (update.isDownloaded)
+                  OrbitButton(
+                    label: '立即安装更新',
+                    icon: LucideIcons.rocket,
+                    style: OrbitButtonStyle.primary,
+                    onPressed: busy
+                        ? null
+                        : () => showAppUpdateDialog(
+                            context,
+                            onExitForUpdate: onExitForUpdate,
+                          ),
+                  ),
+                if (update.hasUpdate)
+                  OrbitButton(
+                    label: '更新详情',
+                    icon: LucideIcons.fileText,
+                    onPressed: () => showAppUpdateDialog(
+                      context,
+                      onExitForUpdate: onExitForUpdate,
+                    ),
+                  ),
+                OrbitButton(
+                  label: '打开发布页',
+                  icon: LucideIcons.externalLink,
+                  style: OrbitButtonStyle.link,
+                  onPressed: controller.openReleasePage,
+                ),
+              ],
+            ),
+          ),
+          OrbitRowLine(
+            title: '启动时自动检查更新',
+            subtitle: '应用启动后向 CNB 仓库查询公开发布元数据，不上传本机数据；离线时静默跳过',
+            showTopBorder: true,
+            trailing: OrbitSwitch(
+              value: prefs.autoCheckUpdates,
+              semanticLabel: '启动时自动检查更新',
+              onChanged: (_) => controller.toggleAutoCheckUpdates(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 class _LocalProxyPortEditor extends StatefulWidget {
   const _LocalProxyPortEditor({required this.port, required this.onApply});

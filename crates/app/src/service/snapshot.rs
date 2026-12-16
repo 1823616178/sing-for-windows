@@ -157,6 +157,8 @@ pub(super) fn build_snapshot(inner: &AppInner) -> AppSnapshot {
         last_error: inner.last_error.clone(),
         recovery_items: inner.recovery_items.clone(),
         recovery_checked_at_ms: inner.recovery_checked_at_ms,
+        app_version: inner.app_version.clone(),
+        app_update: inner.app_update.clone(),
         preferences: inner.preferences.clone(),
         capabilities: PlatformCapabilities::windows_desktop(),
     }

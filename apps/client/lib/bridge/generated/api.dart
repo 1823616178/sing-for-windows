@@ -268,6 +268,18 @@ Future<String> portalStatistics({
   days: days,
 );
 
+Future<String> checkAppUpdate() =>
+    ChengliuRustLib.instance.api.crateApiCheckAppUpdate();
+
+Future<String> downloadAppUpdate() =>
+    ChengliuRustLib.instance.api.crateApiDownloadAppUpdate();
+
+Future<String> launchAppUpdateInstaller() =>
+    ChengliuRustLib.instance.api.crateApiLaunchAppUpdateInstaller();
+
+Future<String> openReleasePage() =>
+    ChengliuRustLib.instance.api.crateApiOpenReleasePage();
+
 class BridgeInfo {
   final String appVersion;
   final String targetCoreVersion;

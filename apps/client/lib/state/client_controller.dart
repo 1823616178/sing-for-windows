@@ -43,6 +43,10 @@ class ClientUiState {
     this.toastMessage,
     this.coreProgress,
     this.ruleStageProgress,
+    this.updateProgress,
+    this.checkingUpdate = false,
+    this.downloadingUpdate = false,
+    this.updateBannerDismissed = false,
     this.busyAction = false,
     this.reconnectPending = false,
     this.modeRestore,
@@ -59,6 +63,10 @@ class ClientUiState {
   final String? toastMessage;
   final ProgressBannerState? coreProgress;
   final ProgressBannerState? ruleStageProgress;
+  final ProgressBannerState? updateProgress;
+  final bool checkingUpdate;
+  final bool downloadingUpdate;
+  final bool updateBannerDismissed;
   final bool busyAction;
   final bool reconnectPending;
   final ModeRestore? modeRestore;
@@ -75,6 +83,10 @@ class ClientUiState {
     String? Function()? toastMessage,
     ProgressBannerState? Function()? coreProgress,
     ProgressBannerState? Function()? ruleStageProgress,
+    ProgressBannerState? Function()? updateProgress,
+    bool? checkingUpdate,
+    bool? downloadingUpdate,
+    bool? updateBannerDismissed,
     bool? busyAction,
     bool? reconnectPending,
     ModeRestore? Function()? modeRestore,
@@ -94,6 +106,12 @@ class ClientUiState {
     ruleStageProgress: ruleStageProgress != null
         ? ruleStageProgress()
         : this.ruleStageProgress,
+    updateProgress: updateProgress != null
+        ? updateProgress()
+        : this.updateProgress,
+    checkingUpdate: checkingUpdate ?? this.checkingUpdate,
+    downloadingUpdate: downloadingUpdate ?? this.downloadingUpdate,
+    updateBannerDismissed: updateBannerDismissed ?? this.updateBannerDismissed,
     busyAction: busyAction ?? this.busyAction,
     reconnectPending: reconnectPending ?? this.reconnectPending,
     modeRestore: modeRestore == null ? this.modeRestore : modeRestore(),
@@ -195,6 +213,10 @@ class ClientController extends StateNotifier<ClientUiState> {
       final snap = await _backend.initApp(dataDir: dataDir);
       state = state.copyWith(snapshot: snap, initialized: true);
       _listenEvents();
+      if (snap.preferences.autoCheckUpdates &&
+          snap.capabilities.canInstallCore) {
+        unawaited(checkAppUpdate(silent: true));
+      }
     } catch (e) {
       state = state.copyWith(initialized: true);
       showToast(e.toString());
@@ -332,6 +354,22 @@ class ClientController extends StateNotifier<ClientUiState> {
           state = state.copyWith(
             ruleStageProgress: () => ProgressBannerState(
               label: '已准备 $completed / $total 个规则集。现有连接不受影响。',
+              progress: pct,
+            ),
+          );
+        case 'update_progress':
+          final done = (event['bytes_done'] as num?)?.toDouble() ?? 0;
+          final total = (event['bytes_total'] as num?)?.toDouble();
+          final pct = (total != null && total > 0)
+              ? (done / total).clamp(0.0, 1.0)
+              : null;
+          final mb = (done / (1024 * 1024)).toStringAsFixed(1);
+          final totalMb = total != null
+              ? (total / (1024 * 1024)).toStringAsFixed(1)
+              : '?';
+          state = state.copyWith(
+            updateProgress: () => ProgressBannerState(
+              label: '正在下载新版本 MSI 安装包 $mb / $totalMb MB…',
               progress: pct,
             ),
           );
@@ -915,6 +953,109 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   Future<String> exportSanitizedLogs() => _backend.exportSanitizedLogs();
+
+  void dismissUpdateBanner() {
+    if (mounted && !state.updateBannerDismissed) {
+      state = state.copyWith(updateBannerDismissed: true);
+    }
+  }
+
+  Future<void> toggleAutoCheckUpdates() => updatePreferences(
+    state.snapshot.preferences.copyWith(
+      autoCheckUpdates: !state.snapshot.preferences.autoCheckUpdates,
+    ),
+  );
+
+  Future<AppUpdateInfo?> checkAppUpdate({bool silent = false}) async {
+    if (state.checkingUpdate || state.downloadingUpdate) return null;
+    final previousTag = state.snapshot.appUpdate.releaseTag;
+    state = state.copyWith(checkingUpdate: true);
+    try {
+      final info = await _backend.checkAppUpdate();
+      if (!mounted) return info;
+      final shouldRevealBanner =
+          info.hasUpdate && (!silent || info.releaseTag != previousTag);
+      state = state.copyWith(
+        snapshot: state.snapshot.copyWith(appUpdate: info),
+        updateBannerDismissed: shouldRevealBanner
+            ? false
+            : state.updateBannerDismissed,
+      );
+      if (!silent) {
+        if (info.isDownloaded) {
+          showToast('新版本 v${info.latestVersion ?? ''} 安装包已就绪');
+        } else if (info.hasUpdate) {
+          showToast('发现新版本 v${info.latestVersion ?? ''}');
+        } else {
+          showToast(info.message ?? '当前已是最新版本');
+        }
+      }
+      return info;
+    } catch (e) {
+      if (!mounted) return null;
+      try {
+        _acceptSnapshot(await _backend.getSnapshot());
+      } catch (_) {}
+      if (!silent) {
+        showToast(e.toString());
+      }
+      return null;
+    } finally {
+      if (mounted) {
+        state = state.copyWith(checkingUpdate: false);
+      }
+    }
+  }
+
+  Future<AppUpdateInfo?> downloadAppUpdate() async {
+    if (state.downloadingUpdate || state.checkingUpdate) return null;
+    state = state.copyWith(
+      downloadingUpdate: true,
+      updateProgress: () =>
+          const ProgressBannerState(label: '正在连接 CNB 下载新版本 MSI 安装包…'),
+    );
+    try {
+      final info = await _backend.downloadAppUpdate();
+      if (!mounted) return info;
+      state = state.copyWith(
+        snapshot: state.snapshot.copyWith(appUpdate: info),
+        updateBannerDismissed: false,
+      );
+      showToast('新版本 MSI 安装包已下载并校验通过');
+      return info;
+    } catch (e) {
+      if (mounted) showToast(e.toString());
+      return null;
+    } finally {
+      if (mounted) {
+        state = state.copyWith(
+          downloadingUpdate: false,
+          updateProgress: () => null,
+        );
+      }
+    }
+  }
+
+  Future<bool> launchAppUpdateInstaller() async {
+    try {
+      await _backend.launchAppUpdateInstaller();
+      if (mounted) {
+        showToast('已启动 MSI 安装程序，请按向导完成升级');
+      }
+      return true;
+    } catch (e) {
+      if (mounted) showToast(e.toString());
+      return false;
+    }
+  }
+
+  Future<void> openReleasePage() async {
+    try {
+      await _backend.openReleasePage();
+    } catch (e) {
+      if (mounted) showToast(e.toString());
+    }
+  }
 
   @override
   void dispose() {
