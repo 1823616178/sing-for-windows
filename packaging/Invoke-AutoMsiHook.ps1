@@ -71,22 +71,17 @@ foreach ($entry in $pushedTags) {
 
     $msiFile = Join-Path $root "dist/Chengliu-$ver-x64.msi"
     $sumsFile = Join-Path $root 'dist/SHA256SUMS.txt'
-    $pubArgs = @(
-        '-NoProfile', '-File', (Join-Path $PSScriptRoot 'Publish-CnbRelease.ps1'),
-        '-Tag', $tag,
-        '-RepoSlug', $repoSlug,
-        '-TargetCommitish', $entry.LocalSha,
-        '-Files', $msiFile, $sumsFile
-    )
+    $pubParams = @{
+        Tag             = $tag
+        RepoSlug        = $repoSlug
+        TargetCommitish = $entry.LocalSha
+        Files           = @($msiFile, $sumsFile)
+    }
     if ($tag -match '-') {
-        $pubArgs += '-Prerelease'
+        $pubParams['Prerelease'] = $true
     }
     Write-Host "==> [auto-msi] Uploading MSI and SHA256SUMS.txt to CNB Releases..." -ForegroundColor Cyan
-    & pwsh @pubArgs
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "[auto-msi] Tag '$tag' was pushed, but CNB Release upload failed. Retry manually with packaging/Publish-CnbRelease.ps1 -Tag $tag"
-        exit $LASTEXITCODE
-    }
+    & (Join-Path $PSScriptRoot 'Publish-CnbRelease.ps1') @pubParams
 }
 
 exit 0

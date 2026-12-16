@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+﻿[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Tag = '',
     [string]$RepoSlug = '',
@@ -71,11 +71,15 @@ if ([string]::IsNullOrWhiteSpace($Title)) {
 }
 
 $resolvedFiles = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
-foreach ($pattern in $Files) {
-    $matched = @(Get-Item -Path $pattern -ErrorAction SilentlyContinue)
-    foreach ($item in $matched) {
-        if (-not $item.PSIsContainer) {
-            $resolvedFiles.Add($item)
+foreach ($rawPattern in $Files) {
+    foreach ($pattern in ($rawPattern -split ',')) {
+        $p = $pattern.Trim()
+        if ([string]::IsNullOrWhiteSpace($p)) { continue }
+        $matched = @(Get-Item -Path $p -ErrorAction SilentlyContinue)
+        foreach ($item in $matched) {
+            if (-not $item.PSIsContainer) {
+                $resolvedFiles.Add($item)
+            }
         }
     }
 }

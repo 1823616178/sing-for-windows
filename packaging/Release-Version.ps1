@@ -146,16 +146,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'git push failed.' }
 
     # 6. Publish MSI & SHA256SUMS.txt to CNB Releases (auto-uses stored Git credential).
-    $pubArgs = @(
-        '-NoProfile', '-File', (Join-Path $PSScriptRoot 'Publish-CnbRelease.ps1'),
-        '-Tag', $tag,
-        '-Files', "dist/Chengliu-$nextVer-x64.msi", 'dist/SHA256SUMS.txt'
-    )
-    if (-not [string]::IsNullOrWhiteSpace($Notes)) {
-        $pubArgs += @('-Body', $Notes)
+    $pubParams = @{
+        Tag   = $tag
+        Files = @("dist/Chengliu-$nextVer-x64.msi", 'dist/SHA256SUMS.txt')
     }
-    & pwsh @pubArgs
-    if ($LASTEXITCODE -ne 0) { throw 'CNB Release upload failed.' }
+    if (-not [string]::IsNullOrWhiteSpace($Notes)) {
+        $pubParams['Body'] = $Notes
+    }
+    & (Join-Path $PSScriptRoot 'Publish-CnbRelease.ps1') @pubParams
 
     Write-Host "==> Release $tag completed successfully!" -ForegroundColor Green
 } finally {
