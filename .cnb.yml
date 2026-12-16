@@ -1,0 +1,198 @@
+# CNB (cnb.cool) Windows CI & Automated MSI Release Pipeline
+# Flutter Windows desktop + Rust MSVC + WiX MSI requires a Windows Runner.
+# Register a self-hosted Windows Runner under organization `kakusun` with tag `windows`.
+# See docs/07-windows-updates.md for setup instructions.
+
+main:
+  push:
+    - name: Windows CI & MSI verification
+      runner:
+        namespace: group
+        tags:
+          - windows
+      stages:
+        - name: Check Windows toolchain
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\.dotnet\tools;$env:PATH"
+            rustc --version
+            cargo --version
+            flutter --version
+            dotnet --version
+        - name: Rust clippy and tests
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+            cargo clippy --workspace --locked --all-targets -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --workspace --lib --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        - name: Flutter analyze and tests
+          script: |
+            $ErrorActionPreference = 'Stop'
+            Set-Location apps/client
+            flutter pub get --enforce-lockfile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            flutter analyze --no-pub
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            flutter test --no-pub
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        - name: Build Windows Release and MSI installer
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $args = @('-NoProfile', '-File', 'packaging/Build-MsiInstaller.ps1', '-InstallWix')
+            if ($env:WINDOWS_CERT_THUMBPRINT) { $args += @('-CertificateThumbprint', $env:WINDOWS_CERT_THUMBPRINT) }
+            & pwsh @args
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Get-ChildItem dist | Format-Table Name, Length, LastWriteTime -AutoSize
+
+  pull_request:
+    - name: Windows PR CI & MSI verification
+      runner:
+        namespace: group
+        tags:
+          - windows
+      stages:
+        - name: Check Windows toolchain
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\.dotnet\tools;$env:PATH"
+            rustc --version
+            cargo --version
+            flutter --version
+            dotnet --version
+        - name: Rust clippy and tests
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+            cargo clippy --workspace --locked --all-targets -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --workspace --lib --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        - name: Flutter analyze and tests
+          script: |
+            $ErrorActionPreference = 'Stop'
+            Set-Location apps/client
+            flutter pub get --enforce-lockfile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            flutter analyze --no-pub
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            flutter test --no-pub
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        - name: Build Windows Release and MSI installer
+          script: |
+            $ErrorActionPreference = 'Stop'
+            & pwsh -NoProfile -File packaging/Build-MsiInstaller.ps1 -InstallWix
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  web_trigger:
+    - name: Manual Windows MSI Build & Release
+      runner:
+        namespace: group
+        tags:
+          - windows
+      stages:
+        - name: Check Windows toolchain
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\.dotnet\tools;$env:PATH"
+            rustc --version
+            cargo --version
+            flutter --version
+            dotnet --version
+        - name: Rust clippy and tests
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+            cargo clippy --workspace --locked --all-targets -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --workspace --lib --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        - name: Flutter analyze and tests
+          script: |
+            $ErrorActionPreference = 'Stop'
+            Set-Location apps/client
+            flutter pub get --enforce-lockfile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            flutter analyze --no-pub
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            flutter test --no-pub
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        - name: Build Windows Release and MSI installer
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $args = @('-NoProfile', '-File', 'packaging/Build-MsiInstaller.ps1', '-InstallWix')
+            if ($env:RELEASE_TAG) { $args += @('-Version', $env:RELEASE_TAG) }
+            if ($env:WINDOWS_CERT_THUMBPRINT) { $args += @('-CertificateThumbprint', $env:WINDOWS_CERT_THUMBPRINT) }
+            & pwsh @args
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        - name: Publish CNB Release (when RELEASE_TAG is set)
+          script: |
+            $ErrorActionPreference = 'Stop'
+            if (-not $env:RELEASE_TAG) {
+              Write-Host 'RELEASE_TAG not set; skipping CNB Release publish.'
+              exit 0
+            }
+            $pubArgs = @('-NoProfile', '-File', 'packaging/Publish-CnbRelease.ps1', '-Tag', $env:RELEASE_TAG)
+            if ($env:RELEASE_TAG -match '-') { $pubArgs += '-Prerelease' }
+            & pwsh @pubArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+"v*":
+  tag_push:
+    - name: Release Windows MSI Installer
+      runner:
+        namespace: group
+        tags:
+          - windows
+      stages:
+        - name: Check Windows toolchain
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\.dotnet\tools;$env:PATH"
+            rustc --version
+            cargo --version
+            flutter --version
+            dotnet --version
+        - name: Rust clippy and tests
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+            cargo clippy --workspace --locked --all-targets -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --workspace --lib --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        - name: Flutter analyze and tests
+          script: |
+            $ErrorActionPreference = 'Stop'
+            Set-Location apps/client
+            flutter pub get --enforce-lockfile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            flutter analyze --no-pub
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            flutter test --no-pub
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        - name: Build Windows Release and MSI installer
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $tag = if ($env:CNB_TAG) { $env:CNB_TAG } else { $env:CNB_BRANCH }
+            $args = @('-NoProfile', '-File', 'packaging/Build-MsiInstaller.ps1', '-InstallWix', '-Version', $tag)
+            if ($env:WINDOWS_CERT_THUMBPRINT) { $args += @('-CertificateThumbprint', $env:WINDOWS_CERT_THUMBPRINT) }
+            & pwsh @args
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        - name: Publish MSI to CNB Releases
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $tag = if ($env:CNB_TAG) { $env:CNB_TAG } else { $env:CNB_BRANCH }
+            $pubArgs = @('-NoProfile', '-File', 'packaging/Publish-CnbRelease.ps1', '-Tag', $tag)
+            if ($tag -match '-') { $pubArgs += '-Prerelease' }
+            & pwsh @pubArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
