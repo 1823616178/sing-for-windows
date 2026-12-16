@@ -1,4 +1,5 @@
 use super::*;
+use crate::win_net::loopback_listener_pid;
 use chengliu_contract::{ReadinessReport, ReadinessStep};
 
 impl HelperController {
@@ -257,6 +258,7 @@ impl HelperController {
             let elapsed_ms = || started.elapsed().as_millis() as u64;
             let mut report = ReadinessReport {
                 step: ReadinessStep::ControlPort,
+                slow_task: None,
                 elapsed_ms: 0,
                 attempts: 0,
                 port_ready_ms: None,
@@ -278,18 +280,18 @@ impl HelperController {
                 }
                 report.attempts += 1;
                 if !port_verified {
-                    match verify_loopback_tcp_port_owner(port, kernel_pid) {
-                        Ok(true) => {
+                    match loopback_listener_pid(port) {
+                        Ok(Some(owner)) if owner == kernel_pid => {
                             port_verified = true;
                             report.port_ready_ms = Some(elapsed_ms());
                         }
-                        Ok(false) => {
+                        Ok(Some(_)) => {
+                            report.step = ReadinessStep::PortConflict;
+                            port_conflict = true;
+                            break;
+                        }
+                        Ok(None) => {
                             report.step = ReadinessStep::ControlPort;
-                            if is_port_bound_by_other(port, kernel_pid) {
-                                report.step = ReadinessStep::PortConflict;
-                                port_conflict = true;
-                                break;
-                            }
                             tokio::time::sleep(Duration::from_millis(120)).await;
                             continue;
                         }
@@ -340,15 +342,15 @@ impl HelperController {
                         }
                         ProxyMode::LocalProxy => {
                             if !mixed_port_verified {
-                                match verify_loopback_tcp_port_owner(local_proxy_port, kernel_pid) {
-                                    Ok(true) => mixed_port_verified = true,
-                                    Ok(false) => {
-                                        report.step = ReadinessStep::MixedPort;
-                                        if is_port_bound_by_other(local_proxy_port, kernel_pid) {
-                                            report.step = ReadinessStep::MixedPortConflict;
-                                            break;
-                                        }
+                                match loopback_listener_pid(local_proxy_port) {
+                                    Ok(Some(owner)) if owner == kernel_pid => {
+                                        mixed_port_verified = true
                                     }
+                                    Ok(Some(_)) => {
+                                        report.step = ReadinessStep::MixedPortConflict;
+                                        break;
+                                    }
+                                    Ok(None) => report.step = ReadinessStep::MixedPort,
                                     Err(_) => report.step = ReadinessStep::MixedPortLookup,
                                 }
                             }
@@ -472,6 +474,7 @@ impl HelperController {
 
             report.exited = !process.is_alive();
             report.elapsed_ms = elapsed_ms();
+            report.slow_task = process.slow_startup_task();
             for level in process.drain_logs() {
                 match level.as_str() {
                     "WARN" => report.warnings += 1,
@@ -520,6 +523,8 @@ impl HelperController {
             }
             let msg = if report.exited {
                 "内核在就绪前异常退出"
+            } else if !port_verified {
+                "未能确认内核控制端口已监听，本次连接已停止。请查看启动诊断"
             } else if api_snapshot.is_none() {
                 "内核控制接口未在预期时间内响应，已停止本次连接"
             } else if proxy_mode == ProxyMode::LocalProxy && !mixed_port_verified {
@@ -580,13 +585,6 @@ fn allocate_loopback_port_excluding(exclude: Option<u16>) -> Result<u16, AppErro
         ErrorStage::Launch,
         "无法分配与本地代理不冲突的控制端口",
     ))
-}
-
-fn is_port_bound_by_other(port: u16, expected_pid: u32) -> bool {
-    if verify_loopback_tcp_port_owner(port, expected_pid).unwrap_or(false) {
-        return false;
-    }
-    TcpListener::bind(("127.0.0.1", port)).is_err()
 }
 
 fn generate_random_secret_hex() -> String {

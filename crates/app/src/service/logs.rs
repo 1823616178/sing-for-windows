@@ -108,6 +108,17 @@ fn describe_failure(failure: &StartupFailure) -> String {
             r.elapsed_ms,
             r.attempts
         );
+        if let Some(task) = r.slow_task {
+            use chengliu_contract::SlowStartupTask::*;
+            let stage = match task {
+                TunOpen => "打开或配置 TUN 虚拟网卡",
+                TunStack => "启动 TUN 协议栈",
+                TunInterface => "启用 TUN 接口并配置路由",
+                Inbound => "初始化入站服务",
+                ClashServer => "启动本机控制服务",
+            };
+            let _ = write!(msg, "\n内核曾报告耗时过长的步骤：{stage}。");
+        }
         if let Some(ms) = r.port_ready_ms {
             let _ = write!(msg, "\n控制端口归属已确认（{ms} ms）");
             if let Some(api) = r.api_ready_ms {
@@ -288,6 +299,24 @@ mod tests {
     use chengliu_contract::ReadinessReport;
 
     #[test]
+    fn old_control_port_timeout_does_not_imply_an_api_or_tun_error() {
+        let failure: StartupFailure = serde_json::from_value(serde_json::json!({
+            "timestamp_ms": 0, "mode": "tun", "stage": "readiness",
+            "code": "readiness_timeout", "report": {
+                "step": "control_port", "elapsed_ms": 20075, "attempts": 146,
+                "port_ready_ms": null, "api_ready_ms": null, "exited": false,
+                "warnings": 3, "errors": 0
+            }
+        }))
+        .unwrap();
+        let msg = describe_failure(&failure);
+        assert!(msg.contains("未发现由内核监听的控制端口"));
+        assert!(msg.contains("146 次"));
+        assert!(!msg.contains("耗时过长"));
+        assert!(!msg.contains("/version"));
+    }
+
+    #[test]
     fn startup_history_survives_runtime_log_rotation() {
         let dir = tempfile::tempdir().unwrap();
         let svc = AppService::new(
@@ -329,6 +358,7 @@ mod tests {
             code: ErrorCode::ReadinessTimeout,
             report: Some(ReadinessReport {
                 step: ReadinessStep::RouteMissing,
+                slow_task: None,
                 elapsed_ms: 20010,
                 attempts: 45,
                 port_ready_ms: Some(124),

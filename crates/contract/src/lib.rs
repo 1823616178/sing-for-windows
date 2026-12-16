@@ -118,9 +118,23 @@ pub enum ReadinessStep {
     SetMode,
 }
 
+/// A slow startup task explicitly reported by the kernel. Never persist its
+/// raw description, which may contain user-configured inbound tags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlowStartupTask {
+    TunOpen,
+    TunStack,
+    TunInterface,
+    Inbound,
+    ClashServer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadinessReport {
     pub step: ReadinessStep,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow_task: Option<SlowStartupTask>,
     pub elapsed_ms: u64,
     pub attempts: u32,
     pub port_ready_ms: Option<u64>,

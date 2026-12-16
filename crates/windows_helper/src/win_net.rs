@@ -42,6 +42,12 @@ pub struct TunReadiness {
 /// Verify via Windows IP Helper `GetExtendedTcpTable` that `127.0.0.1:<port>` is owned
 /// by `expected_pid` before sending any Clash API secret (W05 port-hijack defense).
 pub fn verify_loopback_tcp_port_owner(port: u16, expected_pid: u32) -> Result<bool, AppError> {
+    Ok(loopback_listener_pid(port)? == Some(expected_pid))
+}
+
+/// Read the listener table without ever competing with a starting kernel
+/// for the port. None means that there is no matching listener yet.
+pub(crate) fn loopback_listener_pid(port: u16) -> Result<Option<u32>, AppError> {
     unsafe {
         let mut size = 0u32;
         let first = GetExtendedTcpTable(
@@ -88,10 +94,10 @@ pub fn verify_loopback_tcp_port_owner(port: u16, expected_pid: u32) -> Result<bo
         for row in rows {
             let local_port = row.dwLocalPort & 0xFFFF;
             if local_port == port_be && (row.dwLocalAddr == loopback_net || row.dwLocalAddr == 0) {
-                return Ok(row.dwOwningPid == expected_pid);
+                return Ok(Some(row.dwOwningPid));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -329,8 +335,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let my_pid = std::process::id();
+        assert_eq!(loopback_listener_pid(port).unwrap(), Some(my_pid));
         assert!(verify_loopback_tcp_port_owner(port, my_pid).unwrap());
         assert!(!verify_loopback_tcp_port_owner(port, my_pid.wrapping_add(99999)).unwrap());
+        drop(listener);
+        assert_eq!(loopback_listener_pid(port).unwrap(), None);
     }
 
     #[test]

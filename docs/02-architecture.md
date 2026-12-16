@@ -89,6 +89,8 @@ Snapshot 含核心版本、修订号、连接阶段、实际节点、意向节�
 
 连接操作开始后，准备配置或规则失败、助手启动失败和就绪检查失败均写入启动诊断。用户取消授权不计入失败。快照中的 `startup_diagnostics` 独立保留最近 20 次失败，普通事件超过 500 条后仍可查询。清空时先删除本机诊断文件，删除失败则保留两份列表并提示重试。
 
+助手通过 Windows TCP 监听表只读检查端口归属，等待期间不会尝试绑定内核端口。若就绪检查停在 `control_port`，说明助手尚未确认内核监听，未请求控制接口。sing-box 1.14.9 在 [启动流程](https://github.com/SagerNet/sing-box/blob/v1.14.9/box.go#L601-L645) 的最后阶段才[监听控制端口](https://github.com/SagerNet/sing-box/blob/v1.14.9/experimental/clashapi/server.go#L142-L164)，此时 Windows 可能已显示 TUN 网卡。助手从[耗时警告](https://github.com/SagerNet/sing-box/blob/v1.14.9/common/taskmonitor/monitor.go#L21-L25)中仅提取已知步骤枚举 `slow_task`，用于提示曾经耗时过长的步骤。旧记录或未知警告缺少该字段时，不能根据警告数量推断失败原因。
+
 DPAPI 保护静态文件，无法防范已在同一用户上下文运行的恶意进程。CLI 需要可读配置，运行期间存在受 ACL 限制的明文副本。故障报告不能打包该目录。
 
 ## 移动端适配

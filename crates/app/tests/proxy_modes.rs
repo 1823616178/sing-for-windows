@@ -274,6 +274,7 @@ async fn failed_start_restores_only_typed_diagnostics_and_clears_history() {
     )
     .with_readiness(ReadinessReport {
         step: ReadinessStep::Selector(ProbeIssue::Http(403)),
+        slow_task: Some(chengliu_contract::SlowStartupTask::TunOpen),
         elapsed_ms: 20150,
         attempts: 9,
         port_ready_ms: Some(240),
@@ -323,6 +324,7 @@ async fn failed_start_restores_only_typed_diagnostics_and_clears_history() {
         for part in [
             "TUN 启动失败",
             "/proxies HTTP 403",
+            "打开或配置 TUN 虚拟网卡",
             "20150 ms",
             "9 次",
             "240 ms",

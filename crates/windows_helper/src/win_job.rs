@@ -1,5 +1,5 @@
 use crate::win_sec::to_wide_null;
-use chengliu_contract::{AppError, ErrorCode, ErrorStage};
+use chengliu_contract::{AppError, ErrorCode, ErrorStage, SlowStartupTask};
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -32,7 +32,51 @@ pub struct ManagedKernelProcess {
     job: HANDLE,
     process: HANDLE,
     pid: u32,
-    logs: Arc<Mutex<VecDeque<String>>>,
+    logs: Arc<Mutex<KernelLogs>>,
+}
+
+#[derive(Default)]
+struct KernelLogs {
+    levels: VecDeque<&'static str>,
+    slow_task: Option<SlowStartupTask>,
+}
+
+impl KernelLogs {
+    fn record(&mut self, line: &str) {
+        if line.trim().is_empty() {
+            return;
+        }
+        let level = if line.contains("ERROR") || line.contains("FATAL") {
+            "ERROR"
+        } else if line.contains("WARN") {
+            // sing-box 1.14.9 common/taskmonitor emits nested warnings.
+            // Keep only known task categories, preferring the specific one.
+            if let Some(task) = line
+                .trim_end()
+                .strip_suffix(" take too much time to finish!")
+            {
+                use SlowStartupTask::*;
+                if task.ends_with("open interface") {
+                    self.slow_task = Some(TunOpen);
+                } else if task.ends_with("starting tun stack") {
+                    self.slow_task = Some(TunStack);
+                } else if task.ends_with("starting tun interface") {
+                    self.slow_task = Some(TunInterface);
+                } else if task.ends_with("start clash server") {
+                    self.slow_task = Some(ClashServer);
+                } else if self.slow_task.is_none() && task.ends_with("start inbound") {
+                    self.slow_task = Some(Inbound);
+                }
+            }
+            "WARN"
+        } else {
+            "INFO"
+        };
+        if self.levels.len() >= 200 {
+            self.levels.pop_front();
+        }
+        self.levels.push_back(level);
+    }
 }
 
 // Win32 HANDLEs for Job and Process are kernel handles safe to transfer across threads.
@@ -177,29 +221,15 @@ impl ManagedKernelProcess {
                 ));
             }
 
-            let logs = Arc::new(Mutex::new(VecDeque::with_capacity(200)));
+            let logs = Arc::new(Mutex::new(KernelLogs::default()));
             let logs_bg = Arc::clone(&logs);
             let raw_read = read_pipe.0 as usize;
             std::thread::spawn(move || {
                 let file = File::from_raw_handle(raw_read as *mut std::ffi::c_void);
                 let reader = BufReader::new(file);
                 for line in reader.lines().map_while(Result::ok) {
-                    // Keep bounded severity markers only. Never forward raw core output.
-                    if line.trim().is_empty() {
-                        continue;
-                    }
-                    let level = if line.contains("ERROR") || line.contains("FATAL") {
-                        "ERROR"
-                    } else if line.contains("WARN") {
-                        "WARN"
-                    } else {
-                        "INFO"
-                    };
                     if let Ok(mut guard) = logs_bg.lock() {
-                        if guard.len() >= 200 {
-                            guard.pop_front();
-                        }
-                        guard.push_back(level.to_owned());
+                        guard.record(&line);
                     }
                 }
             });
@@ -228,9 +258,13 @@ impl ManagedKernelProcess {
         }
     }
 
+    pub(crate) fn slow_startup_task(&self) -> Option<SlowStartupTask> {
+        self.logs.lock().ok()?.slow_task
+    }
+
     pub fn drain_logs(&self) -> Vec<String> {
         if let Ok(mut guard) = self.logs.lock() {
-            guard.drain(..).collect()
+            guard.levels.drain(..).map(str::to_owned).collect()
         } else {
             Vec::new()
         }
@@ -287,4 +321,41 @@ fn build_clean_env_block(session_temp_dir: &Path) -> Vec<u16> {
     }
     out.push(0);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_startup_warnings_without_retaining_tags_or_raw_lines() {
+        use SlowStartupTask::*;
+        for (task, expected) in [
+            ("open interface", TunOpen),
+            ("starting tun stack", TunStack),
+            ("starting tun interface", TunInterface),
+            ("finish-start clash server", ClashServer),
+            ("post-start inbound", Inbound),
+        ] {
+            let mut logs = KernelLogs::default();
+            logs.record(&format!(
+                "\x1b[33mWARN\x1b[0m[0010] inbound/tun[private-tag]: {task} take too much time to finish!"
+            ));
+            logs.record("WARN[0010] post-start inbound take too much time to finish!");
+            logs.record("WARN[0010] unknown warning containing private-data");
+            assert_eq!(logs.slow_task, Some(expected));
+            assert_eq!(logs.levels, ["WARN"; 3]);
+        }
+    }
+
+    #[test]
+    fn arbitrary_warnings_do_not_invent_a_slow_task() {
+        let mut logs = KernelLogs::default();
+        for _ in 0..201 {
+            logs.record("WARN[0010] other warning");
+        }
+        logs.record("INFO[0010] open interface take too much time to finish!");
+        assert_eq!(logs.slow_task, None);
+        assert_eq!(logs.levels.len(), 200);
+    }
 }
