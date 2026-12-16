@@ -14,9 +14,35 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+function Get-CnbTokenFromGitCredential([string]$HostName = 'cnb.cool') {
+    try {
+        $psi = [System.Diagnostics.ProcessStartInfo]::new('git', 'credential fill')
+        $psi.RedirectStandardInput = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $proc.StandardInput.Write("protocol=https`nhost=$HostName`n`n")
+        $proc.StandardInput.Close()
+        $stdout = $proc.StandardOutput.ReadToEnd()
+        $proc.WaitForExit(5000) | Out-Null
+        if ($proc.ExitCode -eq 0) {
+            foreach ($line in ($stdout -split "`r?`n")) {
+                if ($line -match '^password=(.+)$') {
+                    return $Matches[1].Trim()
+                }
+            }
+        }
+    } catch {
+        # Fall back to explicit token error below.
+    }
+    return ''
+}
+
 if ([string]::IsNullOrWhiteSpace($Token)) { $Token = $env:CNB_TOKEN }
+if ([string]::IsNullOrWhiteSpace($Token)) { $Token = Get-CnbTokenFromGitCredential }
 if ([string]::IsNullOrWhiteSpace($Token)) {
-    throw 'Missing CNB_TOKEN. Pass -Token or set $env:CNB_TOKEN.'
+    throw 'Missing CNB_TOKEN. Pass -Token, set $env:CNB_TOKEN, or store https://cnb.cool credentials in Git Credential Manager.'
 }
 
 if ([string]::IsNullOrWhiteSpace($ApiEndpoint)) {

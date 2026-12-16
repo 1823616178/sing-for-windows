@@ -1,0 +1,163 @@
+[CmdletBinding()]
+param(
+    [string]$Version = '',
+    [ValidateSet('patch', 'minor', 'major')]
+    [string]$Bump = 'patch',
+    [string]$Remote = 'origin',
+    [string]$Notes = '',
+    [switch]$SkipTests,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Add-PathIfExists([string]$Dir) {
+    if ($Dir -and (Test-Path -LiteralPath $Dir)) {
+        $parts = $env:PATH -split ';'
+        if ($parts -notcontains $Dir) {
+            $env:PATH = "$Dir;$env:PATH"
+        }
+    }
+}
+
+Add-PathIfExists (Join-Path $env:USERPROFILE '.cargo\bin')
+Add-PathIfExists (Join-Path $env:USERPROFILE '.dotnet\tools')
+
+$root = Split-Path -Parent $PSScriptRoot
+Push-Location $root
+try {
+    $status = (git status --porcelain | Out-String).Trim()
+    if (-not [string]::IsNullOrWhiteSpace($status)) {
+        throw "Working tree has uncommitted changes. Commit or stash them before releasing.`n$status"
+    }
+
+    $branch = (git rev-parse --abbrev-ref HEAD).Trim()
+    if ($branch -ne 'main') {
+        Write-Warning "Releasing from branch '$branch' (not 'main')."
+    }
+
+    $cargoPath = Join-Path $root 'Cargo.toml'
+    $pubspecPath = Join-Path $root 'apps/client/pubspec.yaml'
+    $cargoText = Get-Content -LiteralPath $cargoPath -Raw
+    $pubspecText = Get-Content -LiteralPath $pubspecPath -Raw
+
+    if ($cargoText -notmatch '(?ms)(\[workspace\.package\].*?version\s*=\s*")(\d+)\.(\d+)\.(\d+)(")') {
+        throw 'Cannot locate [workspace.package] version in Cargo.toml.'
+    }
+    $curMajor = [int]$Matches[2]
+    $curMinor = [int]$Matches[3]
+    $curPatch = [int]$Matches[4]
+    $currentVer = "$curMajor.$curMinor.$curPatch"
+
+    $curBuild = 1
+    if ($pubspecText -match '(?m)^version:\s*\d+\.\d+\.\d+\+(\d+)\s*$') {
+        $curBuild = [int]$Matches[1]
+    }
+    $nextBuild = $curBuild + 1
+
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        switch ($Bump) {
+            'major' { $nextVer = "$($curMajor + 1).0.0" }
+            'minor' { $nextVer = "$curMajor.$($curMinor + 1).0" }
+            default { $nextVer = "$curMajor.$curMinor.$($curPatch + 1)" }
+        }
+    } else {
+        $nextVer = $Version.Trim().TrimStart('v', 'V')
+        if ($nextVer -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid semantic version '$Version'. Expected X.Y.Z (e.g. 0.2.1)."
+        }
+    }
+
+    $tag = "v$nextVer"
+    $existingTag = (git tag -l $tag | Out-String).Trim()
+    if ($existingTag -eq $tag) {
+        throw "Git tag '$tag' already exists."
+    }
+
+    Write-Host "==> Preparing release $tag (current: v$currentVer, pubspec build: +$nextBuild)" -ForegroundColor Cyan
+    if ($DryRun) {
+        Write-Host "[DryRun] Would bump Cargo.toml & pubspec.yaml to $nextVer (+$nextBuild), run tests, commit, tag $tag, build MSI, push, and publish CNB Release."
+        return
+    }
+
+    # 1. Bump Cargo.toml and pubspec.yaml, and sync Cargo.lock workspace version.
+    $utf8NoBom = [Text.UTF8Encoding]::new($false)
+    $updatedCargo = [regex]::Replace(
+        $cargoText,
+        '(?ms)(\[workspace\.package\].*?version\s*=\s*")\d+\.\d+\.\d+(")',
+        { param($m) "$($m.Groups[1].Value)$nextVer$($m.Groups[2].Value)" },
+        1
+    )
+    [IO.File]::WriteAllText($cargoPath, $updatedCargo, $utf8NoBom)
+
+    $updatedPubspec = [regex]::Replace(
+        $pubspecText,
+        '(?m)^(version:\s*)\d+\.\d+\.\d+(\+\d+)?(\r?)$',
+        { param($m) "$($m.Groups[1].Value)$nextVer+$nextBuild$($m.Groups[3].Value)" },
+        1
+    )
+    [IO.File]::WriteAllText($pubspecPath, $updatedPubspec, $utf8NoBom)
+
+    & cargo update --workspace --offline
+    if ($LASTEXITCODE -ne 0) {
+        & cargo metadata --format-version 1 > $null
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to synchronize Cargo.lock with new workspace version.' }
+    }
+
+    # 2. Run full verification suite before committing.
+    if (-not $SkipTests) {
+        Write-Host '==> Running Rust clippy and tests...' -ForegroundColor Cyan
+        & cargo clippy --workspace --locked --all-targets -- -D warnings
+        if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed.' }
+        & cargo test --workspace --lib --locked
+        if ($LASTEXITCODE -ne 0) { throw 'cargo lib tests failed.' }
+        & cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes
+        if ($LASTEXITCODE -ne 0) { throw 'cargo integration tests failed.' }
+
+        Write-Host '==> Running Flutter analyze and tests...' -ForegroundColor Cyan
+        Push-Location (Join-Path $root 'apps/client')
+        try {
+            & flutter analyze --no-pub
+            if ($LASTEXITCODE -ne 0) { throw 'flutter analyze failed.' }
+            & flutter test --no-pub
+            if ($LASTEXITCODE -ne 0) { throw 'flutter test failed.' }
+        } finally {
+            Pop-Location
+        }
+    }
+
+    # 3. Build Release & MSI installer BEFORE creating commit/tag so build failures never pollute git history.
+    Write-Host "==> Building Windows MSI for $tag..." -ForegroundColor Cyan
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'Build-MsiInstaller.ps1') -Version $nextVer -InstallWix
+    if ($LASTEXITCODE -ne 0) { throw 'MSI build failed.' }
+
+    # 4. Commit version bump & create tag.
+    git add Cargo.toml Cargo.lock apps/client/pubspec.yaml
+    git commit -m "chore(release): $tag"
+    if ($LASTEXITCODE -ne 0) { throw 'git commit failed.' }
+
+    git tag -a $tag -m "Release $tag"
+    if ($LASTEXITCODE -ne 0) { throw 'git tag failed.' }
+
+    # 5. Push branch and tag (--no-verify avoids double MSI build by pre-push hook).
+    Write-Host "==> Pushing $branch and $tag to $Remote..." -ForegroundColor Cyan
+    git push --no-verify $Remote $branch $tag
+    if ($LASTEXITCODE -ne 0) { throw 'git push failed.' }
+
+    # 6. Publish MSI & SHA256SUMS.txt to CNB Releases (auto-uses stored Git credential).
+    $pubArgs = @(
+        '-NoProfile', '-File', (Join-Path $PSScriptRoot 'Publish-CnbRelease.ps1'),
+        '-Tag', $tag,
+        '-Files', "dist/Chengliu-$nextVer-x64.msi", 'dist/SHA256SUMS.txt'
+    )
+    if (-not [string]::IsNullOrWhiteSpace($Notes)) {
+        $pubArgs += @('-Body', $Notes)
+    }
+    & pwsh @pubArgs
+    if ($LASTEXITCODE -ne 0) { throw 'CNB Release upload failed.' }
+
+    Write-Host "==> Release $tag completed successfully!" -ForegroundColor Green
+} finally {
+    Pop-Location
+}

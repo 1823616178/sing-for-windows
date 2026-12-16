@@ -1,198 +1,97 @@
-# CNB (cnb.cool) Windows CI & Automated MSI Release Pipeline
-# Flutter Windows desktop + Rust MSVC + WiX MSI requires a Windows Runner.
-# Register a self-hosted Windows Runner under organization `kakusun` with tag `windows`.
-# See docs/07-windows-updates.md for setup instructions.
+# CNB (cnb.cool) Cloud CI Pipeline
+# Runs on CNB official Linux cloud runners (no self-hosted machine required).
+# Windows MSI packaging is automated on tag push via local Git pre-push hook
+# (.githooks/pre-push) or `packaging/Release-Version.ps1`, and can also be run
+# manually on a self-hosted Windows runner via `web_trigger_windows_msi`.
 
 main:
   push:
-    - name: Windows CI & MSI verification
-      runner:
-        namespace: group
-        tags:
-          - windows
+    - name: Rust portable checks (contract / domain / core_dist)
+      docker:
+        image: rust:latest
       stages:
-        - name: Check Windows toolchain
+        - name: Verify Rust toolchain
           script: |
-            $ErrorActionPreference = 'Stop'
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\.dotnet\tools;$env:PATH"
             rustc --version
             cargo --version
-            flutter --version
-            dotnet --version
-        - name: Rust clippy and tests
+            rustup component add clippy
+        - name: Clippy and unit tests (portable crates)
           script: |
-            $ErrorActionPreference = 'Stop'
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-            cargo clippy --workspace --locked --all-targets -- -D warnings
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo test --workspace --lib --locked
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo clippy --locked -p chengliu-contract -p chengliu-domain -p chengliu-core-dist --all-targets -- -D warnings
+            cargo test --locked -p chengliu-contract -p chengliu-domain -p chengliu-core-dist --lib
+
+    - name: Flutter analyze and widget tests
+      docker:
+        image: ghcr.io/cirruslabs/flutter:stable
+      stages:
         - name: Flutter analyze and tests
           script: |
-            $ErrorActionPreference = 'Stop'
-            Set-Location apps/client
-            flutter pub get --enforce-lockfile
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            flutter --version
+            cd apps/client
+            flutter pub get
             flutter analyze --no-pub
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             flutter test --no-pub
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        - name: Build Windows Release and MSI installer
-          script: |
-            $ErrorActionPreference = 'Stop'
-            $args = @('-NoProfile', '-File', 'packaging/Build-MsiInstaller.ps1', '-InstallWix')
-            if ($env:WINDOWS_CERT_THUMBPRINT) { $args += @('-CertificateThumbprint', $env:WINDOWS_CERT_THUMBPRINT) }
-            & pwsh @args
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Get-ChildItem dist | Format-Table Name, Length, LastWriteTime -AutoSize
 
   pull_request:
-    - name: Windows PR CI & MSI verification
-      runner:
-        namespace: group
-        tags:
-          - windows
+    - name: Rust portable checks (PR)
+      docker:
+        image: rust:latest
       stages:
-        - name: Check Windows toolchain
+        - name: Clippy and unit tests (portable crates)
           script: |
-            $ErrorActionPreference = 'Stop'
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\.dotnet\tools;$env:PATH"
-            rustc --version
-            cargo --version
-            flutter --version
-            dotnet --version
-        - name: Rust clippy and tests
-          script: |
-            $ErrorActionPreference = 'Stop'
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-            cargo clippy --workspace --locked --all-targets -- -D warnings
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo test --workspace --lib --locked
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        - name: Flutter analyze and tests
-          script: |
-            $ErrorActionPreference = 'Stop'
-            Set-Location apps/client
-            flutter pub get --enforce-lockfile
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            flutter analyze --no-pub
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            flutter test --no-pub
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        - name: Build Windows Release and MSI installer
-          script: |
-            $ErrorActionPreference = 'Stop'
-            & pwsh -NoProfile -File packaging/Build-MsiInstaller.ps1 -InstallWix
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            rustup component add clippy
+            cargo clippy --locked -p chengliu-contract -p chengliu-domain -p chengliu-core-dist --all-targets -- -D warnings
+            cargo test --locked -p chengliu-contract -p chengliu-domain -p chengliu-core-dist --lib
 
-  web_trigger:
-    - name: Manual Windows MSI Build & Release
+    - name: Flutter analyze and widget tests (PR)
+      docker:
+        image: ghcr.io/cirruslabs/flutter:stable
+      stages:
+        - name: Flutter analyze and tests
+          script: |
+            cd apps/client
+            flutter pub get
+            flutter analyze --no-pub
+            flutter test --no-pub
+
+  web_trigger_windows_msi:
+    - name: Optional self-hosted Windows MSI Release
       runner:
         namespace: group
         tags:
           - windows
       stages:
-        - name: Check Windows toolchain
-          script: |
-            $ErrorActionPreference = 'Stop'
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\.dotnet\tools;$env:PATH"
-            rustc --version
-            cargo --version
-            flutter --version
-            dotnet --version
-        - name: Rust clippy and tests
-          script: |
-            $ErrorActionPreference = 'Stop'
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-            cargo clippy --workspace --locked --all-targets -- -D warnings
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo test --workspace --lib --locked
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        - name: Flutter analyze and tests
-          script: |
-            $ErrorActionPreference = 'Stop'
-            Set-Location apps/client
-            flutter pub get --enforce-lockfile
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            flutter analyze --no-pub
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            flutter test --no-pub
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        - name: Build Windows Release and MSI installer
+        - name: Build and publish Windows MSI
           script: |
             $ErrorActionPreference = 'Stop'
             $args = @('-NoProfile', '-File', 'packaging/Build-MsiInstaller.ps1', '-InstallWix')
             if ($env:RELEASE_TAG) { $args += @('-Version', $env:RELEASE_TAG) }
-            if ($env:WINDOWS_CERT_THUMBPRINT) { $args += @('-CertificateThumbprint', $env:WINDOWS_CERT_THUMBPRINT) }
             & pwsh @args
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        - name: Publish CNB Release (when RELEASE_TAG is set)
-          script: |
-            $ErrorActionPreference = 'Stop'
-            if (-not $env:RELEASE_TAG) {
-              Write-Host 'RELEASE_TAG not set; skipping CNB Release publish.'
-              exit 0
+            if ($env:RELEASE_TAG) {
+              & pwsh -NoProfile -File packaging/Publish-CnbRelease.ps1 -Tag $env:RELEASE_TAG
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
-            $pubArgs = @('-NoProfile', '-File', 'packaging/Publish-CnbRelease.ps1', '-Tag', $env:RELEASE_TAG)
-            if ($env:RELEASE_TAG -match '-') { $pubArgs += '-Prerelease' }
-            & pwsh @pubArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 "v*":
   tag_push:
-    - name: Release Windows MSI Installer
-      runner:
-        namespace: group
-        tags:
-          - windows
+    - name: Verify release tag and portable Rust tests
+      docker:
+        image: rust:latest
       stages:
-        - name: Check Windows toolchain
+        - name: Check tag matches Cargo.toml & pubspec.yaml
           script: |
-            $ErrorActionPreference = 'Stop'
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:USERPROFILE\.dotnet\tools;$env:PATH"
-            rustc --version
-            cargo --version
-            flutter --version
-            dotnet --version
-        - name: Rust clippy and tests
+            set -euo pipefail
+            TAG="${CNB_TAG:-${CNB_BRANCH:-}}"
+            VER="${TAG#v}"
+            VER_BASE="${VER%%[-+]*}"
+            CARGO_VER=$(awk '/^\[workspace\.package\]/{flag=1;next}/^\[/{flag=0}flag && /^version[[:space:]]*=/{gsub(/"/,"",$3);print $3;exit}' Cargo.toml)
+            PUBSPEC_VER=$(awk '/^version:/{sub(/\+.*/,"",$2);print $2;exit}' apps/client/pubspec.yaml)
+            echo "Tag=$TAG (base=$VER_BASE), Cargo.toml=$CARGO_VER, pubspec.yaml=$PUBSPEC_VER"
+            if [ "$VER_BASE" != "$CARGO_VER" ] || [ "$VER_BASE" != "$PUBSPEC_VER" ]; then
+              echo "Version mismatch between tag ($VER_BASE), Cargo.toml ($CARGO_VER), and pubspec.yaml ($PUBSPEC_VER)" >&2
+              exit 1
+            fi
+        - name: Run portable Rust crate tests
           script: |
-            $ErrorActionPreference = 'Stop'
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-            cargo clippy --workspace --locked --all-targets -- -D warnings
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo test --workspace --lib --locked
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        - name: Flutter analyze and tests
-          script: |
-            $ErrorActionPreference = 'Stop'
-            Set-Location apps/client
-            flutter pub get --enforce-lockfile
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            flutter analyze --no-pub
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            flutter test --no-pub
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        - name: Build Windows Release and MSI installer
-          script: |
-            $ErrorActionPreference = 'Stop'
-            $tag = if ($env:CNB_TAG) { $env:CNB_TAG } else { $env:CNB_BRANCH }
-            $args = @('-NoProfile', '-File', 'packaging/Build-MsiInstaller.ps1', '-InstallWix', '-Version', $tag)
-            if ($env:WINDOWS_CERT_THUMBPRINT) { $args += @('-CertificateThumbprint', $env:WINDOWS_CERT_THUMBPRINT) }
-            & pwsh @args
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        - name: Publish MSI to CNB Releases
-          script: |
-            $ErrorActionPreference = 'Stop'
-            $tag = if ($env:CNB_TAG) { $env:CNB_TAG } else { $env:CNB_BRANCH }
-            $pubArgs = @('-NoProfile', '-File', 'packaging/Publish-CnbRelease.ps1', '-Tag', $tag)
-            if ($tag -match '-') { $pubArgs += '-Prerelease' }
-            & pwsh @pubArgs
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo test --locked -p chengliu-contract -p chengliu-domain -p chengliu-core-dist --lib

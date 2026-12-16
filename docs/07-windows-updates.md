@@ -7,56 +7,51 @@
 澄流 Windows 客户端内置基于 **CNB Releases**（`https://cnb.cool/kakusun/sing-box-windows/-/releases`）的版本检测与 MSI 升级能力：
 
 1. **查询方式**：通过 HTTPS 请求 `/-/releases/latest`（仓库暂无发布时自动回退至 `/-/releases` 判定为已是最新），跳过草稿与预发布版本，按语义化版本号与当前客户端版本比对。
-2. **隐私边界**：默认在「设置 → 应用更新」提供**启动时自动检查更新**开关；仅请求公开发布元数据，不上传配置、节点、日志或设备标识；离线时静默跳过。
+2. **隐私边界**：在「设置 → 应用更新」提供**启动时自动检查更新**开关；仅请求公开发布元数据，不上传配置、节点、日志或设备标识；离线时静默跳过。
 3. **完整性校验**：下载 MSI 时限制最大体积（256 MiB）、校验 Windows MSI OLE 文件头（`D0 CF 11 E0 A1 B1 1A E1`），并强制核对 CNB 附件自带的 SHA-256 摘要（或同版本 `SHA256SUMS.txt`）。校验不通过自动删除临时文件。
 4. **安全升级交接**：点击「立即安装更新」时，如当前隧道正在连接，客户端先安全断开并恢复 Windows 系统代理，随后重新复核缓存目录内 MSI 文件与摘要，最后启动系统 `msiexec.exe /i` 向导并退出当前进程，避免文件占用冲突。
 
-## 本地打包 Windows MSI 安装包
+## 每次发布新版全自动打包 MSI 并上传 CNB
 
-前置依赖：Windows x64、Visual Studio C++ / Windows SDK、Rust MSVC、Flutter stable、.NET SDK（用于安装 WiX Toolset v5）。
+由于 CNB 官方云端节点仅提供 Linux 容器，而 Flutter Windows 桌面端与 WiX MSI 需在 Windows 环境编译，项目采用**云端官方 Linux CI 自动校验 + 本地提交/推送新版全自动打包上传 MSI** 的免运维方案（无需自建常驻 Runner）：
 
-在仓库根目录执行：
+### 方式一：一条命令完成升版本 → 测试 → 打包 MSI → 推送 → 发布 CNB Release（推荐）
 
 ```powershell
-pwsh -NoProfile -File packaging/Build-MsiInstaller.ps1 -InstallWix
+# 自动递增修订号（如 0.2.0 -> 0.2.1）并全自动完成测试、打包与发布
+pwsh -NoProfile -File packaging/Release-Version.ps1 -Bump patch
+
+# 或指定目标版本号与更新说明
+pwsh -NoProfile -File packaging/Release-Version.ps1 -Version 0.3.0 -Notes "新增某某功能"
 ```
 
-脚本会自动完成：
+脚本会自动同步更新 `Cargo.toml`、`Cargo.lock` 与 `apps/client/pubspec.yaml`，运行全部 Rust / Flutter 测试，打包 `dist/Chengliu-<version>-x64.msi` 与 `dist/SHA256SUMS.txt`，推送分支与 Tag，并**自动复用 Windows Git 凭据管理器中已保存的 CNB 令牌**发布到 CNB Releases。
 
-1. `cargo build --release --locked -p chengliu-windows-helper -p chengliu-bridge`
-2. `flutter build windows --release --no-pub`
-3. 核对 `chengliu-helper.exe` 与 `chengliu_bridge.dll` 的 SHA-256 与构建产物一致
-4. 自动安装 WiX Toolset v5 及 `WixToolset.UI.wixext`（传入 `-InstallWix` 时）
-5. 基于 `apps/client/windows/installer/Chengliu.wxs` 生成 `dist/Chengliu-<version>-x64.msi` 与 `dist/SHA256SUMS.txt`
+### 方式二：推版本标签时由 Git `pre-push` Hook 自动打包并上传
 
-如需使用本机代码签名证书签名，追加 `-CertificateThumbprint <40位SHA1指纹>` 即可。
-
-## CNB CI 自动化打包与发布（`.cnb.yml`）
-
-由于 Flutter Windows 桌面端、MSVC 原生组件与 WiX MSI 必须在 Windows 环境编译，而 CNB 官方云节点目前仅提供 Linux 架构，`.cnb.yml` 使用**组织自托管 Windows Runner**（`runner.namespace: group`，`tags: [windows]`）：
-
-### 1. 注册 Windows 构建节点
-
-1. 打开 CNB 根组织 `kakusun` → **组织设置 → 构建节点**，点击 **+ 新增 Runner**。
-2. 为构建机添加标签 `windows` 并保存。
-3. 点击该节点行尾的 **连接指引**，在装有 Rust、Flutter、Visual Studio C++ 与 .NET SDK 的 Windows 构建机上执行接入脚本，待状态变为「在线」。
-
-### 2. 触发自动打包与发布
-
-- **推送版本标签（推荐）**：
-  ```powershell
-  git tag v0.2.0
-  git push origin v0.2.0
-  ```
-  `tag_push` 流水线将自动执行 Clippy、Rust 测试、Flutter 分析与测试、MSI 打包，并调用 `packaging/Publish-CnbRelease.ps1` 自动创建对应 Tag 的 CNB Release，永久上传 `Chengliu-<version>-x64.msi` 与 `SHA256SUMS.txt`。
-- **推送 `main` 分支或 PR**：自动执行完整测试与 MSI 打包验证（不发布 Release）。
-- **网页手动触发（`web_trigger`）**：在 CNB 仓库页面手动触发打包；若传入环境变量 `RELEASE_TAG`（如 `v0.2.1`），打包完成后同步发布 Release。
-
-### 3. 本地手动发布到 CNB Releases（可选）
-
-若暂未接入 Windows Runner，可在本地打包后直接使用个人访问令牌（需具备 `repo-release:rw` 权限）上传至 CNB Releases：
+首次克隆仓库后执行一次开启 Hook（本工作区已启用）：
 
 ```powershell
-$env:CNB_TOKEN = "<your-cnb-token>"
+pwsh -NoProfile -File packaging/Install-GitHooks.ps1
+```
+
+开启后：
+- 日常 `git push origin main`：**直接秒推，零额外耗时**。
+- 推送版本标签（如 `git tag v0.2.1 && git push origin v0.2.1`）：`.githooks/pre-push` 自动拦截，先在本地打包并校验 MSI（失败则阻止推送），再推送标签并自动上传 `Chengliu-<version>-x64.msi` 与 `SHA256SUMS.txt` 到 CNB Releases。
+- 如需临时跳过自动打包，使用 `git push --no-verify` 或设置 `SKIP_AUTO_MSI=1`。
+
+## CNB 云端 CI 流水线（`.cnb.yml`）
+
+- **`main` 分支 `push` / `pull_request`**：在 CNB 官方 Linux 云节点自动运行跨平台 Rust crate（`chengliu-contract` / `chengliu-domain` / `chengliu-core-dist`）的 `clippy` 与单测，以及 `flutter analyze` 与全部 Widget 测试。
+- **`v*` 标签 `tag_push`**：在 CNB 官方云节点校验标签版本号与 `Cargo.toml` / `pubspec.yaml` 一致，并复核核心单测。
+- **`web_trigger_windows_msi`（可选）**：若日后在 `kakusun` 组织下接入带 `windows` 标签的自托管 Windows Runner，也可直接通过 CNB 网页手动触发云端 Windows 打包。
+
+## 单独手动打包 / 发布命令
+
+```powershell
+# 仅本地打包 MSI（生成 dist/Chengliu-<version>-x64.msi 与 dist/SHA256SUMS.txt）
+pwsh -NoProfile -File packaging/Build-MsiInstaller.ps1 -InstallWix
+
+# 仅发布已打包产物到 CNB Releases（自动读取 Git 凭据管理器，或通过 $env:CNB_TOKEN 指定）
 pwsh -NoProfile -File packaging/Publish-CnbRelease.ps1 -Tag v0.2.0
 ```
