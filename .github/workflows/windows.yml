@@ -7,15 +7,38 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   desktop:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - name: Check workspace, Flutter and release tag versions
+        id: release
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --format-version 1 --locked --no-deps | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read the locked Rust workspace' }
+          $versions = @($metadata.packages.version | Sort-Object -Unique)
+          if ($versions.Count -ne 1) { throw 'Workspace versions differ' }
+          $version = $versions[0]
+          $pubspec = Get-Content apps/client/pubspec.yaml -Raw
+          if ($pubspec -notmatch '(?m)^version:\s*(\d+\.\d+\.\d+)\+\d+\s*$' -or $Matches[1] -ne $version) {
+            throw "Flutter version must match $version and include a build number"
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -clike 'v*' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Release tag must be v$version"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.50.1'
@@ -40,23 +63,35 @@ jobs:
         run: cargo test --locked --test real_recovery -- --ignored
       - working-directory: apps/client
         run: flutter build windows --debug --no-pub
-      - name: Verify bundled native binaries
+      - name: Verify bundled native binaries and embedded helper SHA-256
         shell: pwsh
         run: |
+          $bundle = 'apps/client/build/windows/x64/runner/Debug'
           foreach ($name in 'chengliu-helper.exe', 'chengliu_bridge.dll') {
             $built = Get-FileHash -LiteralPath "target/debug/$name"
-            $bundled = Get-FileHash -LiteralPath "apps/client/build/windows/x64/runner/Debug/$name"
+            $bundled = Get-FileHash -LiteralPath "$bundle/$name"
             if ($built.Hash -ne $bundled.Hash) { throw "Bundle mismatch for $name" }
           }
-      - name: Build Windows MSI installer
+          ./packaging/Set-HelperDigest.ps1 -BundleDirectory $bundle -VerifyOnly
+      - name: Build and verify unsigned CI installer
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: pwsh
-        run: pwsh -NoProfile -File packaging/Build-MsiInstaller.ps1 -InstallWix
-      - name: Upload MSI artifact
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          ./packaging/Build-MsiInstaller.ps1 -Version $env:VERSION -InstallWix
+          ./packaging/Set-HelperDigest.ps1 -BundleDirectory "target/msi-stage/$env:VERSION" -VerifyOnly
+          $name = "Chengliu-$env:VERSION-x64.msi"
+          $hash = (Get-FileHash -LiteralPath "dist/$name" -Algorithm SHA256).Hash
+          if ((Get-Content 'dist/SHA256SUMS.txt' -Raw).Trim() -ne "$hash  $name") {
+            throw 'MSI filename or SHA-256 mismatch'
+          }
+      - name: Upload unsigned test installer and checksums
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: chengliu-windows-x64-msi
+          name: chengliu-${{ steps.release.outputs.version }}-windows-x64-unsigned
+          if-no-files-found: error
           path: |
-            dist/*.msi
+            dist/Chengliu-${{ steps.release.outputs.version }}-x64.msi
             dist/SHA256SUMS.txt

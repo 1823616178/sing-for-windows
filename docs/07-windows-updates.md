@@ -46,7 +46,19 @@ pwsh -NoProfile -File packaging/Install-GitHooks.ps1
 - **`v*` 标签 `tag_push`**：在 CNB 官方云节点校验标签版本号与 `Cargo.toml` / `pubspec.yaml` 一致，并复核核心单测。
 - **`web_trigger_windows_msi`（可选）**：若日后在 `kakusun` 组织下接入带 `windows` 标签的自托管 Windows Runner，也可直接通过 CNB 网页手动触发云端 Windows 打包。
 
+## GitHub Actions 验证
+
+推送代码、提交 PR 或手动运行 [Windows checks](../.github/workflows/windows.yml) 时，Windows Runner 会核对 Rust 和 Flutter 版本，运行静态检查、单元测试、真实内核的无 TUN 集成测试，并验证客户端内嵌的助手 SHA-256。
+
+推送 `vX.Y.Z` 标签时，标签必须与项目版本一致。版本标签和手动运行还会生成未签名的 x64 MSI，核对校验清单后上传到该次工作流的 Artifacts。GitHub 不持有本机签名私钥。正式安装包由本机签名并发布到 CNB，客户端更新仍以 CNB Releases 为准。
+
 ## 单独手动打包 / 发布命令
+
+如需代码签名，向 `Build-MsiInstaller.ps1` 或 `Release-Version.ps1` 传入 `-CertificateThumbprint`。默认从 `Cert:\CurrentUser\My` 读取证书。使用计算机证书库时，再传入 `-CertificateStore LocalMachine`。构建会先签名主程序、TUN 助手和 Rust 桥接库的打包副本，再签名最终 MSI，最后生成 SHA-256 校验清单。
+
+可用 `git config --local chengliu.signingThumbprint <40位证书指纹>` 为本机仓库指定当前用户的代码签名证书。手动打包、一键发版和推送标签时共用该配置，显式传入的指纹优先。主程序嵌入同一安装包内助手的 SHA-256，启动助手前核验文件并在握手前核对进程身份。
+
+自签证书适合本机或已配置该证书信任的测试环境。签名工具会校验文件和签名者，Windows 在默认信任配置下仍会将该发布者视为不受信任。
 
 ```powershell
 # 仅本地打包 MSI（生成 dist/Chengliu-<version>-x64.msi 与 dist/SHA256SUMS.txt）
