@@ -315,6 +315,12 @@ ThemeData buildOrbitTheme({required bool highContrast}) {
     outline: tokens.borderControl,
   );
 
+  final desktopClickableCursor = WidgetStateProperty.resolveWith<MouseCursor>(
+    (states) => states.contains(WidgetState.disabled)
+        ? SystemMouseCursors.basic
+        : SystemMouseCursors.click,
+  );
+
   return ThemeData(
     useMaterial3: true,
     brightness: Brightness.dark,
@@ -399,6 +405,7 @@ ThemeData buildOrbitTheme({required bool highContrast}) {
       ),
     ),
     switchTheme: SwitchThemeData(
+      mouseCursor: desktopClickableCursor,
       thumbColor: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.disabled)) return tokens.textDisabled;
         if (states.contains(WidgetState.selected)) return tokens.textOnAccent;
@@ -416,6 +423,7 @@ ThemeData buildOrbitTheme({required bool highContrast}) {
       trackOutlineWidth: const WidgetStatePropertyAll(1),
     ),
     checkboxTheme: CheckboxThemeData(
+      mouseCursor: desktopClickableCursor,
       fillColor: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.selected)) return tokens.accentPrimary;
         return Colors.transparent;
@@ -424,7 +432,21 @@ ThemeData buildOrbitTheme({required bool highContrast}) {
       side: BorderSide(color: tokens.borderControl, width: 1.4),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(3)),
     ),
+    iconButtonTheme: IconButtonThemeData(
+      style: ButtonStyle(mouseCursor: desktopClickableCursor),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: ButtonStyle(mouseCursor: desktopClickableCursor),
+    ),
+    elevatedButtonTheme: ElevatedButtonThemeData(
+      style: ButtonStyle(mouseCursor: desktopClickableCursor),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: ButtonStyle(mouseCursor: desktopClickableCursor),
+    ),
+    listTileTheme: ListTileThemeData(mouseCursor: desktopClickableCursor),
     popupMenuTheme: PopupMenuThemeData(
+      mouseCursor: desktopClickableCursor,
       color: tokens.surface2,
       elevation: 12,
       shadowColor: const Color(0xAA000000),

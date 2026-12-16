@@ -460,6 +460,7 @@ class _ProxyModeCard extends StatelessWidget {
                 Tooltip(
                   message: '点击复制代理地址 http://127.0.0.1:$port',
                   child: InkWell(
+                    mouseCursor: SystemMouseCursors.click,
                     borderRadius: BorderRadius.circular(4),
                     onTap: () async {
                       final addr = 'http://127.0.0.1:$port';
@@ -739,7 +740,12 @@ class _PropCell extends StatelessWidget {
     );
 
     if (onTap == null) return content;
-    return InkWell(onTap: onTap, hoverColor: t.surface2, child: content);
+    return InkWell(
+      onTap: onTap,
+      mouseCursor: SystemMouseCursors.click,
+      hoverColor: t.surface2,
+      child: content,
+    );
   }
 }
 
@@ -841,6 +847,7 @@ class _LogRowWidgetState extends State<LogRowWidget> {
             Tooltip(
               message: '复制此条日志',
               child: InkWell(
+                mouseCursor: SystemMouseCursors.click,
                 borderRadius: BorderRadius.circular(4),
                 onTap: () async {
                   await Clipboard.setData(

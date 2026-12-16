@@ -353,6 +353,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                             ),
                             InkWell(
                               onTap: _resumeAndJump,
+                              mouseCursor: SystemMouseCursors.click,
                               borderRadius: BorderRadius.circular(4),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(

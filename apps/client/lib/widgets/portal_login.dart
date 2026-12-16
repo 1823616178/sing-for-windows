@@ -281,6 +281,9 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
             label: '中心地址',
             labelTrailing: InkWell(
               onTap: _busy ? null : _probeServer,
+              mouseCursor: _busy
+                  ? SystemMouseCursors.basic
+                  : SystemMouseCursors.click,
               borderRadius: BorderRadius.circular(4),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),

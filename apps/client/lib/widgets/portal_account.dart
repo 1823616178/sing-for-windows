@@ -126,6 +126,7 @@ class _PortalActionsState extends State<PortalActions> {
           children: [
             InkWell(
               onTap: () => setState(() => expanded = !expanded),
+              mouseCursor: SystemMouseCursors.click,
               borderRadius: BorderRadius.circular(4),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),

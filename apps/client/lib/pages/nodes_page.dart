@@ -633,6 +633,7 @@ class _NodeCardState extends State<_NodeCard> {
                               Tooltip(
                                 message: '单独测速',
                                 child: InkWell(
+                                  mouseCursor: SystemMouseCursors.click,
                                   borderRadius: BorderRadius.circular(4),
                                   onTap: widget.onProbeSingle,
                                   child: Padding(

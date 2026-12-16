@@ -29,7 +29,12 @@ class OrbitBox extends StatelessWidget {
         border: Border.all(color: borderColor ?? t.border, width: 1),
       ),
       clipBehavior: Clip.antiAlias,
-      child: padding != null ? Padding(padding: padding!, child: child) : child,
+      child: Material(
+        type: MaterialType.transparency,
+        child: padding != null
+            ? Padding(padding: padding!, child: child)
+            : child,
+      ),
     );
   }
 }

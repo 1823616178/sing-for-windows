@@ -74,6 +74,7 @@ class _TitleBar extends StatelessWidget {
         if (!compact && snap.profiles.isNotEmpty) ...[
           InkWell(
             onTap: onTapTab,
+            mouseCursor: SystemMouseCursors.click,
             child: Container(
               height: height,
               padding: const EdgeInsets.symmetric(horizontal: 15),
@@ -171,7 +172,7 @@ class _TitleBar extends StatelessWidget {
         color: t.surfaceChrome,
         border: Border(bottom: BorderSide(color: t.border)),
       ),
-      child: row,
+      child: Material(type: MaterialType.transparency, child: row),
     );
   }
 }
@@ -237,6 +238,7 @@ class _WinCaptionBtnState extends State<_WinCaptionBtn> {
     return Tooltip(
       message: widget.tooltip,
       child: MouseRegion(
+        cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(

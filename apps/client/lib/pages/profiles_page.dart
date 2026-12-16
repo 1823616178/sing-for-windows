@@ -344,6 +344,7 @@ class _ProfileRow extends StatelessWidget {
         children: [
           InkWell(
             onTap: onDetail,
+            mouseCursor: SystemMouseCursors.click,
             hoverColor: t.surface2,
             child: Padding(
               padding: const EdgeInsets.all(14),

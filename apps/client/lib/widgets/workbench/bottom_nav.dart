@@ -25,7 +25,9 @@ class _CompactBottomNav extends StatelessWidget {
         color: t.surfaceChrome,
         border: Border(top: BorderSide(color: t.border)),
       ),
-      child: SafeArea(
+      child: Material(
+        type: MaterialType.transparency,
+        child: SafeArea(
         top: false,
         child: SizedBox(
           height:
@@ -47,6 +49,7 @@ class _CompactBottomNav extends StatelessWidget {
                   ),
                   child: InkWell(
                     onTap: () => onSelectPage(page),
+                    mouseCursor: SystemMouseCursors.click,
                     borderRadius: BorderRadius.circular(5),
                     child: Container(
                       decoration: BoxDecoration(
@@ -89,6 +92,7 @@ class _CompactBottomNav extends StatelessWidget {
             }).toList(),
           ),
         ),
+      ),
       ),
     );
   }

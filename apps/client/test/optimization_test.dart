@@ -262,4 +262,28 @@ void main() {
     await press(t, find.byTooltip('清除日志筛选'));
     expect(find.text('运行配置已通过检查'), findsOneWidget);
   });
+
+  testWidgets('import modal choices and desktop inkwells use click cursor', (
+    t,
+  ) async {
+    await start(t, FakeClientBackend());
+    await press(t, find.byTooltip('添加配置'));
+
+    for (final label in ['登录 SBM 获取配置', '从本地 JSON 文件导入', '从 URL 导入']) {
+      final inkWell = t.widget<InkWell>(
+        find.ancestor(of: find.text(label), matching: find.byType(InkWell)).first,
+      );
+      expect(inkWell.mouseCursor, SystemMouseCursors.click);
+    }
+
+    // Close modal and verify sidebar node row uses click cursor too.
+    await press(
+      t,
+      find.descendant(of: find.byType(Dialog), matching: find.byTooltip('关闭')),
+    );
+    final nodeInk = t.widget<InkWell>(
+      find.ancestor(of: find.text('香港 02').first, matching: find.byType(InkWell)).first,
+    );
+    expect(nodeInk.mouseCursor, SystemMouseCursors.click);
+  });
 }

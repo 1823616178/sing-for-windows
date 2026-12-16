@@ -415,6 +415,9 @@ Future<void> _showPreviewAndStageModal(
                                 type: MaterialType.transparency,
                                 child: CheckboxListTile(
                                   value: consentHttpRules,
+                                  mouseCursor: staging
+                                      ? SystemMouseCursors.basic
+                                      : SystemMouseCursors.click,
                                   onChanged: staging
                                       ? null
                                       : (v) => setLocal(
@@ -1102,6 +1105,7 @@ class _SourceChoiceRow extends StatelessWidget {
     final t = context.orbit;
     return InkWell(
       onTap: onTap,
+      mouseCursor: SystemMouseCursors.click,
       hoverColor: t.surface2,
       child: Padding(
         padding: const EdgeInsets.all(14),

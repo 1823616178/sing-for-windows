@@ -62,7 +62,9 @@ class _NodeSidebar extends StatelessWidget {
         color: t.surface1,
         border: Border(right: BorderSide(color: t.border)),
       ),
-      child: Column(
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
@@ -195,6 +197,7 @@ class _NodeSidebar extends StatelessWidget {
                     final active = g == activeFilter;
                     return InkWell(
                       onTap: () => controller.setProtocolFilter(g),
+                      mouseCursor: SystemMouseCursors.click,
                       borderRadius: BorderRadius.circular(4),
                       child: Container(
                         padding: EdgeInsets.symmetric(
@@ -288,6 +291,7 @@ class _NodeSidebar extends StatelessWidget {
                           : (snap.preferredNode == node.tag || node.isSelected);
                       return InkWell(
                         onTap: () => onSelectNode(node),
+                        mouseCursor: SystemMouseCursors.click,
                         borderRadius: BorderRadius.circular(5),
                         hoverColor: t.surface2,
                         child: Container(
@@ -382,6 +386,7 @@ class _NodeSidebar extends StatelessWidget {
             ),
           ),
         ],
+      ),
       ),
     );
   }
