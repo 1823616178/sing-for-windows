@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -234,90 +235,128 @@ class DesktopHost with WindowListener, TrayListener {
     } catch (_) {}
   }
 
-  /// Exit the desktop process cleanly after launching the MSI installer so Windows Installer
-  /// can replace binaries without triggering a "Files in Use" prompt.
-  Future<void> exitForUpdate() async {
-    if (!Platform.isWindows || _quitting) return;
-    _quitting = true;
-    controller.stopForExit();
-    try {
-      if (_trayReady) {
-        await trayManager.destroy();
-      }
-      await windowManager.setPreventClose(false);
-      await windowManager.destroy();
-    } catch (_) {
-      _quitting = false;
-    }
-  }
+  Future<void> exitForUpdate() => _quit(verifiedUpdate: true);
 
   Future<void> handleCloseButton() async {
+    if (_quitting || controller.stoppingForExit) return;
     final prefs = controller.currentSnapshot.preferences;
     if (prefs.closeToTray && _trayReady) {
       if (!prefs.closeNoticeShown) {
         await controller.markCloseNoticeShown();
         controller.showToast('窗口已最小化到系统托盘，当前连接不受影响');
       }
-      await windowManager.hide();
+      if (!_quitting) await windowManager.hide();
       return;
     }
     await safeQuit();
   }
 
-  /// Safe quit: cancels in-flight connect or disconnects first; if residual recovery
-  /// items remain, shows diagnostic dialog allowing explicit force-exit (01-product.md).
-  Future<void> safeQuit() async {
-    if (_quitting) return;
-    _quitting = true;
-    controller.stopForExit();
-    try {
-      final snap = controller.currentSnapshot;
-      if (snap.phase.isBusyStarting && snap.operationId != null) {
-        await controller.cancelCurrentOperation();
-      } else if (snap.phase.isConnectedOrDegraded) {
-        await controller.disconnectActive();
-      }
-
-      final after = controller.currentSnapshot;
-      if (after.phase == ConnectionPhase.recoveryPending &&
-          after.recoveryItems.isNotEmpty) {
-        await windowManager.show();
-        await windowManager.focus();
-        final ctx = navigatorKey.currentState?.overlay?.context;
-        if (ctx != null && ctx.mounted) {
-          final force = await showOrbitModal<bool>(
-            context: ctx,
-            title: '退出前检测到网络残留',
-            body: Text(
-              after.recoveryItems.map((i) => '· ${i.description}').join('\n'),
+  Future<String?> _prepareExit() async {
+    final overlay = navigatorKey.currentState?.overlay;
+    String message = '正在准备退出…';
+    final entry = OverlayEntry(
+      builder: (context) => Stack(
+        children: [
+          const ModalBarrier(dismissible: false, color: Colors.black54),
+          Center(
+            child: Material(
+              color: Theme.of(context).colorScheme.surface,
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 12),
+                    Flexible(
+                      child: Text(
+                        message,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-            actions: [
-              OrbitButton(
-                label: '留下来查看',
-                onPressed: () => Navigator.of(ctx).pop(false),
-              ),
-              OrbitButton(
-                label: '仍然退出',
-                style: OrbitButtonStyle.danger,
-                onPressed: () => Navigator.of(ctx).pop(true),
-              ),
-            ],
-          );
-          if (force != true) {
-            _quitting = false;
-            return;
-          }
+          ),
+        ],
+      ),
+    );
+    overlay?.insert(entry);
+    try {
+      return await controller.prepareForExit(
+        progress: (text) {
+          message = text;
+          if (entry.mounted) entry.markNeedsBuild();
+        },
+      );
+    } finally {
+      if (overlay != null && overlay.mounted) entry.remove();
+      entry.dispose();
+    }
+  }
+
+  Future<bool> _confirmUnverifiedExit(String reason) async {
+    const limit = Duration(seconds: 3);
+    await windowManager.show().timeout(limit);
+    await windowManager.focus().timeout(limit);
+    final ctx = navigatorKey.currentState?.overlay?.context;
+    if (ctx == null || !ctx.mounted) return false;
+    return await showOrbitModal<bool>(
+          context: ctx,
+          title: '尚未确认网络已恢复',
+          body: Text(reason),
+          actions: [
+            OrbitButton(
+              label: '留下来查看',
+              onPressed: () => Navigator.of(ctx).pop(false),
+            ),
+            OrbitButton(
+              label: '仍然退出',
+              style: OrbitButtonStyle.danger,
+              onPressed: () => Navigator.of(ctx).pop(true),
+            ),
+          ],
+        ) ==
+        true;
+  }
+
+  Future<void> safeQuit() => _quit();
+
+  Future<void> _quit({bool verifiedUpdate = false}) async {
+    if (_quitting || (controller.stoppingForExit && !verifiedUpdate)) return;
+    _quitting = true;
+    var closed = false;
+    const limit = Duration(seconds: 3);
+    try {
+      final verified =
+          verifiedUpdate &&
+          controller.stoppingForExit &&
+          controller.currentSnapshot.readyToExit;
+      final reason = verified ? null : await _prepareExit();
+      if (reason != null && !await _confirmUnverifiedExit(reason)) return;
+      if (_trayReady) {
+        try {
+          await trayManager.destroy().timeout(limit);
+        } finally {
+          _trayReady = false;
         }
       }
-
-      if (_trayReady) {
-        await trayManager.destroy();
-      }
-      await windowManager.setPreventClose(false);
-      await windowManager.destroy();
+      // destroy() posts WM_QUIT directly. Keep WM_CLOSE interception active
+      // until then, even if the platform channel becomes unresponsive.
+      await windowManager.destroy().timeout(limit);
+      closed = true;
+    } catch (_) {
+      controller.showToast('未能完成退出，请稍后重试');
     } finally {
-      controller.resumeAfterExitCancelled();
-      _quitting = false;
+      if (!closed) {
+        controller.resumeAfterExitCancelled();
+        _quitting = false;
+      }
     }
   }
 
@@ -344,6 +383,7 @@ class DesktopHost with WindowListener, TrayListener {
 
   @override
   void onTrayMenuItemClick(MenuItem menuItem) async {
+    if (_quitting) return;
     final key = menuItem.key ?? '';
     if (key == 'show_window') {
       await windowManager.show();

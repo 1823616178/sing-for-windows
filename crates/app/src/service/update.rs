@@ -952,7 +952,22 @@ impl AppService {
     /// Re-verify the downloaded MSI inside `store.updates_dir()` and launch `msiexec.exe /i`.
     pub fn launch_app_update_installer(&self) -> Result<String, AppError> {
         require_msi_channel(chengliu_windows_runtime::supports_msi_update())?;
-        let info = self.inner.lock().unwrap().app_update.clone();
+        let _permit = self.lifecycle.try_lock().map_err(|_| lifecycle_busy())?;
+        let info = {
+            let inner = self.inner.lock().unwrap();
+            let state = inner.coordinator.state();
+            if state.active_session_id.is_some()
+                || state.active_operation_id.is_some()
+                || state.cleanup_required
+                || state.phase == ConnectionPhase::RecoveryPending
+                || inner.running.is_some()
+                || inner.system_proxy_active
+                || !inner.recovery_items.is_empty()
+            {
+                return Err(lifecycle_busy());
+            }
+            inner.app_update.clone()
+        };
         if info.status != UpdateCheckStatus::Downloaded {
             return Err(AppError::new(
                 ErrorCode::UpdateLaunchFailed,

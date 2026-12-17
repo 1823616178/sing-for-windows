@@ -2,6 +2,45 @@ use super::*;
 use std::time::Duration;
 
 impl AppService {
+    async fn finish_lost_session(&self, session_id: &str, error: AppError) {
+        let mode = self
+            .inner
+            .lock()
+            .unwrap()
+            .active_proxy_mode
+            .unwrap_or(ProxyMode::LocalProxy);
+        let stop = self
+            .runtime
+            .stop_session(session_id, "unexpected_exit")
+            .await;
+        let (clean, residuals) = match stop {
+            Ok(info) => (
+                info.network_clean && info.residual_items.is_empty(),
+                info.residual_items,
+            ),
+            // The pipe is gone. Check the journal after dropping the dead helper,
+            // without prompting for elevation from the background monitor.
+            Err(_) if mode == ProxyMode::LocalProxy => match self.runtime.check_recovery().await {
+                Ok((pending, _, items)) => (!pending && items.is_empty(), items),
+                Err(_) => (false, vec![]),
+            },
+            Err(_) => (false, vec![]),
+        };
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.clear_live();
+            inner.recovery_items = if !clean && residuals.is_empty() {
+                vec![fallback_cleanup_item(mode)]
+            } else {
+                residuals
+            };
+            inner.coordinator.mark_failed(None, true);
+            inner.coordinator.mark_cleanup_finished(clean);
+            inner.last_error = Some(error);
+        }
+        self.emit_snapshot();
+    }
+
     pub(super) async fn poll_active_session(self: Arc<Self>, session_id: String) {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -34,11 +73,6 @@ impl AppService {
                         );
                     }
                     if !status.alive {
-                        // Unexpected kernel exit!
-                        let mode = {
-                            let inner = self.inner.lock().unwrap();
-                            inner.active_proxy_mode.unwrap_or(ProxyMode::LocalProxy)
-                        };
                         self.push_log(
                             LogLevel::Error,
                             Diagnostic::KernelExited(
@@ -46,34 +80,15 @@ impl AppService {
                                 status.recent_error_kinds.clone(),
                             ),
                         );
-                        let stop = self
-                            .runtime
-                            .stop_session(&session_id, "unexpected_exit")
-                            .await
-                            .ok();
-                        let clean = stop.as_ref().map(|s| s.network_clean).unwrap_or(false);
-                        let residuals: Vec<RecoveryItem> =
-                            stop.map(|s| s.residual_items).unwrap_or_default();
-                        {
-                            let mut inner = self.inner.lock().unwrap();
-                            inner.control_api_healthy = false;
-                            inner.download_bps = None;
-                            inner.upload_bps = None;
-                            inner.recovery_items = if !clean && residuals.is_empty() {
-                                vec![fallback_cleanup_item(mode)]
-                            } else {
-                                residuals
-                            };
-                            inner.clear_live();
-                            inner.coordinator.mark_failed(None, true);
-                            inner.coordinator.mark_cleanup_finished(clean);
-                            inner.last_error = Some(AppError::new(
+                        self.finish_lost_session(
+                            &session_id,
+                            AppError::new(
                                 ErrorCode::KernelExited,
                                 ErrorStage::ControlApi,
                                 "内核进程异常退出，已执行清理",
-                            ));
-                        }
-                        self.emit_snapshot();
+                            ),
+                        )
+                        .await;
                         break;
                     }
 
@@ -158,6 +173,11 @@ impl AppService {
                     } else if let Some(ev) = tick_event {
                         let _ = self.events.send(ev);
                     }
+                }
+                Err(error) if error.code == ErrorCode::IpcDisconnected => {
+                    self.push_log(LogLevel::Error, "助手通信中断，正在核查网络恢复状态");
+                    self.finish_lost_session(&session_id, error).await;
+                    break;
                 }
                 Err(_) => {
                     let changed = {

@@ -403,7 +403,77 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
-  void resumeAfterExitCancelled() => _stopping = false;
+  bool get stoppingForExit => _stopping;
+  int _exitAttempt = 0;
+
+  void resumeAfterExitCancelled() {
+    _exitAttempt++;
+    _stopping = false;
+  }
+
+  /// Return a reason to keep the window open, or null after verified teardown.
+  /// The timeout abandons this attempt, never a cleanup already running in Rust.
+  Future<String?> prepareForExit({
+    Duration timeout = const Duration(seconds: 15),
+    void Function(String)? progress,
+  }) async {
+    stopForExit();
+    final attempt = ++_exitAttempt;
+    bool current() => mounted && _stopping && attempt == _exitAttempt;
+    const superseded = '退出操作已取消';
+    Future<String?> verify() async {
+      progress?.call('正在检查当前连接…');
+      var snap = await _backend.getSnapshot();
+      if (!current()) return superseded;
+      _acceptSnapshot(snap);
+      // Cancel a pending start before waiting for the lifecycle lock. The
+      // kernel may already be ready by then, so inspect the returned session.
+      if (snap.phase.isBusyStarting && snap.operationId != null) {
+        progress?.call('正在取消启动并等待助手清理…');
+        snap = await _backend.cancelOperation(snap.operationId!);
+        if (!current()) return superseded;
+        _acceptSnapshot(snap);
+      }
+      if (snap.phase.isConnectedOrDegraded ||
+          snap.phase == ConnectionPhase.disconnecting ||
+          snap.cleanupRequired ||
+          snap.sessionId != null) {
+        progress?.call(
+          snap.effectiveProxyMode == ProxyMode.localProxy
+              ? '正在恢复 Windows 系统代理并停止内核…'
+              : '正在停止内核，恢复网卡、路由和 DNS…',
+        );
+        // Rust serializes this with any disconnect that is already in progress.
+        snap = await _backend.disconnect(sessionId: snap.sessionId);
+        if (!current()) return superseded;
+        _acceptSnapshot(snap);
+      }
+      progress?.call('正在核查内核和网络恢复结果…');
+      // Never silently elevate to repair a TUN ledger during exit.
+      if (snap.recoveryItems.every(
+        (item) => item.category == 'system_proxy' || item.category == 'ledger',
+      )) {
+        snap = await _backend.recheckRecovery();
+        if (!current()) return superseded;
+        _acceptSnapshot(snap);
+      }
+      if (!snap.readyToExit) return snap.exitBlockReason;
+      final after = await _backend.getSnapshot();
+      if (!current()) return superseded;
+      _acceptSnapshot(after);
+      return state.snapshot.readyToExit ? null : state.snapshot.exitBlockReason;
+    }
+
+    try {
+      return await verify().timeout(timeout);
+    } on TimeoutException {
+      return '等待网络清理超时，后台仍可能正在恢复。请稍后重试，强制退出可能导致系统代理或路由残留。';
+    } catch (_) {
+      return '无法核实内核已停止或系统代理已恢复。请检查连接和系统代理后重试。';
+    } finally {
+      if (current()) _exitAttempt++;
+    }
+  }
 
   void stopForExit() {
     _stopping = true;

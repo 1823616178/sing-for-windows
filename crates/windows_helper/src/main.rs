@@ -19,6 +19,14 @@ fn main() -> ExitCode {
     ignore_ctrl_break_in_helper();
 
     let args: Vec<String> = std::env::args().collect();
+    if args.len() == 4 && args[1] == "--watch-local-proxy" {
+        return match chengliu_windows_helper::session::watch_local_proxy(
+            std::path::Path::new(&args[2]), &args[3],
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(13),
+        };
+    }
     if args.len() == 2 {
         match args[1].as_str() {
             "--service" => {

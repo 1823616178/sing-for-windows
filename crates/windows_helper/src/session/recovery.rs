@@ -202,7 +202,7 @@ impl HelperController {
         // Restore network access even if a locked file prevents directory cleanup.
         let mut items = Vec::new();
         if let Some(ref applied) = ledger.system_proxy {
-            if SystemProxyManager::windows().restore(applied).is_err() {
+            if proxy_guard::restore_orphan(applied).is_err() {
                 items.push(RecoveryItem {
                     category: "system_proxy".into(),
                     identifier: applied.proxy_server.clone(),

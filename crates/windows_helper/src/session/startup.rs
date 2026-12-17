@@ -846,9 +846,11 @@ impl HelperController {
 
                 let system_proxy_active =
                     proxy_mode == ProxyMode::LocalProxy && auto_set_system_proxy;
+                let mut proxy_guard = None;
                 if system_proxy_active && !test_no_tun {
                     if let Err(e) = ledger.set_proxy(
                         &self.protected_root,
+                        &mut proxy_guard,
                         Some((local_proxy_port, bypass_local_addresses)),
                     ) {
                         return Err(self.rollback_failed_attempt(
@@ -875,6 +877,7 @@ impl HelperController {
                 let final_adapter_name = ledger.adapter_name.clone();
                 self.active = Some(ActiveSession {
                     _lease: lease,
+                    proxy_guard,
                     session_id: session_id.clone(),
                     selector_tag: materialized.selector_tag.clone(),
                     selector: Some(sel.clone()),

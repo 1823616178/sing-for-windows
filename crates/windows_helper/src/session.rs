@@ -61,17 +61,26 @@ fn legacy_tun_mode() -> ProxyMode {
 }
 
 impl RecoveryLedger {
-    fn set_proxy(&mut self, root: &Path, target: Option<(u16, bool)>) -> Result<(), AppError> {
+    fn set_proxy(
+        &mut self,
+        root: &Path,
+        guard: &mut Option<std::process::ChildStdin>,
+        target: Option<(u16, bool)>,
+    ) -> Result<(), AppError> {
         let mut next = self.clone();
         SystemProxyManager::windows().set(&mut self.system_proxy, target, |record| {
             next.system_proxy = record.cloned();
-            recovery::persist_ledger(root, &next)
+            let pending = record.map(|_| proxy_guard::arm(root, &next)).transpose()?;
+            recovery::persist_ledger(root, &next)?;
+            *guard = pending;
+            Ok(())
         })
     }
 }
 
 struct ActiveSession {
     _lease: fs::File,
+    proxy_guard: Option<std::process::ChildStdin>,
     session_id: String,
     selector_tag: String,
     selector: Option<SelectorSnapshot>,
@@ -376,6 +385,7 @@ impl HelperController {
                     }
                     sess.ledger.set_proxy(
                         &self.protected_root,
+                        &mut sess.proxy_guard,
                         enabled.then_some((port, sess.bypass_local_addresses)),
                     )?;
                 }
@@ -533,6 +543,8 @@ impl HelperController {
         }
     }
 }
+mod proxy_guard;
+pub use proxy_guard::watch_local_proxy;
 mod recovery;
 mod startup;
 

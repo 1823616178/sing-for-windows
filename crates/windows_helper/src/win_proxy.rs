@@ -78,6 +78,18 @@ impl SystemProxyManager<'_> {
     }
 
     pub(crate) fn restore(&self, applied: &AppliedSystemProxy) -> Result<RestoreOutcome, AppError> {
+        // A stale enabled setting pointing at the very port owned by this
+        // kernel cannot be a working upstream once the kernel stops.
+        let mut backup;
+        let applied = if applied.baseline.proxy_enable != 0
+            && points_to(&applied.baseline, &applied.proxy_server)
+        {
+            backup = applied.clone();
+            backup.baseline.proxy_enable = 0;
+            &backup
+        } else {
+            applied
+        };
         let outcome = restore_system_proxy_in(self.subkey, applied, self.notify)?;
         if !verify_system_proxy_restored_in(self.subkey, applied)?.is_empty() {
             return Err(recovery_error());
@@ -506,6 +518,20 @@ mod tests {
         assert_eq!(read_system_proxy_from(&tmp.subkey).unwrap(), before);
         manager.set(&mut state, None, |_| Ok(())).unwrap();
         assert!(state.is_none());
+    }
+
+    #[test]
+    fn stale_same_port_baseline_is_disabled_on_exit() {
+        let tmp = TempRegKey::new();
+        let manager = SystemProxyManager { subkey: &tmp.subkey, notify: false };
+        let key = open_reg_key(&tmp.subkey, KEY_SET_VALUE).unwrap();
+        let _guard = RegKeyGuard(key);
+        write_reg_sz(key, "ProxyServer", "127.0.0.1:3067").unwrap();
+        write_reg_dword(key, "ProxyEnable", 1).unwrap();
+        let mut record = None;
+        manager.set(&mut record, Some((3067, true)), |_| Ok(())).unwrap();
+        manager.set(&mut record, None, |_| Ok(())).unwrap();
+        assert_eq!(read_system_proxy_from(&tmp.subkey).unwrap().proxy_enable, 0);
     }
 
     #[test]

@@ -922,6 +922,22 @@ class AppSnapshot {
   int get effectiveLocalProxyPort =>
       activeLocalProxyPort ?? preferences.localProxyPort;
 
+  bool get readyToExit =>
+      !phase.isBusyStarting &&
+      !phase.isConnectedOrDegraded &&
+      phase != ConnectionPhase.disconnecting &&
+      phase != ConnectionPhase.recoveryPending &&
+      sessionId == null &&
+      operationId == null &&
+      runningProfile == null &&
+      !cleanupRequired &&
+      !systemProxyActive &&
+      recoveryItems.isEmpty;
+
+  String get exitBlockReason => recoveryItems.isNotEmpty
+      ? recoveryItems.map((item) => '· ${item.description}').join('\n')
+      : '当前会话或网络清理尚未结束，退出可能导致系统代理或路由残留。';
+
   bool get hasPendingConfig =>
       phase == ConnectionPhase.connected &&
       (runningProfile != null ||

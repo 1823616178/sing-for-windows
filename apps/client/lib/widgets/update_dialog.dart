@@ -114,21 +114,14 @@ class _AppUpdateModal extends ConsumerStatefulWidget {
 class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
   bool _launchingInstaller = false;
 
-  Future<void> _installNow(ClientUiState uiState, ClientController ctrl) async {
-    if (_launchingInstaller) return;
+  Future<void> _installNow(ClientController ctrl) async {
+    if (_launchingInstaller || ctrl.stoppingForExit) return;
     setState(() => _launchingInstaller = true);
     try {
-      final snap = uiState.snapshot;
-      if (snap.phase.isBusyStarting && snap.operationId != null) {
-        await ctrl.cancelCurrentOperation();
-      } else if (snap.phase.isConnectedOrDegraded) {
-        await ctrl.disconnectActive();
-      }
+      final reason = await ctrl.prepareForExit();
       if (!mounted) return;
-      final after = ref.read(clientControllerProvider).snapshot;
-      if (after.phase == ConnectionPhase.recoveryPending &&
-          after.recoveryItems.isNotEmpty) {
-        ctrl.showToast('断开后存在待恢复网络项，请先完成恢复核查再升级');
+      if (reason != null) {
+        ctrl.showToast('暂不能升级。$reason');
         return;
       }
       final launched = await ctrl.launchAppUpdateInstaller();
@@ -138,6 +131,7 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
         await widget.onExitForUpdate!();
       }
     } finally {
+      ctrl.resumeAfterExitCancelled();
       if (mounted) setState(() => _launchingInstaller = false);
     }
   }
@@ -420,9 +414,7 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                                   : '立即安装更新'),
                         icon: LucideIcons.rocket,
                         style: OrbitButtonStyle.primary,
-                        onPressed: busy
-                            ? null
-                            : () => _installNow(uiState, ctrl),
+                        onPressed: busy ? null : () => _installNow(ctrl),
                       ),
                   ],
                 ),
