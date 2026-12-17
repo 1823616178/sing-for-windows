@@ -8,10 +8,6 @@ use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Locate_DevNodeW, CM_Uninstall_DevNode, CM_LOCATE_DEVNODE_NORMAL, CR_NO_SUCH_DEVNODE,
-    CR_SUCCESS,
-};
 use windows::Win32::Foundation::{
     ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS,
     ERROR_SUCCESS, NO_ERROR,

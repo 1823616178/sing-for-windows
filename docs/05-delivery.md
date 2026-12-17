@@ -28,8 +28,9 @@
 
 1. 在开发机运行 `pwsh -NoProfile -File packaging/Export-Windows10Tests.ps1 -Offline`。该命令使用本机缓存的官方内核 ZIP 和锁定依赖，从 Visual Studio 的 x64 Redist 目录附带经过签名验证的 VC++ 运行库，生成独立的 `target/windows10-tests` 测试目录。缺少缓存时可去掉 `-Offline`，此时虚拟机可能需要联网获取官方内核。仅使用自己构建并通过可信方式复制的文件，目录内的摘要只能用来检查复制完整性。
 2. 将整个目录复制到虚拟机本地可写目录。退出其他代理、澄流和 sing-box，在该目录打开管理员 Windows PowerShell，运行 `.\Test-Windows10Vm.ps1 -IsolatedVm`。真实测试会修改虚拟机网络。脚本限定 Windows 10 x64 客户端，需操作者确认处于隔离环境。无需在虚拟机安装 Rust 或 Flutter。
-3. 核对 `windows10-tun.json` 中的系统构建号、助手 SHA-256 和两项测试结果。第一项断开客户端控制管道，按实际 LUID 和 DNS 检查残留路由、网卡、内核 PID、临时目录及恢复文件。第二项连接、测速并正常断开。未匹配测试、跳过或检测到残留进程都会使验收失败。将记录复制出虚拟机后还原检查点。
+3. 核对 `windows10-tun.json` 中的系统构建号、助手 SHA-256 和两项测试结果。第一项断开客户端控制管道，按实际 LUID 和 DNS 检查残留路由、网卡、内核 PID、临时目录及恢复文件。第二项核查连接健康状态、测速并正常断开。预检和每次测试结束都检查 `ChengliuTun` 与 `ChengliuTest`，包括隐藏网卡。未匹配测试、跳过、残留进程或 `residualAdapters` 非空都会使验收失败。将记录复制出虚拟机后还原检查点。
 4. 单独使用候选 MSI 在普通用户会话验证全新安装、覆盖升级和卸载。检查 Flutter 首屏与缩放、UAC 允许与拒绝、服务按需启动、第二个 Windows 用户无法接管首个用户的会话，以及断网重连时的健康状态。真实 TUN 脚本直接启动测试助手，不覆盖这些场景。
+5. 使用同一版本的独立 Setup 和 Portable ZIP 验证启动、更新提示及按需 UAC。分别在 Windows 10 早期版本、1607 和 1703 以上版本检查缩放。从 100% 屏幕拖到 150% 或 200% 屏幕，核对标题栏、文字、点击位置和窗口边界。早期版本使用 `true/pm`，1607 使用 `PerMonitor`，支持 `PerMonitorV2` 的系统优先使用 V2。
 
 ## M1 至 M4
 

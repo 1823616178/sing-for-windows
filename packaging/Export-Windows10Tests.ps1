@@ -7,7 +7,8 @@ Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $flags = @('--locked')
     if ($Offline) { $flags += '--offline' }
-    cargo build @flags -p chengliu-windows-helper
+    # Match the desktop build's unified Cargo features and helper digest.
+    cargo build @flags -p chengliu-windows-helper -p chengliu-bridge
     if ($LASTEXITCODE -ne 0) { throw 'Helper build failed' }
     $artifacts = cargo test @flags --no-run --message-format=json --test real_recovery --test m0_real_singbox
     if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }

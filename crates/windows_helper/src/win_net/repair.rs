@@ -1,5 +1,15 @@
 use super::*;
 use std::path::PathBuf;
+use windows::core::Owned;
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_Locate_DevNodeW, SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList,
+    SetupDiGetDeviceInstallParamsW, SetupDiOpenDevRegKey, SetupDiOpenDeviceInfoW,
+    SetupDiSetClassInstallParamsW, SetupDiSetDeviceInstallParamsW, CM_LOCATE_DEVNODE_NORMAL,
+    CR_NO_SUCH_DEVNODE, CR_SUCCESS, DICS_FLAG_GLOBAL, DIF_REMOVE, DIREG_DRV, DI_NEEDREBOOT,
+    DI_NEEDRESTART, DI_QUIETINSTALL, DI_REMOVEDEVICE_GLOBAL, GUID_DEVCLASS_NET, HDEVINFO,
+    SETUP_DI_DEVICE_INSTALL_FLAGS, SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W,
+    SP_REMOVEDEVICE_PARAMS,
+};
 
 const NETWORK_ADAPTERS_ROOT: &str =
     r"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}";
@@ -291,15 +301,91 @@ fn uninstall_owned_adapter(
             "无法定位会话网卡设备实例",
         ));
     }
-    let removed = unsafe { CM_Uninstall_DevNode(dev_node, 0) };
-    if removed != CR_SUCCESS {
-        return Err(AppError::new(
-            ErrorCode::RecoveryPending,
-            ErrorStage::Recovery,
-            "卸载会话虚拟网卡失败",
-        ));
+    // Constrain SetupAPI to the network class and cross-check the reverse mapping
+    // from the driver's software key before requesting removal of this one device.
+    let lookup_failed = |_| removal_pending("无法核实会话网卡的驱动信息，未执行卸载");
+    let set = unsafe {
+        Owned::new(
+            SetupDiCreateDeviceInfoList(Some(&GUID_DEVCLASS_NET), None).map_err(lookup_failed)?,
+        )
+    };
+    let mut device = SP_DEVINFO_DATA {
+        cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        SetupDiOpenDeviceInfoW(*set, PCWSTR(pnp_wide.as_ptr()), None, 0, Some(&mut device))
+            .map_err(lookup_failed)?;
+    }
+    let driver_guid = unsafe {
+        let key = Owned::new(
+            SetupDiOpenDevRegKey(*set, &device, DICS_FLAG_GLOBAL.0, 0, DIREG_DRV, KEY_READ.0)
+                .map_err(lookup_failed)?,
+        );
+        read_connection_value(*key, "NetCfgInstanceId")
+    };
+    remove_verified_device(&device, dev_node, &guid, driver_guid.as_deref(), || {
+        request_device_removal(*set, &device)
+    })
+}
+
+fn removal_pending(message: &str) -> AppError {
+    AppError::new(ErrorCode::RecoveryPending, ErrorStage::Recovery, message)
+}
+
+fn remove_verified_device(
+    device: &SP_DEVINFO_DATA,
+    expected_node: u32,
+    expected_guid: &str,
+    driver_guid: Option<&str>,
+    remove: impl FnOnce() -> windows::core::Result<SETUP_DI_DEVICE_INSTALL_FLAGS>,
+) -> Result<(), AppError> {
+    if device.ClassGuid != GUID_DEVCLASS_NET
+        || device.DevInst != expected_node
+        || !driver_guid.is_some_and(|id| id.eq_ignore_ascii_case(expected_guid))
+    {
+        return Err(removal_pending("会话网卡的驱动标识不匹配，未执行卸载"));
+    }
+    let flags =
+        remove().map_err(|_| removal_pending("Windows 未能完成会话网卡卸载，请重新核查"))?;
+    if flags.contains(DI_NEEDREBOOT) || flags.contains(DI_NEEDRESTART) {
+        return Err(removal_pending("请重启 Windows 后重新核查会话网卡卸载状态"));
     }
     Ok(())
+}
+
+// DIF_REMOVE lets the network class installer prepare for removal. Do not
+// force-delete a devnode, uninstall the driver package or remove a subtree.
+fn request_device_removal(
+    set: HDEVINFO,
+    device: &SP_DEVINFO_DATA,
+) -> windows::core::Result<SETUP_DI_DEVICE_INSTALL_FLAGS> {
+    let mut params = SP_DEVINSTALL_PARAMS_W {
+        cbSize: size_of::<SP_DEVINSTALL_PARAMS_W>() as u32,
+        ..Default::default()
+    };
+    let request = SP_REMOVEDEVICE_PARAMS {
+        ClassInstallHeader: SP_CLASSINSTALL_HEADER {
+            cbSize: size_of::<SP_CLASSINSTALL_HEADER>() as u32,
+            InstallFunction: DIF_REMOVE,
+        },
+        Scope: DI_REMOVEDEVICE_GLOBAL,
+        HwProfile: 0,
+    };
+    unsafe {
+        SetupDiGetDeviceInstallParamsW(set, Some(device), &mut params)?;
+        params.Flags |= DI_QUIETINSTALL;
+        SetupDiSetDeviceInstallParamsW(set, Some(device), &params)?;
+        SetupDiSetClassInstallParamsW(
+            set,
+            Some(device),
+            Some(&request.ClassInstallHeader),
+            size_of::<SP_REMOVEDEVICE_PARAMS>() as u32,
+        )?;
+        SetupDiCallClassInstaller(DIF_REMOVE, set, Some(device))?;
+        SetupDiGetDeviceInstallParamsW(set, Some(device), &mut params)?;
+    }
+    Ok(params.Flags)
 }
 
 fn dns_commands(family: &str, adapter: &str, servers: &[String]) -> Vec<Vec<String>> {
@@ -522,6 +608,50 @@ pub fn repair_owned_network_residuals(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mismatched_or_unknown_driver_never_reaches_device_removal() {
+        let device = SP_DEVINFO_DATA {
+            ClassGuid: GUID_DEVCLASS_NET,
+            DevInst: 17,
+            ..Default::default()
+        };
+        let wrong_class = SP_DEVINFO_DATA {
+            ClassGuid: windows::core::GUID::default(),
+            ..device
+        };
+        for (info, node, guid) in [
+            (&device, 17, None),
+            (&device, 17, Some("{other}")),
+            (&device, 18, Some("{abc}")),
+            (&wrong_class, 17, Some("{abc}")),
+        ] {
+            let err = remove_verified_device(info, node, "{abc}", guid, || panic!("not owned"))
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::RecoveryPending);
+        }
+    }
+
+    #[test]
+    fn removal_errors_and_restart_requests_remain_pending() {
+        let device = SP_DEVINFO_DATA {
+            ClassGuid: GUID_DEVCLASS_NET,
+            DevInst: 17,
+            ..Default::default()
+        };
+        let remove =
+            |result| remove_verified_device(&device, 17, "{ABC}", Some("{abc}"), || result);
+        assert!(remove(Ok(DI_QUIETINSTALL)).is_ok());
+        for result in [
+            Ok(DI_QUIETINSTALL | DI_NEEDREBOOT),
+            Ok(DI_NEEDRESTART),
+            Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            )),
+        ] {
+            assert_eq!(remove(result).unwrap_err().code, ErrorCode::RecoveryPending);
+        }
+    }
 
     #[test]
     fn registry_interface_keys_require_braces() {

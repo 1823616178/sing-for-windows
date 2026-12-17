@@ -26,6 +26,7 @@ jobs:
         shell: pwsh
         run: |
           ./packaging/Test-WindowsBaseline.ps1
+          ./packaging/Test-Windows10Vm.ps1 -SelfTest
           dotnet tool install --tool-path "$env:RUNNER_TEMP/wix-tools" wix --version 5.0.2
           $wix = "$env:RUNNER_TEMP/wix-tools/wix.exe"
           & $wix extension add -g WixToolset.UI.wixext/5.0.2
@@ -86,6 +87,7 @@ jobs:
             if ($built.Hash -ne $bundled.Hash) { throw "Bundle mismatch for $name" }
           }
           ./packaging/Set-HelperDigest.ps1 -BundleDirectory $bundle -VerifyOnly
+          ./packaging/Test-WindowsBaseline.ps1 -RunnerPath "$bundle/chengliu.exe"
       - name: Build and verify unsigned Windows installers
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: pwsh

@@ -1,8 +1,31 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([switch]$IsolatedVm)
+param([switch]$IsolatedVm, [switch]$SelfTest)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$testAdapters = @('ChengliuTun', 'ChengliuTest')
+function Get-ChengliuTestAdapterNames([object[]]$Adapters) {
+    foreach ($adapter in $Adapters) {
+        if ($adapter.Name -in $testAdapters) { $adapter.Name }
+    }
+}
+if ($SelfTest) {
+    # Exercise detection with synthetic objects only, without touching networking.
+    $normal = 'ChengliuTest'
+    $fixturePath = "$PSScriptRoot/../tests/fixtures/valid_minimal.json"
+    if (Test-Path -LiteralPath $fixturePath) {
+        $fixture = Get-Content -LiteralPath $fixturePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $normal = ($fixture.inbounds | Where-Object type -eq 'tun').interface_name
+    }
+    $sample = @('Ethernet', 'ChengliuTun2', 'ChengliuTun', $normal) |
+        ForEach-Object { [pscustomobject]@{ Name = $_ } }
+    $found = @(Get-ChengliuTestAdapterNames $sample)
+    if ($normal -ne 'ChengliuTest' -or ($found -join ',') -cne "ChengliuTun,$normal") {
+        throw 'VM adapter detection does not match the two real TUN tests.'
+    }
+    Write-Host 'Both VM test adapters detected. Unrelated names ignored.'
+    return
+}
 if (!$IsolatedVm) { throw 'Use -IsolatedVm only in a disposable Windows 10 VM with a clean checkpoint. These tests change networking.' }
 $os = Get-CimInstance Win32_OperatingSystem
 $build = [int]$os.BuildNumber
@@ -17,13 +40,12 @@ function Test-ChengliuProcesses {
     return [bool](Get-Process -Name chengliu,chengliu-helper,sing-box -ErrorAction SilentlyContinue)
 }
 if (Test-ChengliuProcesses) { throw 'Client, helper or kernel already running.' }
-if (Get-NetAdapter -IncludeHidden | Where-Object Name -eq 'ChengliuTun') {
-    throw 'TUN adapter already exists. Restore the clean checkpoint.'
-}
 $report = [ordered]@{
     build = $build
     startedUtc = [DateTime]::UtcNow.ToString('o')
     helperSha256 = $null
+    checkedAdapters = $testAdapters
+    residualAdapters = @()
     tests = [ordered]@{}
     passed = $false
 }
@@ -31,6 +53,10 @@ $previousTemp = $env:TEMP
 $previousTmp = $env:TMP
 $work = Join-Path $previousTemp ('chengliu-test-' + [guid]::NewGuid())
 try {
+    $report.residualAdapters = @(Get-ChengliuTestAdapterNames (Get-NetAdapter -IncludeHidden))
+    if ($report.residualAdapters.Count) {
+        throw "Test adapter already present: $($report.residualAdapters -join ', '). Restore the clean checkpoint."
+    }
     $hashes = Get-Content -LiteralPath "$PSScriptRoot/hashes.json" -Raw | ConvertFrom-Json
     foreach ($file in 'chengliu-helper.exe','deps/real_recovery.exe','deps/m0_real_singbox.exe','vcruntime140.dll','deps/vcruntime140.dll') {
         if ((Get-FileHash -LiteralPath "$PSScriptRoot/$file" -Algorithm SHA256).Hash -ne $hashes.$file) {
@@ -58,17 +84,19 @@ try {
         $report.tests[$case.Value] = 'failed'
         $lines = & "$PSScriptRoot/deps/$($case.Key).exe" --ignored --exact $case.Value --color never
         $lines | Out-Host
-        if ($LASTEXITCODE -ne 0 -or !($lines -match '^test result: ok\. 1 passed; 0 failed;')) {
-            throw "Test failed or skipped $($case.Value)"
-        }
+        $testPassed = $LASTEXITCODE -eq 0 -and ($lines -match '^test result: ok\. 1 passed; 0 failed;')
         $deadline = [DateTime]::UtcNow.AddSeconds(15)
-        while ((Test-ChengliuProcesses) -and [DateTime]::UtcNow -lt $deadline) {
+        do {
+            $running = Test-ChengliuProcesses
+            $report.residualAdapters = @(Get-ChengliuTestAdapterNames (Get-NetAdapter -IncludeHidden))
+            if (!$running -and !$report.residualAdapters.Count) { break }
             Start-Sleep -Milliseconds 250
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if ($report.residualAdapters.Count) {
+            throw "Session adapter still present: $($report.residualAdapters -join ', ')"
         }
-        if (Test-ChengliuProcesses) { throw 'Client, helper or kernel did not exit.' }
-        if (Get-NetAdapter -IncludeHidden | Where-Object Name -eq 'ChengliuTun') {
-            throw 'Session adapter still present.'
-        }
+        if ($running) { throw 'Client, helper or kernel did not exit.' }
+        if (!$testPassed) { throw "Test failed or skipped $($case.Value)" }
         $report.tests[$case.Value] = 'passed'
     }
     $report.passed = $true

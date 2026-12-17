@@ -37,7 +37,7 @@ try {
     }
     & (Join-Path $PSScriptRoot 'Set-HelperDigest.ps1') -BundleDirectory $work -VerifyOnly
     $decompiled = Get-Content -LiteralPath (Join-Path $work 'verify.wxs') -Raw
-    & (Join-Path $PSScriptRoot 'Test-WindowsBaseline.ps1') -Source (Join-Path $work 'verify.wxs') -MsiPath $msi
+    & (Join-Path $PSScriptRoot 'Test-WindowsBaseline.ps1') -Source (Join-Path $work 'verify.wxs') -MsiPath $msi -RunnerPath (Join-Path $work 'chengliu.exe')
     [xml]$authoring = $decompiled
     foreach ($dll in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll') {
         $entry = $authoring.SelectSingleNode("//*[local-name()='File' and @Name='$dll']")

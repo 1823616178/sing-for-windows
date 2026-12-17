@@ -70,7 +70,7 @@
 - [x] 增加失败测试：DNS 修复只删除会话注入地址并保留外部新增地址；基线已有网卡不能卸载；无 LUID 时只接受唯一的新虚拟网卡匹配；路由删除跳过基线网卡和自动直连路由。
 - [x] 用 `DeleteIpForwardEntry2` 删除所属 LUID 的非自动路由；API 失败返回明确错误，最终由 restoration 复核。
 - [x] 从系统目录定位 netsh.exe，分协议族逐条恢复 DNS，按原始 DNS 来源区分静态和自动配置，未知来源只报告。
-- [x] 通过 Network registry 的接口 GUID 与 PnpInstanceID 对照后调用 `CM_Uninstall_DevNode`，只处理基线不存在的会话网卡。
+- [x] 核实接口 GUID、PnpInstanceID、网络设备节点及驱动 NetCfgInstanceId。改用桌面 SetupAPI 的 `DIF_REMOVE`，只处理基线不存在的会话网卡。
 - [x] 将清理改为幂等 `repair_owned_network_residuals`，在正常断开、启动回滚和恢复中调用；网络复核等待上限改为 5 秒。
 - [ ] 在 Windows 10 虚拟机中确认新版真实 TUN 正常断开后无残留。
 
