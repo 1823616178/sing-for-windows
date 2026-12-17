@@ -203,6 +203,7 @@ impl AppService {
         let profile_id = args.profile_id.clone();
         let revision = args.revision;
         let mode = args.proxy_mode;
+        let bypass = args.bypass_local_addresses;
 
         // Advance to AwaitingElevation only when TUN mode needs interactive UAC elevation.
         if args.proxy_mode == ProxyMode::Tun && !self.runtime.tun_service_installed_async().await {
@@ -273,6 +274,8 @@ impl AppService {
                     inner.active_proxy_mode = Some(started.proxy_mode);
                     inner.active_routing_mode = started.routing_mode;
                     inner.active_local_proxy_port = started.local_proxy_port;
+                    inner.active_bypass_local_addresses =
+                        (mode == ProxyMode::LocalProxy).then_some(bypass);
                     inner.system_proxy_active = started.system_proxy_active;
                     inner.control_api_healthy = true;
                     inner.connected_since_ms = Some(now);

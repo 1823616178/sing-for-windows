@@ -564,6 +564,8 @@ pub struct UserPreferences {
     pub portal_auto_save: bool,
     #[serde(default)]
     pub auto_reconnect: bool,
+    #[serde(default = "default_true")]
+    pub auto_apply_config: bool,
     #[serde(default)]
     pub proxy_mode: ProxyMode,
     #[serde(default)]
@@ -588,6 +590,7 @@ impl Default for UserPreferences {
             close_notice_shown: false,
             portal_auto_save: false,
             auto_reconnect: false,
+            auto_apply_config: true,
             proxy_mode: ProxyMode::LocalProxy,
             local_proxy_routing_mode: LocalProxyRoutingMode::Rule,
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
@@ -649,6 +652,10 @@ pub struct AppSnapshot {
     pub active_routing_mode: Option<LocalProxyRoutingMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_local_proxy_port: Option<u16>,
+    #[serde(default)]
+    pub active_bypass_local_addresses: Option<bool>,
+    #[serde(default)]
+    pub cleanup_required: bool,
     #[serde(default)]
     pub system_proxy_active: bool,
     pub control_api_healthy: bool,

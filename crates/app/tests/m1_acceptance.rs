@@ -404,7 +404,33 @@ async fn w01_w02_r01_p01_connect_cancel_switch_rollback_and_secret_redaction() {
         .unwrap();
     assert_eq!(rev2.revision, 2);
     assert!(rev2.has_rollback);
-    let rolled = svc.rollback_profile(p.id.clone()).unwrap();
+    *rt.fail_start.lock().unwrap() = Some(AppError::new(
+        ErrorCode::ReadinessTimeout,
+        ErrorStage::Readiness,
+        "模拟新配置启动失败",
+    ));
+    svc.connect(p.id.clone(), 2).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let status = svc.get_snapshot();
+            if status.phase == ConnectionPhase::Failed && !status.cleanup_required {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        svc.rollback_profile_checked(p.id.clone(), Some(3), None)
+            .unwrap_err()
+            .code,
+        ErrorCode::RevisionConflict
+    );
+    let rolled = svc
+        .rollback_profile_checked(p.id.clone(), Some(2), Some("香港 02".into()))
+        .unwrap();
+    assert_eq!(rolled.preferred_node.as_deref(), Some("香港 02"));
     assert_eq!(rolled.revision, 1);
 
     // P01: Assert ZERO occurrences of secret markers in logs, exported summary, or index.json!

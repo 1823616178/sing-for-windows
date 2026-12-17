@@ -91,6 +91,22 @@ class OverviewPage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 14),
+        ] else if (snap.hasPendingConfig) ...[
+          OrbitBanner(
+            tone: OrbitBannerTone.notice,
+            title: snap.runningProfile == null
+                ? '本地代理设置待应用'
+                : '正在使用 v${snap.runningProfile!.revision}，已保存 v${snap.savedProfile?.revision}',
+            message: snap.needsTunConsent
+                ? '重连会短暂断网，Windows 可能要求管理员授权。确认前保留当前连接。'
+                : '${controller.configApplyNotice}。重连会短暂中断网络。',
+            trailing: OrbitButton(
+              label: snap.needsTunConsent ? '授权并重连' : '立即重连',
+              compact: true,
+              onPressed: () => controller.applyPendingConfig(),
+            ),
+          ),
+          const SizedBox(height: 14),
         ] else if (uiState.reconnectPending) ...[
           OrbitBanner(
             tone: OrbitBannerTone.warning,

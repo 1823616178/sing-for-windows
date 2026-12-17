@@ -94,7 +94,11 @@ abstract class ClientBackend {
     String profileId, {
     required bool disconnectIfConnected,
   });
-  Future<ProfileSummary> rollbackProfile(String profileId);
+  Future<ProfileSummary> rollbackProfile(
+    String profileId, {
+    int? expectedRevision,
+    String? previousNode,
+  });
   Future<AppSnapshot> deleteProfile(String profileId);
 
   Future<String> connect(String profileId, int expectedRevision);
@@ -520,8 +524,18 @@ class RustClientBackend implements ClientBackend {
   );
 
   @override
-  Future<ProfileSummary> rollbackProfile(String profileId) => _call(
-    () => rust_api.rollbackProfile(profileId: profileId),
+  Future<ProfileSummary> rollbackProfile(
+    String profileId, {
+    int? expectedRevision,
+    String? previousNode,
+  }) => _call(
+    () => rust_api.rollbackProfile(
+      profileId: profileId,
+      expectedRevision: expectedRevision == null
+          ? null
+          : BigInt.from(expectedRevision),
+      previousNode: previousNode,
+    ),
     ProfileSummary.fromJson,
   );
 

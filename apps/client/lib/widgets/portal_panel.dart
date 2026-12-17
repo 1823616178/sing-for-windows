@@ -313,7 +313,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                               color: t.accentPrimary,
                             ),
                             Text(
-                              '分流策略 · ${data.routingDisplayLabel}',
+                              '${profile.isActive && running != null ? '已保存策略（待重连）' : '分流策略'} · ${data.routingDisplayLabel}',
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w500,
@@ -540,7 +540,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
             OrbitBanner(
               tone: OrbitBannerTone.notice,
               message:
-                  '连接仍使用 v$running，已保存的 v${profile.revision} 将在重连后生效。',
+                  '连接仍使用 v$running，已保存 v${profile.revision}，${controller.configApplyNotice}。',
             ),
           ],
 

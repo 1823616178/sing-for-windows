@@ -693,8 +693,11 @@ class FakeClientBackend implements ClientBackend {
   }
 
   @override
-  Future<ProfileSummary> rollbackProfile(String profileId) async =>
-      _snapshot.profiles.first;
+  Future<ProfileSummary> rollbackProfile(
+    String profileId, {
+    int? expectedRevision,
+    String? previousNode,
+  }) async => _snapshot.profiles.first;
 
   @override
   Future<AppSnapshot> deleteProfile(String profileId) async {

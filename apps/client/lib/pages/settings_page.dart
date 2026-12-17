@@ -196,13 +196,25 @@ class SettingsPage extends StatelessWidget {
                 children: [
                   OrbitRowLine(
                     title: '自动保存 SBM 节点更新',
-                    subtitle:
-                        '每 15 分钟同步当前账号。开启后仅自动保存通过内核检查的出站更新，连接中下次重连生效。路由和 DNS 变化仍需确认。',
+                    subtitle: '每 15 分钟同步当前账号。仅自动保存通过内核检查的出站更新，路由和 DNS 变化仍需确认。',
                     trailing: OrbitSwitch(
                       value: prefs.portalAutoSave,
                       semanticLabel: '自动保存 SBM 节点更新',
                       onChanged: (value) => controller.updatePreferences(
                         prefs.copyWith(portalAutoSave: value),
+                      ),
+                    ),
+                  ),
+                  OrbitRowLine(
+                    title: '配置变更后自动重连',
+                    subtitle:
+                        '当前配置、端口或局域网绕过变更后自动重连，可能短暂断网。启动失败时尝试恢复一次。TUN 未安装服务时需确认授权。',
+                    showTopBorder: true,
+                    trailing: OrbitSwitch(
+                      value: prefs.autoApplyConfig,
+                      semanticLabel: '配置变更后自动重连',
+                      onChanged: (v) => controller.updatePreferences(
+                        prefs.copyWith(autoApplyConfig: v),
                       ),
                     ),
                   ),

@@ -712,6 +712,7 @@ class UserPreferences {
     this.closeNoticeShown = false,
     this.portalAutoSave = false,
     this.autoReconnect = false,
+    this.autoApplyConfig = true,
     this.proxyMode = ProxyMode.localProxy,
     this.localProxyRoutingMode = LocalProxyRoutingMode.rule,
     this.localProxyPort = defaultLocalProxyPort,
@@ -727,6 +728,7 @@ class UserPreferences {
   final bool closeNoticeShown;
   final bool portalAutoSave;
   final bool autoReconnect;
+  final bool autoApplyConfig;
   final ProxyMode proxyMode;
   final LocalProxyRoutingMode localProxyRoutingMode;
   final int localProxyPort;
@@ -742,6 +744,7 @@ class UserPreferences {
     bool? closeNoticeShown,
     bool? portalAutoSave,
     bool? autoReconnect,
+    bool? autoApplyConfig,
     ProxyMode? proxyMode,
     LocalProxyRoutingMode? localProxyRoutingMode,
     int? localProxyPort,
@@ -756,6 +759,7 @@ class UserPreferences {
     closeNoticeShown: closeNoticeShown ?? this.closeNoticeShown,
     portalAutoSave: portalAutoSave ?? this.portalAutoSave,
     autoReconnect: autoReconnect ?? this.autoReconnect,
+    autoApplyConfig: autoApplyConfig ?? this.autoApplyConfig,
     proxyMode: proxyMode ?? this.proxyMode,
     localProxyRoutingMode: localProxyRoutingMode ?? this.localProxyRoutingMode,
     localProxyPort: localProxyPort ?? this.localProxyPort,
@@ -772,6 +776,7 @@ class UserPreferences {
     'close_notice_shown': closeNoticeShown,
     'portal_auto_save': portalAutoSave,
     'auto_reconnect': autoReconnect,
+    'auto_apply_config': autoApplyConfig,
     'proxy_mode': proxyMode.wire,
     'local_proxy_routing_mode': localProxyRoutingMode.wire,
     'local_proxy_port': localProxyPort,
@@ -788,7 +793,10 @@ class UserPreferences {
     closeNoticeShown: (j['close_notice_shown'] as bool?) ?? false,
     portalAutoSave: (j['portal_auto_save'] as bool?) ?? false,
     autoReconnect: (j['auto_reconnect'] as bool?) ?? false,
-    proxyMode: ProxyMode.fromWire((j['proxy_mode'] as String?) ?? 'local_proxy'),
+    autoApplyConfig: (j['auto_apply_config'] as bool?) ?? true,
+    proxyMode: ProxyMode.fromWire(
+      (j['proxy_mode'] as String?) ?? 'local_proxy',
+    ),
     localProxyRoutingMode: LocalProxyRoutingMode.fromWire(
       (j['local_proxy_routing_mode'] as String?) ?? 'rule',
     ),
@@ -849,6 +857,8 @@ class AppSnapshot {
     this.activeProxyMode,
     this.activeRoutingMode,
     this.activeLocalProxyPort,
+    this.activeBypassLocalAddresses,
+    this.cleanupRequired = false,
     this.systemProxyActive = false,
     required this.controlApiHealthy,
     this.connectedSinceMs,
@@ -883,6 +893,8 @@ class AppSnapshot {
   final ProxyMode? activeProxyMode;
   final LocalProxyRoutingMode? activeRoutingMode;
   final int? activeLocalProxyPort;
+  final bool? activeBypassLocalAddresses;
+  final bool cleanupRequired;
   final bool systemProxyActive;
   final bool controlApiHealthy;
   final int? connectedSinceMs;
@@ -909,6 +921,18 @@ class AppSnapshot {
 
   int get effectiveLocalProxyPort =>
       activeLocalProxyPort ?? preferences.localProxyPort;
+
+  bool get hasPendingConfig =>
+      phase == ConnectionPhase.connected &&
+      (runningProfile != null ||
+          (effectiveProxyMode == ProxyMode.localProxy &&
+              (effectiveLocalProxyPort != preferences.localProxyPort ||
+                  (activeBypassLocalAddresses != null &&
+                      activeBypassLocalAddresses !=
+                          preferences.bypassLocalAddresses))));
+
+  bool get needsTunConsent =>
+      effectiveProxyMode == ProxyMode.tun && !capabilities.tunServiceInstalled;
 
   String get modeBadgeText => switch (effectiveProxyMode) {
     ProxyMode.tun => 'TUN 虚拟网卡',
@@ -973,6 +997,8 @@ class AppSnapshot {
     activeProxyMode: activeProxyMode,
     activeRoutingMode: activeRoutingMode,
     activeLocalProxyPort: activeLocalProxyPort,
+    activeBypassLocalAddresses: activeBypassLocalAddresses,
+    cleanupRequired: cleanupRequired,
     systemProxyActive: systemProxyActive,
     controlApiHealthy: controlApiHealthy,
     connectedSinceMs: connectedSinceMs,
@@ -1018,6 +1044,8 @@ class AppSnapshot {
         ? LocalProxyRoutingMode.fromWire(j['active_routing_mode'] as String)
         : null,
     activeLocalProxyPort: (j['active_local_proxy_port'] as num?)?.toInt(),
+    activeBypassLocalAddresses: j['active_bypass_local_addresses'] as bool?,
+    cleanupRequired: (j['cleanup_required'] as bool?) ?? false,
     systemProxyActive: (j['system_proxy_active'] as bool?) ?? false,
     controlApiHealthy: (j['control_api_healthy'] as bool?) ?? false,
     connectedSinceMs: (j['connected_since_ms'] as num?)?.toInt(),

@@ -194,8 +194,15 @@ Future<String> activateProfile({
   disconnectIfConnected: disconnectIfConnected,
 );
 
-Future<String> rollbackProfile({required String profileId}) =>
-    ChengliuRustLib.instance.api.crateApiRollbackProfile(profileId: profileId);
+Future<String> rollbackProfile({
+  required String profileId,
+  BigInt? expectedRevision,
+  String? previousNode,
+}) => ChengliuRustLib.instance.api.crateApiRollbackProfile(
+  profileId: profileId,
+  expectedRevision: expectedRevision,
+  previousNode: previousNode,
+);
 
 Future<String> deleteProfile({required String profileId}) =>
     ChengliuRustLib.instance.api.crateApiDeleteProfile(profileId: profileId);

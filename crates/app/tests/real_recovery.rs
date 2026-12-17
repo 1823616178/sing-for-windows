@@ -1,5 +1,5 @@
 use chengliu_app::{AppConfig, AppService};
-use chengliu_contract::{ConnectionPhase, UserPreferences};
+use chengliu_contract::{ConnectionPhase, ErrorCode, LocalProxyRoutingMode, UserPreferences};
 use chengliu_windows_runtime::ProfileStore;
 use std::sync::Arc;
 const VALID_MINIMAL: &str = include_str!("../../../tests/fixtures/valid_minimal.json");
@@ -59,7 +59,7 @@ async fn live_recheck_keeps_real_kernel_controllable() {
         ..Default::default()
     })
     .unwrap();
-    s.connect(pr.id, 1).await.unwrap();
+    s.connect(pr.id.clone(), 1).await.unwrap();
     for _ in 0..300 {
         sleep(Duration::from_millis(100)).await;
         if matches!(
@@ -76,6 +76,24 @@ async fn live_recheck_keeps_real_kernel_controllable() {
     );
     assert_eq!(before.phase, ConnectionPhase::Connected);
     let sid = before.session_id.unwrap();
+    let selected = s
+        .select_node(
+            Some(sid.clone()),
+            before.active_group.unwrap(),
+            "香港 02".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(selected.active_node.as_deref(), Some("香港 02"));
+    let switched = s
+        .set_routing_mode(LocalProxyRoutingMode::Global)
+        .await
+        .unwrap();
+    assert_eq!(switched.session_id.as_ref(), Some(&sid));
+    assert_eq!(
+        switched.active_routing_mode,
+        Some(LocalProxyRoutingMode::Global)
+    );
     let after = s.recheck_recovery().await.unwrap();
     let dc = s.disconnect(None).await.unwrap();
     let alive = rt
@@ -94,6 +112,47 @@ async fn live_recheck_keeps_real_kernel_controllable() {
     assert!(!alive);
     assert_eq!(after.session_id, Some(sid));
     assert_eq!(dc.phase, ConnectionPhase::Disconnected);
+    assert!(!root.join("recovery.json").exists());
+
+    // A failed port change must finish cleanup before the old settings can start.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let original = dc.preferences;
+    s.update_preferences(UserPreferences {
+        local_proxy_port: occupied.local_addr().unwrap().port(),
+        ..original.clone()
+    })
+    .unwrap();
+    s.connect(pr.id.clone(), 1).await.unwrap();
+    let wait_for_phase = |phase| {
+        let svc = s.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    let snap = svc.get_snapshot();
+                    if snap.phase == phase && !snap.cleanup_required {
+                        return snap;
+                    }
+                    sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let failed = wait_for_phase(ConnectionPhase::Failed).await;
+    assert_eq!(failed.last_error.unwrap().code, ErrorCode::PortConflict);
+    assert!(failed.recovery_items.is_empty());
+    drop(occupied);
+    s.update_preferences(original).unwrap();
+    s.connect(pr.id, 1).await.unwrap();
+    let restored = wait_for_phase(ConnectionPhase::Connected).await;
+    s.disconnect(restored.session_id).await.unwrap();
+    assert_eq!(restored.active_local_proxy_port, Some(free_port));
+    assert_eq!(restored.active_node.as_deref(), Some("香港 02"));
+    assert_eq!(
+        restored.active_routing_mode,
+        Some(LocalProxyRoutingMode::Global)
+    );
     assert!(!root.join("recovery.json").exists());
 }
 

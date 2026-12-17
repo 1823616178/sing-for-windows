@@ -24,6 +24,7 @@ typedef ModeRestore = ({
 bool _canStartMode(AppSnapshot snap, ModeRestore previous) =>
     (snap.phase == ConnectionPhase.disconnected ||
         snap.phase == ConnectionPhase.failed) &&
+    !snap.cleanupRequired &&
     snap.sessionId == null &&
     snap.operationId == null &&
     snap.recoveryItems.isEmpty &&
@@ -148,6 +149,231 @@ class ClientController extends StateNotifier<ClientUiState> {
   bool _switchingMode = false;
   ModeRestore? _pendingSwitch;
 
+  Timer? _configTimer;
+  int _configEpoch = 0;
+  bool _applyingConfig = false;
+  Completer<void>? _startupSettled;
+
+  void _cancelConfigApply() {
+    _configTimer?.cancel();
+    _configTimer = null;
+    _configEpoch++;
+    _settleStart();
+  }
+
+  void _settleStart() {
+    _startupSettled?.complete();
+    _startupSettled = null;
+  }
+
+  bool _canApply(AppSnapshot snap) {
+    final saved = snap.savedProfile;
+    return !_stopping &&
+        !_switchingMode &&
+        snap.hasPendingConfig &&
+        snap.sessionId != null &&
+        snap.operationId == null &&
+        snap.recoveryItems.isEmpty &&
+        !snap.cleanupRequired &&
+        snap.core.verified &&
+        saved != null &&
+        saved.canActivate &&
+        saved.checkPassed &&
+        saved.rulesReady &&
+        snap.effectiveProxyMode == snap.preferences.proxyMode &&
+        (snap.runningProfile == null ||
+            (snap.runningProfile!.id == saved.id &&
+                saved.lastGoodRevision == snap.runningProfile!.revision));
+  }
+
+  void _scheduleConfigApply() {
+    _configTimer?.cancel();
+    final snap = state.snapshot;
+    if (_applyingConfig ||
+        !_canApply(snap) ||
+        !snap.preferences.autoApplyConfig ||
+        snap.needsTunConsent) {
+      return;
+    }
+    final sid = snap.sessionId;
+    _configTimer = Timer(const Duration(milliseconds: 900), () {
+      if (!mounted || state.snapshot.sessionId != sid) return;
+      unawaited(applyPendingConfig(automatic: true));
+    });
+  }
+
+  // connect() returns an operation ID before the helper has finished starting.
+  // A failure is final only after the network cleanup snapshot has arrived.
+  Future<void> _startAndWait(int epoch, ProfileSummary target) async {
+    try {
+      await _backend.connect(target.id, target.revision);
+    } catch (_) {
+      if (!mounted || epoch != _configEpoch) return;
+      _acceptSnapshot(await _backend.getSnapshot());
+      if (state.snapshot.phase != ConnectionPhase.failed) rethrow;
+    }
+    if (!mounted || epoch != _configEpoch) return;
+    _acceptSnapshot(await _backend.getSnapshot());
+    if (!mounted || epoch != _configEpoch) return;
+    if (state.snapshot.phase.isBusyStarting || state.snapshot.cleanupRequired) {
+      final settled = _startupSettled = Completer<void>();
+      // A stream reconnect can miss the final snapshot. Only poll while
+      // waiting for this particular operation, never launch another start.
+      while (!settled.isCompleted) {
+        try {
+          await settled.future.timeout(const Duration(seconds: 3));
+        } on TimeoutException {
+          if (mounted && epoch == _configEpoch) {
+            _acceptSnapshot(await _backend.getSnapshot());
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> applyPendingConfig({bool automatic = false}) async {
+    final before = state.snapshot;
+    if (_applyingConfig || !_canApply(before)) {
+      if (!automatic) showToast('当前配置暂不能安全重连，请检查配置和连接状态');
+      return;
+    }
+    if (automatic &&
+        (!before.preferences.autoApplyConfig || before.needsTunConsent)) {
+      return;
+    }
+    final target = before.savedProfile!;
+    final previous = before.activeProfile!;
+    final mode = before.effectiveProxyMode;
+    _configTimer?.cancel();
+    _applyingConfig = true;
+    final epoch = ++_configEpoch;
+    bool current() => mounted && !_stopping && epoch == _configEpoch;
+    bool ready(int revision) {
+      if (!current()) return false;
+      final snap = state.snapshot;
+      return snap.sessionId == null &&
+          snap.operationId == null &&
+          !snap.cleanupRequired &&
+          snap.recoveryItems.isEmpty &&
+          snap.core.verified &&
+          snap.savedProfile?.id == target.id &&
+          snap.savedProfile?.revision == revision &&
+          snap.savedProfile!.canActivate &&
+          snap.effectiveProxyMode == mode &&
+          (!automatic || !snap.needsTunConsent) &&
+          (snap.phase == ConnectionPhase.disconnected ||
+              snap.phase == ConnectionPhase.failed);
+    }
+
+    try {
+      // Re-read persisted state before breaking a working connection.
+      final live = await _backend.getSnapshot();
+      if (!current()) return;
+      _acceptSnapshot(live);
+      if (!current() ||
+          live.sessionId != before.sessionId ||
+          state.snapshot.sessionId != before.sessionId ||
+          state.snapshot.savedProfile?.revision != target.revision ||
+          !_canApply(state.snapshot) ||
+          !_canApply(live) ||
+          live.savedProfile?.id != target.id ||
+          live.savedProfile?.revision != target.revision ||
+          live.effectiveProxyMode != mode ||
+          live.preferences.localProxyPort !=
+              before.preferences.localProxyPort ||
+          live.preferences.bypassLocalAddresses !=
+              before.preferences.bypassLocalAddresses ||
+          (automatic &&
+              (!live.preferences.autoApplyConfig || live.needsTunConsent))) {
+        return;
+      }
+      showToast('正在重新连接以应用配置…');
+      final stopped = await _backend.disconnect(sessionId: live.sessionId);
+      if (!current()) return;
+      _acceptSnapshot(stopped);
+      if (!ready(target.revision) ||
+          state.snapshot.phase != ConnectionPhase.disconnected) {
+        return;
+      }
+      await _startAndWait(epoch, target);
+      if (!current()) return;
+      final result = state.snapshot;
+      if (result.phase == ConnectionPhase.connected) {
+        if (result.activeProfile?.id == target.id &&
+            result.activeProfile?.revision == target.revision) {
+          showToast('已重新连接，配置 v${target.revision} 已生效');
+        }
+        return;
+      }
+      if (result.phase != ConnectionPhase.failed ||
+          !ready(target.revision) ||
+          result.lastError?.code == 'operation_cancelled' ||
+          result.lastError?.code == 'elevation_denied') {
+        return;
+      }
+
+      // Roll back exactly once. A new save or a manual operation supersedes this attempt.
+      if (previous.revision != target.revision) {
+        if (result.savedProfile?.lastGoodRevision != previous.revision) return;
+        await _backend.rollbackProfile(
+          target.id,
+          expectedRevision: target.revision,
+          previousNode: live.activeNode,
+        );
+        if (!current()) return;
+        _acceptSnapshot(await _backend.getSnapshot());
+        if (!ready(previous.revision)) return;
+      }
+      if (mode == ProxyMode.localProxy) {
+        final prefs = state.snapshot.preferences;
+        if (prefs.localProxyPort != live.preferences.localProxyPort ||
+            prefs.bypassLocalAddresses !=
+                live.preferences.bypassLocalAddresses) {
+          return;
+        }
+        if (live.effectiveLocalProxyPort != prefs.localProxyPort ||
+            live.activeBypassLocalAddresses != null &&
+                live.activeBypassLocalAddresses != prefs.bypassLocalAddresses) {
+          final saved = await _savePreferences(
+            prefs.copyWith(
+              localProxyPort: live.effectiveLocalProxyPort,
+              bypassLocalAddresses: live.activeBypassLocalAddresses,
+            ),
+          );
+          if (!saved || !ready(previous.revision)) return;
+        }
+      }
+      if (state.snapshot.needsTunConsent) {
+        showToast('启动失败，已恢复原配置。请确认管理员授权后重新连接');
+        return;
+      }
+      showToast('启动失败，正在恢复原连接…');
+      await _startAndWait(epoch, previous);
+      if (current()) {
+        showToast(
+          state.snapshot.phase == ConnectionPhase.connected &&
+                  state.snapshot.activeProfile?.revision == previous.revision
+              ? '新配置启动失败，已恢复原连接'
+              : '恢复连接失败，已停止重试，请查看日志',
+        );
+      }
+    } catch (e) {
+      if (current()) showToast('应用配置失败：$e');
+    } finally {
+      _applyingConfig = false;
+      _settleStart();
+      if (current() &&
+          state.snapshot.sessionId == before.sessionId &&
+          (state.snapshot.savedProfile?.revision != target.revision ||
+              state.snapshot.preferences.localProxyPort !=
+                  before.preferences.localProxyPort ||
+              state.snapshot.preferences.bypassLocalAddresses !=
+                  before.preferences.bypassLocalAddresses)) {
+        _scheduleConfigApply();
+      }
+    }
+  }
+
   Future<List<int?>> probeNodes(String sessionId, List<String> members) =>
       _backend.probeNodes(sessionId, members);
 
@@ -163,6 +389,7 @@ class ClientController extends StateNotifier<ClientUiState> {
 
   void stopForExit() {
     _stopping = true;
+    _cancelConfigApply();
     dismissModeRestore();
     cancelReconnect();
   }
@@ -248,18 +475,29 @@ class ClientController extends StateNotifier<ClientUiState> {
   void _acceptSnapshot(AppSnapshot snap) {
     if (mounted && snap.seq >= state.snapshot.seq) {
       final before = state.snapshot;
+      final justSwitched = _pendingSwitch != null;
       final previous = _pendingSwitch ?? state.modeRestore;
-      if (previous != null && !snap.phase.isBusyStarting) {
+      if (previous != null &&
+          !snap.phase.isBusyStarting &&
+          !snap.cleanupRequired) {
         _pendingSwitch = null;
         final offer = !_stopping && _canStartMode(snap, previous);
         state = state.copyWith(
           snapshot: snap,
           modeRestore: () => offer ? previous : null,
         );
+        if (offer && justSwitched && !_switchingMode) _tryRestoreFailedMode();
       } else {
         state = state.copyWith(snapshot: snap);
       }
-      _considerReconnect(before, snap);
+      if (!snap.phase.isBusyStarting && !snap.cleanupRequired) _settleStart();
+      if (before.sessionId != snap.sessionId || !snap.hasPendingConfig) {
+        _configTimer?.cancel();
+      } else if (before.savedProfile?.revision != snap.savedProfile?.revision ||
+          before.phase != snap.phase) {
+        _scheduleConfigApply();
+      }
+      if (!_applyingConfig) _considerReconnect(before, snap);
     }
   }
 
@@ -448,6 +686,11 @@ class ClientController extends StateNotifier<ClientUiState> {
       cancelReconnect();
     }
     final previous = state.snapshot.preferences;
+    final configChanged =
+        prefs.autoApplyConfig != previous.autoApplyConfig ||
+        prefs.localProxyPort != previous.localProxyPort ||
+        prefs.bypassLocalAddresses != previous.bypassLocalAddresses;
+    if (configChanged) _configTimer?.cancel();
     // Optimistically update UI immediately, then persist in Rust.
     state = state.copyWith(
       snapshot: state.snapshot.copyWith(preferences: prefs),
@@ -458,6 +701,7 @@ class ClientController extends StateNotifier<ClientUiState> {
       state = state.copyWith(
         snapshot: state.snapshot.copyWith(preferences: saved),
       );
+      if (configChanged) _scheduleConfigApply();
       return true;
     } catch (e) {
       if (!mounted) return false;
@@ -525,6 +769,22 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
+  void _tryRestoreFailedMode() {
+    final previous = state.modeRestore;
+    final snap = state.snapshot;
+    if (previous == null ||
+        !snap.preferences.autoApplyConfig ||
+        snap.phase != ConnectionPhase.failed ||
+        snap.lastError?.code == 'operation_cancelled' ||
+        snap.lastError?.code == 'elevation_denied' ||
+        previous.mode == ProxyMode.tun &&
+            !snap.capabilities.tunServiceInstalled) {
+      return;
+    }
+    showToast('接入模式切换失败，正在恢复原模式…');
+    unawaited(restorePreviousMode());
+  }
+
   Future<void> restorePreviousMode() async {
     final previous = state.modeRestore;
     if (previous == null || _switchingMode || _stopping) return;
@@ -556,7 +816,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     ProxyMode mode, {
     LocalProxyRoutingMode? routing,
   }) async {
-    if (_switchingMode || _stopping) return;
+    if (_switchingMode || _applyingConfig || _stopping) return;
     final before = state.snapshot;
     if (!before.phase.isConnectedOrDegraded) {
       if (!before.phase.isBusyStarting &&
@@ -595,6 +855,7 @@ class ClientController extends StateNotifier<ClientUiState> {
       await connectActive(restoreOnFailure: previous);
     } finally {
       _switchingMode = false;
+      if (mounted && !_stopping) _tryRestoreFailedMode();
     }
   }
 
@@ -632,6 +893,12 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
+  String get configApplyNotice {
+    if (!_canApply(state.snapshot)) return '请检查配置后手动重连';
+    if (state.snapshot.needsTunConsent) return '请在概览确认授权重连';
+    return state.snapshot.preferences.autoApplyConfig ? '即将自动重连' : '重连后生效';
+  }
+
   Future<bool> setLocalProxyPort(int port) async {
     if (port < minLocalProxyPort || port > maxLocalProxyPort) {
       showToast('代理端口须在 $minLocalProxyPort–$maxLocalProxyPort 之间');
@@ -650,7 +917,7 @@ class ClientController extends StateNotifier<ClientUiState> {
         state.snapshot.phase.isConnectedOrDegraded &&
         state.snapshot.effectiveProxyMode == ProxyMode.localProxy;
     showToast(
-      connectedLocal ? '本地代理端口已更新为 $port（断开重连后生效）' : '本地代理端口已保存为 $port',
+      connectedLocal ? '端口 $port 已保存，$configApplyNotice' : '本地代理端口已保存为 $port',
     );
     return true;
   }
@@ -666,7 +933,7 @@ class ClientController extends StateNotifier<ClientUiState> {
         state.snapshot.phase.isConnectedOrDegraded &&
         state.snapshot.effectiveProxyMode == ProxyMode.localProxy;
     if (connectedLocal) {
-      showToast(next ? '已开启局域网绕过（重连后更新系统代理）' : '已关闭局域网绕过（重连后更新系统代理）');
+      showToast('局域网绕过设置已保存，$configApplyNotice');
     }
   }
 
@@ -708,6 +975,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   Future<void> connectActive({ModeRestore? restoreOnFailure}) async {
+    _cancelConfigApply();
     if (_stopping) return;
     dismissModeRestore();
     cancelReconnect();
@@ -735,6 +1003,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   Future<void> disconnectActive() async {
+    _cancelConfigApply();
     cancelReconnect();
     try {
       final snap = await _backend.disconnect(
@@ -747,6 +1016,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   Future<void> cancelCurrentOperation() async {
+    _cancelConfigApply();
     dismissModeRestore();
     cancelReconnect();
     final op = state.snapshot.operationId;
@@ -916,7 +1186,11 @@ class ClientController extends StateNotifier<ClientUiState> {
     );
     final snap = await _backend.getSnapshot();
     _acceptSnapshot(snap);
-    showToast('已保存配置「${summary.name}」');
+    showToast(
+      snap.hasPendingConfig && snap.activeProfileId == summary.id
+          ? '已保存 v${summary.revision}，$configApplyNotice'
+          : '已保存配置「${summary.name}」',
+    );
     return summary;
   }
 
@@ -938,6 +1212,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     String profileId, {
     required bool disconnectIfConnected,
   }) async {
+    _cancelConfigApply();
     try {
       final snap = await _backend.activateProfile(
         profileId,
@@ -951,6 +1226,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   Future<void> deactivateProfile(String id) async {
+    _cancelConfigApply();
     try {
       _acceptSnapshot(await _backend.deactivateProfile(id));
       showToast('已取消选用，配置仍保留在本机');
@@ -960,6 +1236,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   Future<void> rollbackProfile(String profileId) async {
+    _cancelConfigApply();
     try {
       final summary = await _backend.rollbackProfile(profileId);
       final snap = await _backend.getSnapshot();
@@ -1115,6 +1392,7 @@ class ClientController extends StateNotifier<ClientUiState> {
 
   @override
   void dispose() {
+    _cancelConfigApply();
     _streamRetry?.cancel();
     _eventSub?.cancel();
     _toastTimer?.cancel();

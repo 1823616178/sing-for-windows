@@ -61,5 +61,17 @@ void main() {
     final next = await nextSeq();
     expect(next, greaterThan(initial));
     expect(next, result['seq']);
+    expect(restored.preferences.autoApplyConfig, isTrue);
+    final saved = await api.updatePreferences(
+      prefsJson: jsonEncode(
+        restored.preferences.copyWith(autoApplyConfig: false).toJson(),
+      ),
+    );
+    expect(UserPreferences.fromJson(jsonDecode(saved)).autoApplyConfig, isFalse);
+    expect(await nextSeq(), greaterThan(next));
+    final snapshot = AppSnapshot.fromJson(jsonDecode(await api.getSnapshot()));
+    expect(snapshot.preferences.autoApplyConfig, isFalse);
+    expect(snapshot.cleanupRequired, isFalse);
+    expect(snapshot.activeBypassLocalAddresses, isNull);
   });
 }

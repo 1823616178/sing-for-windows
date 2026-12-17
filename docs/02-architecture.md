@@ -56,7 +56,7 @@ docs/                        设计与演示
 | inspectCore() / prepareCore(source) | CoreInfo / Progress | source 只能选官方清单或待核验 ZIP |
 | previewImport(source) | PreviewId、摘要、风险项 | 文件选择与 URL 输入是短暂参数，前端状态不存原文 |
 | stageRules(previewId, consent) | StagedId、变更、检查结果 | 同意绑定来源和摘要，内容再次变化即失效 |
-| commit(stagedId, expectedRevision) | ProfileSummary | 修订冲突退回预览。不会悄悄重启 |
+| commit(stagedId, expectedRevision) | ProfileSummary | 修订冲突退回预览。提交只更新存储，客户端按自动重连偏好处理已校验的当前配置 |
 | connect(profileId, revision) | OperationId | 只启动已批准版本。调用成功仅表示已受理 |
 | select(sessionId, groupId, memberId) | Selection | 只允许组内成员，回读成功再更新界面 |
 | disconnect(sessionId) / cancel(operationId) | OperationId | 幂等。旧会话请求不能停止新会话 |

@@ -569,6 +569,12 @@ Future<void> _showPreviewAndStageModal(
     return;
   }
 
+  final current = controller.currentSnapshot;
+  final updatingLive =
+      expectedRevision != null &&
+      current.phase == ConnectionPhase.connected &&
+      current.activeProfileId == preview.summary.id &&
+      stageResult.kernelCheckPassed;
   final commitAction = await showOrbitModal<bool>(
     context: context,
     title: '检查完成',
@@ -600,7 +606,13 @@ Future<void> _showPreviewAndStageModal(
         ],
         const SizedBox(height: 8),
         Text(
-          '保存到配置列表。首次保存不会自动连接，当前连接不会被静默重启。',
+          !updatingLive
+              ? '仅保存配置，不会启动新连接。'
+              : current.needsTunConsent
+              ? '保存后请在概览确认授权重连，当前连接会保留到确认时。'
+              : current.preferences.autoApplyConfig
+              ? '保存后将自动重连，可能短暂断网。启动失败时会尝试恢复原连接。'
+              : '保存后继续使用原配置，重连后生效。',
           style: TextStyle(fontSize: 12, color: context.orbit.textMuted),
         ),
       ],
@@ -1083,7 +1095,8 @@ Future<void> showRecoveryDialog(
   List<RecoveryItem> items,
 ) {
   final elevated = needsTunRecovery(items);
-  final serviceReady = controller.currentSnapshot.capabilities.tunServiceInstalled;
+  final serviceReady =
+      controller.currentSnapshot.capabilities.tunServiceInstalled;
   final needsUac = elevated && !serviceReady;
   return showOrbitModal<void>(
     context: context,

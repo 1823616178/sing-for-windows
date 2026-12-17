@@ -1694,11 +1694,18 @@ fn wire__crate__api__rollback_profile_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_profile_id = <String>::sse_decode(&mut deserializer);
+            let api_expected_revision = <Option<u64>>::sse_decode(&mut deserializer);
+            let api_previous_node = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, String>(
                     (move || async move {
-                        let output_ok = crate::api::rollback_profile(api_profile_id).await?;
+                        let output_ok = crate::api::rollback_profile(
+                            api_profile_id,
+                            api_expected_revision,
+                            api_previous_node,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,

@@ -111,6 +111,7 @@ struct AppInner {
     active_proxy_mode: Option<ProxyMode>,
     active_routing_mode: Option<LocalProxyRoutingMode>,
     active_local_proxy_port: Option<u16>,
+    active_bypass_local_addresses: Option<bool>,
     system_proxy_active: bool,
     control_api_healthy: bool,
     connected_since_ms: Option<i64>,
@@ -176,6 +177,7 @@ impl AppInner {
         self.active_proxy_mode = None;
         self.active_routing_mode = None;
         self.active_local_proxy_port = None;
+        self.active_bypass_local_addresses = None;
         self.system_proxy_active = false;
         self.control_api_healthy = false;
         self.connected_since_ms = None;
@@ -250,6 +252,7 @@ impl AppService {
             active_proxy_mode: None,
             active_routing_mode: None,
             active_local_proxy_port: None,
+            active_bypass_local_addresses: None,
             system_proxy_active: false,
             control_api_healthy: false,
             connected_since_ms: None,

@@ -420,7 +420,37 @@ impl AppService {
 
     /// Roll back a profile to its `last_good_revision` (R01).
     pub fn rollback_profile(&self, profile_id: String) -> Result<ProfileSummary, AppError> {
+        self.rollback_profile_checked(profile_id, None, None)
+    }
+
+    pub fn rollback_profile_checked(
+        &self,
+        profile_id: String,
+        expected_revision: Option<u64>,
+        previous_node: Option<String>,
+    ) -> Result<ProfileSummary, AppError> {
         let mut inner = self.inner.lock().unwrap();
+        let state = inner.coordinator.state();
+        if state.cleanup_required || state.recovery_pending || state.active_operation_id.is_some() {
+            return Err(lifecycle_busy());
+        }
+        // Compare under the index lock so a late failure cannot roll back a newer sync.
+        if let Some(expected) = expected_revision {
+            if state.phase != ConnectionPhase::Failed
+                || inner.index.active_profile_id.as_ref() != Some(&profile_id)
+                || !inner
+                    .index
+                    .profiles
+                    .iter()
+                    .any(|rec| rec.id == profile_id && rec.current_revision == expected)
+            {
+                return Err(AppError::new(
+                    ErrorCode::RevisionConflict,
+                    ErrorStage::Import,
+                    "配置或连接已变化，已取消自动回退",
+                ));
+            }
+        }
         let mut index = inner.index.clone();
         if inner.coordinator.state().active_session_id.is_some()
             && index.active_profile_id.as_deref() == Some(profile_id.as_str())
@@ -457,6 +487,9 @@ impl AppService {
             ));
         }
         rec.current_revision = good_rev;
+        if previous_node.is_some() {
+            rec.preferred_node = previous_node;
+        }
         rec.updated_at_ms = Utc::now().timestamp_millis();
         let summary = load_summary(rec, &self.store, self.cfg.allow_loopback_urls_for_tests)?;
         rec.preferred_node = summary.preferred_node.clone();

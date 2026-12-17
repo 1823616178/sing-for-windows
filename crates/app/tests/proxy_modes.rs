@@ -66,6 +66,11 @@ async fn local_proxy_connect_live_routing_and_system_proxy_lifecycle() {
         DEFAULT_LOCAL_PROXY_PORT
     );
     assert!(initial.preferences.auto_set_system_proxy);
+    let mut legacy = serde_json::to_value(&initial.preferences).unwrap();
+    legacy.as_object_mut().unwrap().remove("auto_apply_config");
+    let migrated: UserPreferences = serde_json::from_value(legacy).unwrap();
+    assert!(migrated.auto_apply_config);
+    assert!(!migrated.auto_reconnect);
     assert!(initial.capabilities.supports_local_proxy);
 
     svc.connect(id, 1).await.unwrap();
@@ -75,6 +80,7 @@ async fn local_proxy_connect_live_routing_and_system_proxy_lifecycle() {
     assert_eq!(snap.active_proxy_mode, Some(ProxyMode::LocalProxy));
     assert_eq!(snap.active_routing_mode, Some(LocalProxyRoutingMode::Rule));
     assert_eq!(snap.active_local_proxy_port, Some(DEFAULT_LOCAL_PROXY_PORT));
+    assert_eq!(snap.active_bypass_local_addresses, Some(true));
     assert!(snap.system_proxy_active);
     assert_eq!(
         *rt.current_proxy_mode.lock().unwrap(),
@@ -126,6 +132,7 @@ async fn local_proxy_connect_live_routing_and_system_proxy_lifecycle() {
     assert_eq!(stopped.active_proxy_mode, None);
     assert_eq!(stopped.active_routing_mode, None);
     assert_eq!(stopped.active_local_proxy_port, None);
+    assert_eq!(stopped.active_bypass_local_addresses, None);
     assert!(!stopped.system_proxy_active);
     assert!(stopped.preferences.auto_set_system_proxy);
 }
@@ -224,6 +231,7 @@ async fn preferences_port_validation_and_persistence() {
             proxy_mode: ProxyMode::LocalProxy,
             local_proxy_routing_mode: LocalProxyRoutingMode::Global,
             local_proxy_port: 10809,
+            auto_apply_config: false,
             auto_set_system_proxy: false,
             bypass_local_addresses: false,
             ..Default::default()
@@ -240,6 +248,7 @@ async fn preferences_port_validation_and_persistence() {
         LocalProxyRoutingMode::Global
     );
     assert_eq!(reloaded.local_proxy_port, 10809);
+    assert!(!reloaded.auto_apply_config);
     assert!(!reloaded.auto_set_system_proxy);
     assert!(!reloaded.bypass_local_addresses);
 }

@@ -123,7 +123,7 @@ class ProfilesPage extends StatelessWidget {
               OrbitBanner(
                 tone: OrbitBannerTone.notice,
                 message:
-                    '当前连接仍使用 v${snap.runningProfile!.revision}，已保存的 v${active.revision} 将在下次连接时生效。',
+                    '当前连接仍使用 v${snap.runningProfile!.revision}，已保存 v${active.revision}，${controller.configApplyNotice}。',
               ),
             ],
           ],

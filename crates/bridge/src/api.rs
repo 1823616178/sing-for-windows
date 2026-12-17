@@ -374,9 +374,15 @@ pub async fn activate_profile(
     serialize_ok(&snap)
 }
 
-pub async fn rollback_profile(profile_id: String) -> Result<String, String> {
+pub async fn rollback_profile(
+    profile_id: String,
+    expected_revision: Option<u64>,
+    previous_node: Option<String>,
+) -> Result<String, String> {
     let svc = get_service()?;
-    let summary = svc.rollback_profile(profile_id).map_err(serialize_err)?;
+    let summary = svc
+        .rollback_profile_checked(profile_id, expected_revision, previous_node)
+        .map_err(serialize_err)?;
     serialize_ok(&summary)
 }
 

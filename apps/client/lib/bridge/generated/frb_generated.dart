@@ -239,7 +239,11 @@ abstract class ChengliuRustLibApi extends BaseApi {
 
   Future<String> crateApiResyncSession();
 
-  Future<String> crateApiRollbackProfile({required String profileId});
+  Future<String> crateApiRollbackProfile({
+    required String profileId,
+    BigInt? expectedRevision,
+    String? previousNode,
+  });
 
   Future<String> crateApiSavePreviewOnly({
     required String previewId,
@@ -1640,12 +1644,18 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
       const TaskConstMeta(debugName: "resync_session", argNames: []);
 
   @override
-  Future<String> crateApiRollbackProfile({required String profileId}) {
+  Future<String> crateApiRollbackProfile({
+    required String profileId,
+    BigInt? expectedRevision,
+    String? previousNode,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(profileId, serializer);
+          sse_encode_opt_box_autoadd_u_64(expectedRevision, serializer);
+          sse_encode_opt_String(previousNode, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1658,7 +1668,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiRollbackProfileConstMeta,
-        argValues: [profileId],
+        argValues: [profileId, expectedRevision, previousNode],
         apiImpl: this,
       ),
     );
@@ -1666,7 +1676,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
 
   TaskConstMeta get kCrateApiRollbackProfileConstMeta => const TaskConstMeta(
     debugName: "rollback_profile",
-    argNames: ["profileId"],
+    argNames: ["profileId", "expectedRevision", "previousNode"],
   );
 
   @override
