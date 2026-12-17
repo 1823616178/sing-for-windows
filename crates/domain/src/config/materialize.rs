@@ -52,18 +52,16 @@ pub fn materialize_runtime_config(
     let mut root = analyzed.root.clone();
     let mut stripped_fields = Vec::new();
 
-    // 1. Ensure log never writes to disk (SSD-friendly) and clamp verbose levels to warn.
+    // 1. Ensure log never writes to disk (SSD-friendly) while preserving the configured
+    // level so the helper can surface complete kernel output. Output is always captured
+    // from the child's stdout/stderr pipe instead of an arbitrary user-supplied path.
     let log_entry = root
         .entry("log".to_string())
         .or_insert_with(|| Value::Object(Map::new()));
     if let Value::Object(log_obj) = log_entry {
         log_obj.remove("output");
-        let verbose = matches!(
-            log_obj.get("level").and_then(Value::as_str),
-            None | Some("trace" | "debug" | "info")
-        );
-        if verbose {
-            log_obj.insert("level".to_string(), Value::String("warn".to_string()));
+        if log_obj.get("level").and_then(Value::as_str).is_none() {
+            log_obj.insert("level".to_string(), Value::String("info".to_string()));
         }
     }
 
@@ -116,6 +114,12 @@ pub fn materialize_runtime_config(
                         for (i, item) in inbounds.iter_mut().enumerate() {
                             if let Value::Object(obj) = item {
                                 if obj.get("type").and_then(Value::as_str) == Some("tun") {
+                                    if !obj.contains_key("stack") {
+                                        obj.insert(
+                                            "stack".to_string(),
+                                            Value::String("gvisor".to_string()),
+                                        );
+                                    }
                                     for &linux_key in LINUX_ONLY_TUN_FIELDS {
                                         if obj.remove(linux_key).is_some() {
                                             stripped_fields

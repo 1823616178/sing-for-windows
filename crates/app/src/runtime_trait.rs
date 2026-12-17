@@ -79,6 +79,7 @@ pub struct SessionStatusInfo {
     pub upload_bps: Option<u64>,
     pub elapsed_secs: u64,
     pub recent_logs: Vec<String>,
+    pub recent_log_lines: Vec<String>,
     pub recent_error_kinds: Vec<KernelErrorKind>,
     pub exit_code: Option<u32>,
 }
@@ -152,6 +153,11 @@ pub trait KernelRuntime: Send + Sync {
     fn tun_service_installed(&self) -> bool {
         false
     }
+
+    /// Async variant that keeps the blocking probe off the runtime worker threads.
+    async fn tun_service_installed_async(&self) -> bool {
+        self.tun_service_installed()
+    }
 }
 
 /// Production Windows runtime managing the short-lived elevated helper over a restricted Named Pipe.
@@ -189,6 +195,7 @@ impl WindowsKernelRuntime {
                 upload_bps,
                 elapsed_secs,
                 recent_logs,
+                recent_log_lines,
                 recent_error_kinds,
                 exit_code,
                 ..
@@ -204,6 +211,7 @@ impl WindowsKernelRuntime {
                 upload_bps,
                 elapsed_secs,
                 recent_logs,
+                recent_log_lines,
                 recent_error_kinds,
                 exit_code,
             }),
@@ -660,9 +668,8 @@ impl KernelRuntime for WindowsKernelRuntime {
                 let tun_ledger = PathBuf::from(pd).join("Chengliu").join("recovery.json");
                 if !matches!(tun_ledger.try_exists(), Ok(false)) {
                     let mut handled_via_service = false;
-                    if self.active_helper.lock().unwrap().is_none()
-                        && is_tun_service_available(&self.mode)
-                    {
+                    let service_ready = self.tun_service_installed_async().await;
+                    if self.active_helper.lock().unwrap().is_none() && service_ready {
                         let mode = self.mode.clone();
                         let svc_res = tokio::task::spawn_blocking(move || {
                             let sid = format!("svc-rec-{}", uuid::Uuid::new_v4().simple());
@@ -761,7 +768,7 @@ impl KernelRuntime for WindowsKernelRuntime {
                 let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
                 let tun_ledger = PathBuf::from(pd).join("Chengliu").join("recovery.json");
                 if !matches!(tun_ledger.try_exists(), Ok(false)) {
-                    let service_ready = is_tun_service_available(&self.mode);
+                    let service_ready = self.tun_service_installed_async().await;
                     // A new ledger may appear after the UI last inspected recovery.
                     // Without the verified TUN service, report it first so a plain recheck
                     // never unexpectedly raises UAC.
@@ -808,6 +815,13 @@ impl KernelRuntime for WindowsKernelRuntime {
 
     fn tun_service_installed(&self) -> bool {
         is_tun_service_available(&self.mode)
+    }
+
+    async fn tun_service_installed_async(&self) -> bool {
+        let mode = self.mode.clone();
+        tokio::task::spawn_blocking(move || is_tun_service_available(&mode))
+            .await
+            .unwrap_or(false)
     }
 }
 
@@ -1044,6 +1058,7 @@ impl KernelRuntime for FakeKernelRuntime {
             },
             elapsed_secs: 5,
             recent_logs: Vec::new(),
+            recent_log_lines: Vec::new(),
             recent_error_kinds: Vec::new(),
             exit_code: None,
         })

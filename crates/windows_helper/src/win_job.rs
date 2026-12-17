@@ -50,9 +50,16 @@ pub struct ManagedKernelProcess {
     reader_eof: Arc<(Mutex<bool>, Condvar)>,
 }
 
+/// Upper bound of retained kernel log lines kept in memory for the UI.
+const MAX_RETAINED_LOG_LINES: usize = 200;
+/// Per-line cap so a single pathological line cannot blow up the IPC frame budget.
+const MAX_RETAINED_LINE_CHARS: usize = 2_000;
+
 #[derive(Default)]
 struct KernelLogs {
     levels: VecDeque<&'static str>,
+    /// ANSI-stripped, redacted kernel output lines retained for display.
+    lines: VecDeque<String>,
     error_kinds: VecDeque<KernelErrorKind>,
     startup_error_kinds: BTreeSet<KernelErrorKind>,
     slow_task: Option<SlowStartupTask>,
@@ -74,6 +81,46 @@ fn strip_ansi(line: &str) -> String {
         }
     }
     out
+}
+
+const MAX_KERNEL_LINE_BYTES: usize = 64 * 1024;
+
+fn read_kernel_lines<R: BufRead>(
+    mut reader: R,
+    mut on_line: impl FnMut(&str),
+) -> std::io::Result<()> {
+    let mut line = Vec::with_capacity(1024);
+    'lines: loop {
+        loop {
+            let (chunk_len, has_newline) = {
+                let available = reader.fill_buf()?;
+                if available.is_empty() {
+                    if !line.is_empty() {
+                        on_line(String::from_utf8_lossy(&line).as_ref());
+                    }
+                    return Ok(());
+                }
+                let newline = available.iter().position(|byte| *byte == b'\n');
+                let chunk_len = newline.map_or(available.len(), |index| index + 1);
+                let remaining = MAX_KERNEL_LINE_BYTES.saturating_sub(line.len());
+                let copy_len = remaining.min(chunk_len);
+                line.extend_from_slice(&available[..copy_len]);
+                (chunk_len, newline.is_some())
+            };
+            reader.consume(chunk_len);
+            if has_newline {
+                if line.last() == Some(&b'\n') {
+                    line.pop();
+                    if line.last() == Some(&b'\r') {
+                        line.pop();
+                    }
+                }
+                on_line(String::from_utf8_lossy(&line).as_ref());
+                line.clear();
+                continue 'lines;
+            }
+        }
+    }
 }
 
 pub fn classify_kernel_error_line(clean_line: &str) -> KernelErrorKind {
@@ -229,6 +276,18 @@ impl KernelLogs {
             self.levels.pop_front();
         }
         self.levels.push_back(level);
+
+        // Retain the full (redacted) line so the UI can show complete kernel output
+        // instead of only aggregated level markers.
+        if self.lines.len() >= MAX_RETAINED_LOG_LINES {
+            self.lines.pop_front();
+        }
+        let redacted = chengliu_domain::redact_text(trimmed);
+        let mut line_text: String = redacted.chars().take(MAX_RETAINED_LINE_CHARS).collect();
+        if line_text.chars().count() < redacted.chars().count() {
+            line_text.push('…');
+        }
+        self.lines.push_back(line_text);
     }
 }
 
@@ -381,12 +440,11 @@ impl ManagedKernelProcess {
             let raw_read = read_pipe.0 as usize;
             std::thread::spawn(move || {
                 let file = File::from_raw_handle(raw_read as *mut std::ffi::c_void);
-                let reader = BufReader::new(file);
-                for line in reader.lines().map_while(Result::ok) {
+                let _ = read_kernel_lines(BufReader::new(file), |line| {
                     if let Ok(mut guard) = logs_bg.lock() {
-                        guard.record(&line);
+                        guard.record(line);
                     }
-                }
+                });
                 let (lock, cvar) = &*reader_eof_bg;
                 if let Ok(mut done) = lock.lock() {
                     *done = true;
@@ -473,6 +531,15 @@ impl ManagedKernelProcess {
     pub fn drain_logs(&self) -> Vec<String> {
         if let Ok(mut guard) = self.logs.lock() {
             guard.levels.drain(..).map(str::to_owned).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Drain the retained (ANSI-stripped, redacted) full kernel output lines.
+    pub fn drain_log_lines(&self) -> Vec<String> {
+        if let Ok(mut guard) = self.logs.lock() {
+            guard.lines.drain(..).collect()
         } else {
             Vec::new()
         }
@@ -604,5 +671,25 @@ mod tests {
             classify_exit_code(0xC000_0005),
             Some(KernelErrorKind::ProcessCrash)
         );
+    }
+
+    #[test]
+    fn invalid_utf8_does_not_stop_following_kernel_lines() {
+        let bytes = b"ERROR before\nERROR \xB2\xE2\xCA\xD4\nERROR after\n";
+        let mut logs = KernelLogs::default();
+        read_kernel_lines(BufReader::new(&bytes[..]), |line| logs.record(line)).unwrap();
+        assert_eq!(logs.levels, ["ERROR"; 3]);
+    }
+
+    #[test]
+    fn oversized_line_is_bounded_and_following_line_survives() {
+        let mut bytes = b"INFO ".to_vec();
+        bytes.extend(vec![b'a'; MAX_KERNEL_LINE_BYTES + 1024]);
+        bytes.extend(b"\nERROR after\n");
+        let mut lines = Vec::new();
+        read_kernel_lines(BufReader::new(&bytes[..]), |line| lines.push(line.len())).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0] <= MAX_KERNEL_LINE_BYTES);
+        assert_eq!(lines[1], "ERROR after".len());
     }
 }

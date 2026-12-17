@@ -511,7 +511,7 @@ impl AppService {
         } else {
             self.runtime.verify_recovery(allow_elevation).await?
         };
-        let service_installed = self.runtime.tun_service_installed();
+        let service_installed = self.runtime.tun_service_installed_async().await;
         {
             let mut inner = self.inner.lock().unwrap();
             inner.tun_service_installed = service_installed;

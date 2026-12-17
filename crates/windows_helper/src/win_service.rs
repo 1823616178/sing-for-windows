@@ -1,8 +1,9 @@
 use crate::session::HelperController;
 use crate::win_job::ensure_hidden_console_for_ctrl_break;
 use crate::win_sec::{
-    harden_dll_search, reject_reparse_points, to_wide_null, verify_service_pipe_client,
-    OwnedSecurityDescriptor, TUN_SERVICE_PIPE_SDDL, TUN_SERVICE_SDDL,
+    current_user_sid_string, harden_dll_search, harden_protected_directory, reject_reparse_points,
+    to_wide_null, verify_service_pipe_client, OwnedSecurityDescriptor, TUN_SERVICE_PIPE_SDDL,
+    TUN_SERVICE_SDDL,
 };
 use chengliu_contract::{
     encode_ipc_frame, validate_ipc_frame_len, AppError, ErrorCode, ErrorStage, HelperRequest,
@@ -23,6 +24,10 @@ use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, HANDLE, NO_ERROR};
 use windows::Win32::Security::{DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::WRITE_DAC;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD,
+    REG_VALUE_TYPE,
+};
 use windows::Win32::System::Services::{
     ChangeServiceConfig2W, CloseServiceHandle, OpenSCManagerW, OpenServiceW,
     RegisterServiceCtrlHandlerExW, SetServiceObjectSecurity, SetServiceStatus,
@@ -138,7 +143,10 @@ pub fn configure_service_acl() -> Result<(), AppError> {
             )
         })?;
     }
-    Ok(())
+
+    // Secure the elevated runtime root at install time so no later session inherits
+    // a permissive ACL. The helper re-verifies this on every start.
+    harden_protected_directory(&HelperController::default_protected_root())
 }
 
 /// Entrypoint when launched by Windows SCM (`chengliu-helper.exe --service`).
@@ -281,7 +289,63 @@ fn sha256_path_bytes(path: &Path) -> Result<[u8; 32], AppError> {
     Ok(hash.finalize().into())
 }
 
+/// LocalSystem SID string. The service normally runs under this account because TUN
+/// needs to create the Wintun adapter, rewrite routes/DNS and write HKLM NRPT policy.
+const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
+
+/// HKLM key holding the administrator-only force-start override.
+const CHENGLIU_REGISTRY_KEY: &str = r"SOFTWAREChengliu";
+/// REG_DWORD value that lets the service start under a non-LocalSystem account.
+const FORCE_START_VALUE: &str = "AllowNonSystemServiceAccount";
+
+/// Read the administrator-only force-start override from HKLM.
+///
+/// Writing HKLM requires administrative rights, so an unprivileged local process cannot
+/// flip this to bypass the identity check. Absent or unreadable values mean "not forced".
+fn force_start_enabled() -> bool {
+    let subkey_w = to_wide_null(OsStr::new(CHENGLIU_REGISTRY_KEY));
+    let value_w = to_wide_null(OsStr::new(FORCE_START_VALUE));
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey_w.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut key,
+        ) != windows::Win32::Foundation::ERROR_SUCCESS
+        {
+            return false;
+        }
+        let mut value_type = REG_VALUE_TYPE::default();
+        let mut data = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let status = RegQueryValueExW(
+            key,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            Some(&mut value_type),
+            Some((&mut data as *mut u32).cast()),
+            Some(&mut size),
+        );
+        let _ = RegCloseKey(key);
+        status == windows::Win32::Foundation::ERROR_SUCCESS
+            && value_type == REG_DWORD
+            && size == std::mem::size_of::<u32>() as u32
+            && data != 0
+    }
+}
 fn build_production_service_config() -> Result<ServicePipeConfig, AppError> {
+    // Refuse an unexpected service identity unless an administrator explicitly forced
+    // start via HKLM. TUN may then fail later on missing rights, but the operator opted in.
+    if current_user_sid_string().as_deref() != Ok(LOCAL_SYSTEM_SID) && !force_start_enabled() {
+        return Err(AppError::new(
+            ErrorCode::ElevationFailed,
+            ErrorStage::Privilege,
+            r"澄流 TUN 服务必须以 LocalSystem 身份运行；如需强制启动，请以管理员身份写入 HKLM\SOFTWARE\Chengliu\AllowNonSystemServiceAccount = 1",
+        ));
+    }
+
     let self_exe = std::env::current_exe().map_err(|_| {
         AppError::new(
             ErrorCode::CoreIntegrityFailed,
@@ -345,6 +409,8 @@ pub async fn run_service_pipe_loop(
 ) -> Result<(), AppError> {
     let mut controller = HelperController::new_tun_service(cfg.protected_root)?;
     let mut server = create_async_service_pipe(&cfg.pipe_name)?;
+    // Consecutive authentication failures from any local process; reset on success.
+    let mut auth_failures = 0u32;
 
     loop {
         if *shutdown.borrow() {
@@ -381,6 +447,8 @@ pub async fn run_service_pipe_loop(
         ) {
             let _ = write_async_frame(&mut server, &HelperResponse::Error { error: e }).await;
             let _ = server.disconnect();
+            auth_failures = auth_failures.saturating_add(1);
+            tokio::time::sleep(auth_backoff(auth_failures)).await;
             continue;
         }
 
@@ -410,8 +478,11 @@ pub async fn run_service_pipe_loop(
 
         if !handshake_ok {
             let _ = server.disconnect();
+            auth_failures = auth_failures.saturating_add(1);
+            tokio::time::sleep(auth_backoff(auth_failures)).await;
             continue;
         }
+        auth_failures = 0;
 
         // Serve commands for this authenticated client until disconnect, StopSession, or SCM shutdown.
         let mut stop_service = false;
@@ -455,6 +526,12 @@ pub async fn run_service_pipe_loop(
     Ok(())
 }
 
+/// Bounded backoff after consecutive failed pipe authentications, so a local process
+/// cannot spin the single-instance pipe at full speed.
+fn auth_backoff(failures: u32) -> Duration {
+    let capped = failures.min(5);
+    Duration::from_millis(50u64 << capped)
+}
 async fn read_async_frame(pipe: &mut NamedPipeServer) -> Result<HelperRequest, AppError> {
     let len = pipe.read_u32_le().await.map_err(|_| {
         AppError::new(

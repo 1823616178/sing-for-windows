@@ -64,7 +64,7 @@ pub fn launch_helper(
 pub fn is_tun_service_available(mode: &HelperLaunchMode) -> bool {
     match mode {
         HelperLaunchMode::ElevatedUac { helper_exe } => {
-            crate::service_client::probe_verified_tun_service(helper_exe)
+            crate::service_client::probe_verified_tun_service_cached(helper_exe)
         }
         HelperLaunchMode::DirectForTests { .. } => false,
     }

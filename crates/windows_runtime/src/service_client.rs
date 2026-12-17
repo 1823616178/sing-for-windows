@@ -6,6 +6,7 @@ use chengliu_windows_helper::win_sec::{
 };
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
@@ -134,6 +135,32 @@ pub fn probe_verified_tun_service(helper_exe: &Path) -> bool {
     service_matches_helper_exe(svc.0, helper_exe)
 }
 
+/// Short-lived cache for the non-destructive availability probe.
+///
+/// The probe hashes the whole helper binary and queries the SCM, which is too
+/// expensive to repeat on every snapshot. Every connection still re-verifies the
+/// digest and service configuration in `connect_verified_tun_service`, so a stale
+/// cache entry can only cause a needless UAC fallback, never an unverified session.
+const PROBE_CACHE_TTL: Duration = Duration::from_secs(5);
+
+static PROBE_CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+
+/// Cached variant of [`probe_verified_tun_service`] for UI and recovery hints.
+pub fn probe_verified_tun_service_cached(helper_exe: &Path) -> bool {
+    let cell = PROBE_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cell.lock() {
+        if let Some((checked_at, result)) = *guard {
+            if checked_at.elapsed() < PROBE_CACHE_TTL {
+                return result;
+            }
+        }
+    }
+    let result = probe_verified_tun_service(helper_exe);
+    if let Ok(mut guard) = cell.lock() {
+        *guard = Some((Instant::now(), result));
+    }
+    result
+}
 /// Start (if needed) and connect to the verified on-demand `ChengliuTunService`.
 /// Returns `Ok(None)` when the service is unavailable, mismatched, disabled, or
 /// lacks start permission so the caller can cleanly fall back to on-demand UAC.

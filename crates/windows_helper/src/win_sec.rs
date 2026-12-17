@@ -4,15 +4,25 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, FreeLibrary, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+    CloseHandle, ERROR_SUCCESS, FreeLibrary, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LUID, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    GetNamedSecurityInfoW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSECURITY_DESCRIPTOR,
-    SECURITY_ATTRIBUTES, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel,
-    TokenUser,
+    AclSizeInformation, AdjustTokenPrivileges, CreateWellKnownSid, GetAce, GetAclInformation,
+    GetSecurityDescriptorDacl, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
+    IsWellKnownSid, LookupPrivilegeValueW, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES,
+    TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenIntegrityLevel, TokenUser,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
+    LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
+    SE_PRIVILEGE_ENABLED, SE_TAKE_OWNERSHIP_NAME, WELL_KNOWN_SID_TYPE,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateDirectoryW, FILE_APPEND_DATA, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE, GetFileAttributesW,
@@ -348,103 +358,125 @@ pub fn normalize_windows_path(path: &Path) -> String {
     stripped.to_ascii_lowercase()
 }
 
+/// An opened client process handle used for all identity checks.
+///
+/// Holding one handle for the whole verification closes the PID-reuse window that
+/// exists when a PID is re-resolved separately for each query.
+pub struct ClientProcessHandle(HANDLE);
+
+impl ClientProcessHandle {
+    /// Open the process behind the given PID for limited query access.
+    pub fn open(pid: u32) -> Result<Self, AppError> {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+            .map_err(|_| {
+                AppError::new(
+                    ErrorCode::IpcAuthFailed,
+                    ErrorStage::Privilege,
+                    "无法打开对端进程句柄进行身份核验",
+                )
+            })?;
+        Ok(Self(handle))
+    }
+
+    /// Full Win32 executable path of this process.
+    pub fn image_path(&self) -> Result<PathBuf, AppError> {
+        unsafe {
+            let mut buf = vec![0u16; 1024];
+            let mut size = buf.len() as u32;
+            QueryFullProcessImageNameW(
+                self.0,
+                PROCESS_NAME_FORMAT(0),
+                PWSTR(buf.as_mut_ptr()),
+                &mut size,
+            )
+            .map_err(|_| {
+                AppError::new(
+                    ErrorCode::IpcAuthFailed,
+                    ErrorStage::Privilege,
+                    "无法读取对端进程镜像路径",
+                )
+            })?;
+            Ok(PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
+        }
+    }
+
+    /// Mandatory Integrity Level RID of this process (e.g. 0x2000 = Medium).
+    pub fn integrity_rid(&self) -> Result<u32, AppError> {
+        unsafe {
+            let mut token = HANDLE::default();
+            OpenProcessToken(self.0, TOKEN_QUERY, &mut token).map_err(|_| {
+                AppError::new(
+                    ErrorCode::IpcAuthFailed,
+                    ErrorStage::Privilege,
+                    "无法打开对端进程令牌",
+                )
+            })?;
+
+            let mut needed = 0u32;
+            let _ = GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed);
+            if needed == 0 {
+                let _ = CloseHandle(token);
+                return Err(AppError::new(
+                    ErrorCode::IpcAuthFailed,
+                    ErrorStage::Privilege,
+                    "无法获取进程完整性令牌大小",
+                ));
+            }
+            let mut buf = vec![0u8; needed as usize];
+            let ok = GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                Some(buf.as_mut_ptr().cast()),
+                needed,
+                &mut needed,
+            );
+            let _ = CloseHandle(token);
+            ok.map_err(|_| {
+                AppError::new(
+                    ErrorCode::IpcAuthFailed,
+                    ErrorStage::Privilege,
+                    "无法读取进程完整性级别",
+                )
+            })?;
+
+            let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+            let count_ptr = GetSidSubAuthorityCount(label.Label.Sid);
+            if count_ptr.is_null() || *count_ptr == 0 {
+                return Err(AppError::new(
+                    ErrorCode::IpcAuthFailed,
+                    ErrorStage::Privilege,
+                    "进程完整性 SID 无效",
+                ));
+            }
+            let rid_ptr = GetSidSubAuthority(label.Label.Sid, (*count_ptr - 1) as u32);
+            if rid_ptr.is_null() {
+                return Err(AppError::new(
+                    ErrorCode::IpcAuthFailed,
+                    ErrorStage::Privilege,
+                    "无法读取进程完整性 RID",
+                ));
+            }
+            Ok(*rid_ptr)
+        }
+    }
+}
+
+impl Drop for ClientProcessHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 /// Query the full Win32 executable path of a running process by PID.
 pub fn query_process_image_path(pid: u32) -> Result<PathBuf, AppError> {
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(|_| {
-            AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "无法打开对端进程句柄进行身份核验",
-            )
-        })?;
-        let mut buf = vec![0u16; 1024];
-        let mut size = buf.len() as u32;
-        let res = QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_FORMAT(0),
-            PWSTR(buf.as_mut_ptr()),
-            &mut size,
-        );
-        let _ = CloseHandle(handle);
-        res.map_err(|_| {
-            AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "无法读取对端进程镜像路径",
-            )
-        })?;
-        Ok(PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
-    }
+    ClientProcessHandle::open(pid)?.image_path()
 }
 
 /// Query the Mandatory Integrity Level RID of a running process (e.g. 0x2000 = Medium).
 pub fn query_process_integrity_rid(pid: u32) -> Result<u32, AppError> {
-    unsafe {
-        let proc_h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(|_| {
-            AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "无法查询对端进程完整性级别",
-            )
-        })?;
-        let mut token = HANDLE::default();
-        let tok_res = OpenProcessToken(proc_h, TOKEN_QUERY, &mut token);
-        let _ = CloseHandle(proc_h);
-        tok_res.map_err(|_| {
-            AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "无法打开对端进程令牌",
-            )
-        })?;
-
-        let mut needed = 0u32;
-        let _ = GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed);
-        if needed == 0 {
-            let _ = CloseHandle(token);
-            return Err(AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "无法获取进程完整性令牌大小",
-            ));
-        }
-        let mut buf = vec![0u8; needed as usize];
-        let ok = GetTokenInformation(
-            token,
-            TokenIntegrityLevel,
-            Some(buf.as_mut_ptr().cast()),
-            needed,
-            &mut needed,
-        );
-        let _ = CloseHandle(token);
-        ok.map_err(|_| {
-            AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "无法读取进程完整性级别",
-            )
-        })?;
-
-        let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
-        let count_ptr = GetSidSubAuthorityCount(label.Label.Sid);
-        if count_ptr.is_null() || *count_ptr == 0 {
-            return Err(AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "进程完整性 SID 无效",
-            ));
-        }
-        let rid_ptr = GetSidSubAuthority(label.Label.Sid, (*count_ptr - 1) as u32);
-        if rid_ptr.is_null() {
-            return Err(AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "无法读取进程完整性 RID",
-            ));
-        }
-        Ok(*rid_ptr)
-    }
+    ClientProcessHandle::open(pid)?.integrity_rid()
 }
 
 /// Read the embedded `CHENGLIU_HELPER_SHA256` RCDATA resource from a PE executable
@@ -517,7 +549,11 @@ pub fn verify_service_pipe_client(
         ));
     }
 
-    let integrity = query_process_integrity_rid(client_pid)?;
+    // Resolve the PID once and keep a single handle for every following check so a
+    // PID reused between queries cannot be substituted mid-verification.
+    let client = ClientProcessHandle::open(client_pid)?;
+
+    let integrity = client.integrity_rid()?;
     if integrity < SECURITY_MANDATORY_MEDIUM_RID {
         return Err(AppError::new(
             ErrorCode::IpcAuthFailed,
@@ -526,7 +562,7 @@ pub fn verify_service_pipe_client(
         ));
     }
 
-    let actual_exe = query_process_image_path(client_pid)?;
+    let actual_exe = client.image_path()?;
     reject_reparse_points(&actual_exe)?;
     reject_reparse_points(allowed_client_exe)?;
     if normalize_windows_path(&actual_exe) != normalize_windows_path(allowed_client_exe) {
@@ -557,6 +593,202 @@ pub fn verify_service_pipe_client(
     Ok(client_pid)
 }
 
+/// Protected DACL for the elevated runtime directory under %ProgramData%:
+/// only SYSTEM and Built-in Administrators may write. Inheritance is blocked so a
+/// pre-created directory with a permissive inherited ACL cannot stay writable.
+pub const PROTECTED_ROOT_SDDL: &str = "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)";
+
+/// Access bits that would let a non-privileged principal tamper with protected state.
+const UNSAFE_WRITE_MASK: u32 = FILE_WRITE_DATA.0
+    | FILE_APPEND_DATA.0
+    | WRITE_DAC.0
+    | WRITE_OWNER.0
+    | 0x0001_0000 // DELETE
+    | 0x0000_0080 // FILE_DELETE_CHILD
+    | 0x4000_0000 // GENERIC_WRITE
+    | 0x1000_0000; // GENERIC_ALL
+
+fn protected_root_error() -> AppError {
+    AppError::new(
+        ErrorCode::CoreIntegrityFailed,
+        ErrorStage::Privilege,
+        "受保护运行目录的访问控制不安全，拒绝使用",
+    )
+}
+
+/// Report whether the current process token is elevated (full administrator token).
+pub fn is_process_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut needed = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut needed,
+        );
+        let _ = CloseHandle(token);
+        ok.is_ok() && elevation.TokenIsElevated != 0
+    }
+}
+/// Enable SeTakeOwnershipPrivilege so an elevated helper can repair ownership of a
+/// directory that a non-privileged user created before the service existed.
+unsafe fn enable_take_ownership() {
+    let mut token = HANDLE::default();
+    if OpenProcessToken(
+        GetCurrentProcess(),
+        TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES,
+        &mut token,
+    )
+    .is_err()
+    {
+        return;
+    }
+    let mut luid = LUID::default();
+    if LookupPrivilegeValueW(PCWSTR::null(), SE_TAKE_OWNERSHIP_NAME, &mut luid).is_err() {
+        let _ = CloseHandle(token);
+        return;
+    }
+    let privileges = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES {
+            Luid: luid,
+            Attributes: SE_PRIVILEGE_ENABLED,
+        }],
+    };
+    let _ = AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None);
+    let _ = CloseHandle(token);
+}
+
+unsafe fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Result<PSID, AppError> {
+    let mut buf = [0u8; 68];
+    let mut size = buf.len() as u32;
+    let sid = PSID(buf.as_mut_ptr().cast());
+    CreateWellKnownSid(kind, None, Some(sid), &mut size).map_err(|_| protected_root_error())?;
+    Ok(sid)
+}
+
+/// Create (or re-secure) `path` with `PROTECTED_ROOT_SDDL` and SYSTEM ownership.
+/// Safe to call on an existing directory: it repairs a permissive inherited ACL
+/// instead of failing, then verifies the result.
+pub fn harden_protected_directory(path: &Path) -> Result<(), AppError> {
+    reject_reparse_points(path)?;
+    let wide = to_wide_null(path.as_os_str());
+
+    unsafe {
+        let sd = OwnedSecurityDescriptor::from_sddl(PROTECTED_ROOT_SDDL)?;
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.as_raw().0,
+            bInheritHandle: false.into(),
+        };
+        // Succeeds when absent; ERROR_ALREADY_EXISTS is expected on later runs.
+        let _ = CreateDirectoryW(PCWSTR(wide.as_ptr()), Some(&sa));
+
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut dacl_present = windows::core::BOOL::default();
+        let mut dacl_defaulted = windows::core::BOOL::default();
+        GetSecurityDescriptorDacl(sd.as_raw(), &mut dacl_present, &mut dacl, &mut dacl_defaulted)
+            .map_err(|_| protected_root_error())?;
+
+        enable_take_ownership();
+        let system_sid = well_known_sid(WinLocalSystemSid)?;
+        let status = SetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | PROTECTED_DACL_SECURITY_INFORMATION,
+            Some(system_sid),
+            None,
+            Some(dacl),
+            None,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(protected_root_error());
+        }
+    }
+
+    verify_protected_directory(path)
+}
+
+/// Reject a protected directory owned by, or writable by, a non-privileged principal.
+pub fn verify_protected_directory(path: &Path) -> Result<(), AppError> {
+    reject_reparse_points(path)?;
+    let wide = to_wide_null(path.as_os_str());
+
+    unsafe {
+        let mut owner = PSID::default();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let status = GetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            Some(&mut dacl),
+            None,
+            &mut sd,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(protected_root_error());
+        }
+
+        let result = (|| {
+            if !IsWellKnownSid(owner, WinLocalSystemSid).as_bool()
+                && !IsWellKnownSid(owner, WinBuiltinAdministratorsSid).as_bool()
+            {
+                return Err(protected_root_error());
+            }
+            // A NULL DACL grants everyone full access.
+            if dacl.is_null() {
+                return Err(protected_root_error());
+            }
+
+            let mut info = ACL_SIZE_INFORMATION::default();
+            GetAclInformation(
+                dacl,
+                (&mut info as *mut ACL_SIZE_INFORMATION).cast(),
+                std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+            .map_err(|_| protected_root_error())?;
+
+            for index in 0..info.AceCount {
+                let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+                GetAce(dacl, index, &mut ace).map_err(|_| protected_root_error())?;
+                if ace.is_null() {
+                    return Err(protected_root_error());
+                }
+                let header = &*(ace as *const ACE_HEADER);
+                // Only allow-entries grant access; deny entries are always safe.
+                if u32::from(header.AceType) != 0 {
+                    continue;
+                }
+                let allowed = &*(ace as *const ACCESS_ALLOWED_ACE);
+                if allowed.Mask & UNSAFE_WRITE_MASK == 0 {
+                    continue;
+                }
+                let sid = PSID((&allowed.SidStart as *const u32).cast_mut().cast());
+                if !IsWellKnownSid(sid, WinLocalSystemSid).as_bool()
+                    && !IsWellKnownSid(sid, WinBuiltinAdministratorsSid).as_bool()
+                {
+                    return Err(protected_root_error());
+                }
+            }
+            Ok(())
+        })();
+
+        let _ = LocalFree(Some(HLOCAL(sd.0.cast())));
+        result
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,6 +802,28 @@ mod tests {
         assert!(build_restricted_pipe_sddl("INVALID;DROP").is_err());
         assert!(OwnedSecurityDescriptor::from_sddl(TUN_SERVICE_SDDL).is_ok());
         assert!(OwnedSecurityDescriptor::from_sddl(TUN_SERVICE_PIPE_SDDL).is_ok());
+    }
+
+    #[test]
+    fn rejects_directory_owned_by_non_privileged_principal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loose");
+        std::fs::create_dir_all(&path).unwrap();
+        // A temp directory is owned by the current user with full control, so
+        // verification must refuse it: an attacker-owned root lets the owner
+        // rewrite the DACL at any time.
+        assert!(verify_protected_directory(&path).is_err());
+    }
+
+    #[test]
+    fn hardens_and_verifies_when_elevated() {
+        if !is_process_elevated() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("protected");
+        harden_protected_directory(&path).unwrap();
+        verify_protected_directory(&path).unwrap();
     }
 
     #[test]

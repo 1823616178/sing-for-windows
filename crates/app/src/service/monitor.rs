@@ -1,27 +1,10 @@
 use super::*;
-use chengliu_contract::KernelErrorKind;
-use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
-
-const KERNEL_INFO_COALESCE_WINDOW: Duration = Duration::from_secs(60);
-const KERNEL_INFO_FLUSH_THRESHOLD: usize = 200;
-const KERNEL_WARN_COALESCE_WINDOW: Duration = Duration::from_secs(15);
-const KERNEL_ERR_COALESCE_WINDOW: Duration = Duration::from_secs(10);
+use std::time::Duration;
 
 impl AppService {
     pub(super) async fn poll_active_session(self: Arc<Self>, session_id: String) {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-        // Coalesce high-frequency kernel stdout markers in RAM so routine chatter never floods
-        // the 500-entry ring buffer or wakes UI streams every second.
-        let mut pending_info = 0usize;
-        let mut pending_warn = 0usize;
-        let mut pending_err = 0usize;
-        let mut pending_err_kinds: BTreeMap<KernelErrorKind, usize> = BTreeMap::new();
-        let mut last_info_flush = Instant::now();
-        let mut last_warn_flush: Option<Instant> = None;
-        let mut last_err_flush: Option<Instant> = None;
 
         loop {
             interval.tick().await;
@@ -40,49 +23,17 @@ impl AppService {
 
             match self.runtime.poll_status(&session_id).await {
                 Ok(status) => {
-                    for marker in &status.recent_logs {
-                        match marker.as_str() {
-                            "ERROR" => pending_err += 1,
-                            "WARN" => pending_warn += 1,
-                            _ => pending_info += 1,
-                        }
-                    }
-                    for &kind in &status.recent_error_kinds {
-                        *pending_err_kinds.entry(kind).or_insert(0) += 1;
-                    }
-                    let tick_now = Instant::now();
-                    if pending_err > 0
-                        && (!status.alive
-                            || last_err_flush
-                                .is_none_or(|t| tick_now.duration_since(t) >= KERNEL_ERR_COALESCE_WINDOW))
-                    {
-                        let mut summary: Vec<(KernelErrorKind, usize)> =
-                            pending_err_kinds.iter().map(|(&k, &c)| (k, c)).collect();
-                        summary.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                        self.push_log(
-                            LogLevel::Error,
-                            Diagnostic::KernelErrors(pending_err, summary),
-                        );
-                        pending_err = 0;
-                        pending_err_kinds.clear();
-                        last_err_flush = Some(tick_now);
-                    }
-                    if pending_warn > 0
-                        && (!status.alive
-                            || last_warn_flush
-                                .is_none_or(|t| tick_now.duration_since(t) >= KERNEL_WARN_COALESCE_WINDOW))
-                    {
-                        self.push_log(LogLevel::Warn, Diagnostic::KernelWarnings(pending_warn));
-                        pending_warn = 0;
-                        last_warn_flush = Some(tick_now);
-                    }
-                    if pending_info > 0
-                        && (pending_info >= KERNEL_INFO_FLUSH_THRESHOLD
-                            || tick_now.duration_since(last_info_flush) >= KERNEL_INFO_COALESCE_WINDOW)
-                    {
-                        self.push_log(LogLevel::Info, Diagnostic::KernelEvents(pending_info));
-                        pending_info = 0;
-                        last_info_flush = tick_now;
+                    // Surface every complete kernel output line so the UI shows real
+                    // sing-box logs instead of only aggregated level counts.
+                    for line in &status.recent_log_lines {
+                        let level = if line.contains("ERROR") || line.contains("FATAL") {
+                            LogLevel::Error
+                        } else if line.contains("WARN") {
+                            LogLevel::Warn
+                        } else {
+                            LogLevel::Info
+                        };
+                        self.push_log(level, Diagnostic::KernelLine(line.clone()));
                     }
                     if !status.alive {
                         // Unexpected kernel exit!

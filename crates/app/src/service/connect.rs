@@ -52,10 +52,11 @@ impl AppService {
             (op_id, args)
         };
 
+        let service_ready = self.runtime.tun_service_installed_async().await;
         self.push_log(
             LogLevel::Info,
             match start_args.proxy_mode {
-                ProxyMode::Tun if self.runtime.tun_service_installed() => {
+                ProxyMode::Tun if service_ready => {
                     "开始准备连接会话并通过澄流 TUN 服务启动虚拟网卡"
                 }
                 ProxyMode::Tun => "开始准备连接会话并申请虚拟网卡权限",
@@ -200,7 +201,7 @@ impl AppService {
         let mode = args.proxy_mode;
 
         // Advance to AwaitingElevation only when TUN mode needs interactive UAC elevation.
-        if args.proxy_mode == ProxyMode::Tun && !self.runtime.tun_service_installed() {
+        if args.proxy_mode == ProxyMode::Tun && !self.runtime.tun_service_installed_async().await {
             {
                 let mut inner = self.inner.lock().unwrap();
                 if inner.coordinator.advance_to_elevation(&op_id).is_err() {

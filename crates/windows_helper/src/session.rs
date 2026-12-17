@@ -6,7 +6,7 @@ use crate::win_net::{
     NetworkBaseline, TunReadinessExpectation,
 };
 use crate::win_proxy::{AppliedSystemProxy, SystemProxyManager};
-use crate::win_sec::reject_reparse_points;
+use crate::win_sec::{harden_protected_directory, reject_reparse_points};
 use chengliu_contract::{
     AppError, ErrorCode, ErrorStage, HelperRequest, HelperResponse, LocalProxyRoutingMode,
     ProxyMode, RecoveryItem, StagedRuleFile, MIN_LOCAL_PROXY_PORT,
@@ -126,6 +126,12 @@ impl HelperController {
                 "无法创建受保护运行目录",
             )
         })?;
+        // The default root lives under %ProgramData%, where any local user can create
+        // directories. Repair and verify the ACL so a pre-created, writable directory
+        // can never receive plaintext session state written by the elevated helper.
+        if protected_root == Self::default_protected_root() {
+            harden_protected_directory(&protected_root)?;
+        }
         Ok(Self {
             protected_root,
             tun_only,
@@ -436,6 +442,7 @@ impl HelperController {
                     sess.process.wait_logs_drained(LOG_DRAIN_WAIT);
                 }
                 let logs = sess.process.drain_logs();
+                let log_lines = sess.process.drain_log_lines();
                 let mut error_kinds = sess.process.drain_error_kinds();
                 if let Some(code) = exit_code {
                     if let Some(kind) = crate::win_job::classify_exit_code(code) {
@@ -489,6 +496,7 @@ impl HelperController {
                     upload_bps: traffic_ok.then(|| sess.traffic.upload_bps.load(Ordering::SeqCst)),
                     elapsed_secs: sess.started_at.elapsed().as_secs(),
                     recent_logs: logs,
+                    recent_log_lines: log_lines,
                     recent_error_kinds: error_kinds,
                     exit_code,
                 })

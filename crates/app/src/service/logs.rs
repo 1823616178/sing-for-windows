@@ -14,9 +14,8 @@ pub(super) enum Diagnostic {
     Saved(u64),
     RolledBack(u64),
     Rules(u32, u32, bool),
-    KernelEvents(usize),
-    KernelWarnings(usize),
-    KernelErrors(usize, Vec<(KernelErrorKind, usize)>),
+    /// A single complete kernel output line, already redacted by the helper.
+    KernelLine(String),
     KernelExited(Option<u32>, Vec<KernelErrorKind>),
     UpdateAvailable,
     UpdateCheckFailed(ErrorCode),
@@ -48,20 +47,7 @@ impl Diagnostic {
                     "等待内核检查"
                 }
             ),
-            Self::KernelEvents(count) => format!("收到 {count} 条内核运行事件"),
-            Self::KernelWarnings(count) => format!("检测到 {count} 条内核警告事件"),
-            Self::KernelErrors(count, kinds) => {
-                if kinds.is_empty() {
-                    format!("检测到 {count} 条内核错误事件")
-                } else {
-                    let parts: Vec<String> = kinds
-                        .into_iter()
-                        .take(3)
-                        .map(|(k, c)| format!("{} {c}", describe_kernel_error_kind(k)))
-                        .collect();
-                    format!("检测到 {count} 条内核错误事件（{}）", parts.join("、"))
-                }
-            }
+            Self::KernelLine(line) => line,
             Self::KernelExited(exit_code, kinds) => {
                 let mut msg = "内核进程意外退出，正在核查并清理网络状态".to_string();
                 if let Some(code) = exit_code {

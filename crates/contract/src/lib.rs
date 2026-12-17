@@ -863,6 +863,9 @@ pub enum HelperResponse {
         upload_bps: Option<u64>,
         elapsed_secs: u64,
         recent_logs: Vec<String>,
+        /// Complete ANSI-stripped and redacted kernel output lines since the last poll.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recent_log_lines: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recent_error_kinds: Vec<KernelErrorKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
