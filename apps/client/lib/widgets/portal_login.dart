@@ -270,7 +270,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
           padding: const EdgeInsets.only(bottom: 12),
           child: OrbitTextField(
             label: '中心地址',
-            labelTrailing: InkWell(
+            labelTrailing: OrbitInkWell(
               onTap: _busy ? null : _probeServer,
               mouseCursor: _busy
                   ? SystemMouseCursors.basic
@@ -454,6 +454,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
           label: _register
               ? (_busy && !_probing ? '正在注册…' : '提交注册')
               : (_busy && !_probing ? '正在登录并获取配置…' : '登录并获取配置'),
+          loading: _busy && !_probing,
           onPressed: _busy ? null : _submit,
         ),
       ],

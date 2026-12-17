@@ -27,11 +27,11 @@ class _TitleBar extends StatelessWidget {
   final String? portalUser;
   final String? portalDisplayName;
   final bool portalBusy;
-  final VoidCallback? onPortalLogout;
-  final VoidCallback onOpenDrawer;
-  final VoidCallback onTapTab;
-  final VoidCallback onImport;
-  final VoidCallback? onCloseWindow;
+  final OrbitCallback? onPortalLogout;
+  final OrbitCallback onOpenDrawer;
+  final OrbitCallback onTapTab;
+  final OrbitCallback onImport;
+  final OrbitCallback? onCloseWindow;
 
   String _pageLabel(NavPage p) => switch (p) {
     NavPage.overview => '澄流',
@@ -53,7 +53,7 @@ class _TitleBar extends StatelessWidget {
           child: Row(
             children: [
               if (compact)
-                IconButton(
+                OrbitIconButton(
                   tooltip: '打开节点列表',
                   onPressed: onOpenDrawer,
                   icon: Icon(
@@ -93,7 +93,7 @@ class _TitleBar extends StatelessWidget {
               ),
               if (!compact && snap.profiles.isNotEmpty) ...[
                 Flexible(
-                  child: InkWell(
+                  child: OrbitInkWell(
                     onTap: onTapTab,
                     mouseCursor: SystemMouseCursors.click,
                     child: Container(
@@ -140,7 +140,7 @@ class _TitleBar extends StatelessWidget {
                     ),
                   ),
                 ),
-                IconButton(
+                OrbitIconButton(
                   tooltip: '添加配置',
                   onPressed: onImport,
                   icon: Icon(
@@ -224,13 +224,7 @@ class _TitleBar extends StatelessWidget {
             icon: LucideIcons.x,
             height: height,
             isClose: true,
-            onTap: () {
-              if (onCloseWindow != null) {
-                onCloseWindow!();
-              } else {
-                windowManager.close();
-              }
-            },
+            onTap: onCloseWindow ?? windowManager.close,
           ),
         ],
       ],
@@ -271,7 +265,7 @@ class _TitleBarAccount extends StatelessWidget {
   final String? userName;
   final String? displayName;
   final bool busy;
-  final VoidCallback? onLogout;
+  final OrbitCallback? onLogout;
 
   @override
   Widget build(BuildContext context) {
@@ -341,7 +335,7 @@ class _TitleBarLogoutBtn extends StatefulWidget {
   const _TitleBarLogoutBtn({required this.enabled, required this.onTap});
 
   final bool enabled;
-  final VoidCallback? onTap;
+  final OrbitCallback? onTap;
 
   @override
   State<_TitleBarLogoutBtn> createState() => _TitleBarLogoutBtnState();
@@ -352,7 +346,11 @@ class _TitleBarLogoutBtnState extends State<_TitleBarLogoutBtn> {
   bool _focused = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => OrbitAction(
+    builder: (run, busy) => _content(context, run, busy),
+  );
+
+  Widget _content(BuildContext context, OrbitRun run, bool busy) {
     final t = context.orbit;
     final enabled = widget.enabled;
     final fg = !enabled
@@ -383,13 +381,13 @@ class _TitleBarLogoutBtnState extends State<_TitleBarLogoutBtn> {
               ? <Type, Action<Intent>>{
                   ActivateIntent: CallbackAction<ActivateIntent>(
                     onInvoke: (_) {
-                      widget.onTap?.call();
+                      if (widget.onTap != null) run(widget.onTap!);
                       return null;
                     },
                   ),
                   ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
                     onInvoke: (_) {
-                      widget.onTap?.call();
+                      if (widget.onTap != null) run(widget.onTap!);
                       return null;
                     },
                   ),
@@ -401,7 +399,7 @@ class _TitleBarLogoutBtnState extends State<_TitleBarLogoutBtn> {
                 : SystemMouseCursors.basic,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: enabled ? widget.onTap : null,
+              onTap: enabled && !busy ? () => run(widget.onTap!) : null,
               child: AnimatedContainer(
                 duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
                 curve: OrbitMotion.out,
@@ -482,7 +480,7 @@ class _WinCaptionBtn extends StatefulWidget {
 
   final String tooltip;
   final IconData icon;
-  final VoidCallback onTap;
+  final OrbitCallback onTap;
   final double height;
   final bool isClose;
 
@@ -494,7 +492,12 @@ class _WinCaptionBtnState extends State<_WinCaptionBtn> {
   bool _hovered = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => OrbitAction(
+    round: true,
+    builder: (run, busy) => _content(context, run, busy),
+  );
+
+  Widget _content(BuildContext context, OrbitRun run, bool busy) {
     final t = context.orbit;
     return Tooltip(
       message: widget.tooltip,
@@ -504,7 +507,7 @@ class _WinCaptionBtnState extends State<_WinCaptionBtn> {
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
+          onTap: () => run(widget.onTap),
           child: Container(
             width: 40,
             height: widget.height,

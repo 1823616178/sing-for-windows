@@ -213,7 +213,7 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                       muted: update.status == UpdateCheckStatus.idle,
                     ),
                     const SizedBox(width: 6),
-                    IconButton(
+                    OrbitIconButton(
                       tooltip: '关闭',
                       onPressed: busy
                           ? null

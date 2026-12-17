@@ -13,7 +13,7 @@ class _DesktopNavRail extends StatelessWidget {
   final bool collapsed;
   final bool hasAppUpdate;
   final ValueChanged<NavPage> onSelectPage;
-  final VoidCallback onToggleCollapse;
+  final OrbitCallback onToggleCollapse;
 
   @override
   Widget build(BuildContext context) {
@@ -90,7 +90,7 @@ class _RailItem extends StatefulWidget {
   final IconData icon;
   final bool selected;
   final bool showBadge;
-  final VoidCallback onTap;
+  final OrbitCallback onTap;
 
   @override
   State<_RailItem> createState() => _RailItemState();
@@ -101,7 +101,10 @@ class _RailItemState extends State<_RailItem> {
   bool _focused = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      OrbitAction(builder: (run, busy) => _content(context, run, busy));
+
+  Widget _content(BuildContext context, OrbitRun run, bool busy) {
     final t = context.orbit;
     return Semantics(
       button: true,
@@ -138,7 +141,7 @@ class _RailItemState extends State<_RailItem> {
                 actions: <Type, Action<Intent>>{
                   ActivateIntent: CallbackAction<ActivateIntent>(
                     onInvoke: (_) {
-                      widget.onTap();
+                      run(widget.onTap);
                       return null;
                     },
                   ),
@@ -146,7 +149,7 @@ class _RailItemState extends State<_RailItem> {
                 child: MouseRegion(
                   cursor: SystemMouseCursors.click,
                   child: GestureDetector(
-                    onTap: widget.onTap,
+                    onTap: () => run(widget.onTap),
                     child: AnimatedContainer(
                       duration: OrbitMotion.durationOf(
                         context,

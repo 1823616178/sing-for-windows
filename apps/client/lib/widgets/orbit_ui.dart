@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../theme/orbit_theme.dart';
+import 'orbit_action.dart';
+
+export 'orbit_action.dart';
 
 class OrbitBox extends StatelessWidget {
   const OrbitBox({
@@ -49,11 +52,13 @@ class OrbitButton extends StatefulWidget {
     this.icon,
     this.style = OrbitButtonStyle.secondary,
     this.expand = false,
+    this.loading = false,
     this.compact = false,
   });
 
   final String label;
-  final VoidCallback? onPressed;
+  final OrbitCallback? onPressed;
+  final bool loading;
   final IconData? icon;
   final OrbitButtonStyle style;
   final bool expand;
@@ -69,55 +74,74 @@ class _OrbitButtonState extends State<OrbitButton> {
   bool _focused = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => OrbitAction(
+    loading: widget.loading,
+    inline: widget.icon != null,
+    color: widget.style == OrbitButtonStyle.primary
+        ? context.orbit.textOnAccent
+        : widget.style == OrbitButtonStyle.danger
+        ? context.orbit.error
+        : null,
+    builder: (run, busy) => _content(context, run, busy),
+  );
+
+  Widget _content(BuildContext context, OrbitRun run, bool busy) {
     final t = context.orbit;
-    final enabled = widget.onPressed != null;
+    final enabled = widget.onPressed != null && !busy;
+    void activate() {
+      final callback = widget.onPressed;
+      if (callback != null) run(callback);
+    }
+
     final reduced = OrbitMotion.reduced(context);
 
     Color bg;
     Color fg;
     Color border;
+    final interactive = enabled || busy;
     switch (widget.style) {
       case OrbitButtonStyle.primary:
-        bg = !enabled
+        bg = !interactive
             ? t.borderControl
             : (_hovered ? t.accentPrimaryHover : t.accentPrimary);
-        fg = !enabled ? t.textMuted : t.textOnAccent;
+        fg = !interactive ? t.textMuted : t.textOnAccent;
         border = _focused ? t.textPrimary : Colors.transparent;
       case OrbitButtonStyle.tinted:
-        bg = !enabled
+        bg = !interactive
             ? Colors.transparent
             : (_hovered
                   ? t.accentPrimary.withValues(alpha: 0.22)
                   : t.accentPrimarySoft);
-        fg = !enabled
+        fg = !interactive
             ? t.textDisabled
             : (_hovered ? t.accentPrimaryHover : t.accentPrimary);
-        border = !enabled
+        border = !interactive
             ? t.borderSubtle
             : (_focused
                   ? t.accentPrimary
                   : (_hovered ? t.accentPrimary : t.accentPrimaryRing));
       case OrbitButtonStyle.secondary:
-        bg = _hovered && enabled ? t.surface2 : Colors.transparent;
-        fg = !enabled
+        bg = _hovered && interactive ? t.surface2 : Colors.transparent;
+        fg = !interactive
             ? t.textDisabled
             : (_hovered ? t.textPrimary : t.textSecondary);
         border = _focused
             ? t.accentPrimary
-            : (_hovered && enabled ? t.accentPrimaryRing : t.borderControl);
+            : (_hovered && interactive ? t.accentPrimaryRing : t.borderControl);
       case OrbitButtonStyle.link:
-        bg = _hovered && enabled ? t.accentPrimarySoft : Colors.transparent;
-        fg = !enabled
+        bg = _hovered && interactive ? t.accentPrimarySoft : Colors.transparent;
+        fg = !interactive
             ? t.textDisabled
             : (_hovered ? t.accentPrimaryHover : t.accentPrimary);
         border = _focused ? t.accentPrimaryRing : Colors.transparent;
       case OrbitButtonStyle.danger:
-        bg = _hovered && enabled ? t.closeHover : Colors.transparent;
-        fg = !enabled ? t.textDisabled : (_hovered ? t.textPrimary : t.error);
+        bg = _hovered && interactive ? t.closeHover : Colors.transparent;
+        fg = !interactive
+            ? t.textDisabled
+            : (_hovered ? t.textPrimary : t.error);
         border = _focused
             ? t.error
-            : (_hovered && enabled
+            : (_hovered && interactive
                   ? t.closeHover
                   : t.error.withValues(alpha: 0.55));
     }
@@ -130,20 +154,20 @@ class _OrbitButtonState extends State<OrbitButton> {
       enabled: enabled,
       label: widget.label,
       child: FocusableActionDetector(
-        enabled: enabled,
+        enabled: enabled || busy,
         onShowHoverHighlight: (v) => setState(() => _hovered = v),
         onShowFocusHighlight: (v) => setState(() => _focused = v),
         actions: enabled
             ? <Type, Action<Intent>>{
                 ActivateIntent: CallbackAction<ActivateIntent>(
                   onInvoke: (_) {
-                    widget.onPressed?.call();
+                    activate();
                     return null;
                   },
                 ),
                 ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
                   onInvoke: (_) {
-                    widget.onPressed?.call();
+                    activate();
                     return null;
                   },
                 ),
@@ -154,13 +178,21 @@ class _OrbitButtonState extends State<OrbitButton> {
           onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
           onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
           onTapCancel: () => setState(() => _pressed = false),
-          onTap: widget.onPressed,
+          onTap: enabled ? activate : null,
           child: MouseRegion(
-            cursor: enabled
+            cursor: busy
+                ? SystemMouseCursors.progress
+                : enabled
                 ? SystemMouseCursors.click
                 : SystemMouseCursors.basic,
             child: AnimatedScale(
-              scale: (_pressed && !reduced) ? 0.965 : 1.0,
+              scale: reduced
+                  ? 1
+                  : _pressed
+                  ? .96
+                  : busy
+                  ? .985
+                  : 1,
               duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
               curve: OrbitMotion.out,
               child: AnimatedContainer(
@@ -174,17 +206,9 @@ class _OrbitButtonState extends State<OrbitButton> {
                 decoration: BoxDecoration(
                   color: bg,
                   borderRadius: BorderRadius.circular(5),
-                  border: Border.all(
-                    color: border,
-                    width: _focused ? 1.4 : 1,
-                  ),
+                  border: Border.all(color: border, width: _focused ? 1.4 : 1),
                   boxShadow: _focused
-                      ? [
-                          BoxShadow(
-                            color: t.accentPrimaryRing,
-                            blurRadius: 6,
-                          ),
-                        ]
+                      ? [BoxShadow(color: t.accentPrimaryRing, blurRadius: 6)]
                       : null,
                 ),
                 child: Row(
@@ -194,7 +218,20 @@ class _OrbitButtonState extends State<OrbitButton> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     if (widget.icon != null) ...[
-                      Icon(widget.icon, size: 15, color: fg),
+                      SizedBox.square(
+                        dimension: 15,
+                        child: AnimatedSwitcher(
+                          duration: OrbitMotion.durationOf(
+                            context,
+                            OrbitMotion.fast,
+                          ),
+                          switchInCurve: OrbitMotion.out,
+                          child:
+                              busy && ModalRoute.isCurrentOf(context) != false
+                              ? OrbitLoadingIndicator(color: fg, round: true)
+                              : Icon(widget.icon, size: 15, color: fg),
+                        ),
+                      ),
                       const SizedBox(width: 7),
                     ],
                     Flexible(
@@ -522,12 +559,15 @@ class OrbitSegmentedControl<T> extends StatelessWidget {
 
   final List<OrbitSegmentOption<T>> options;
   final T value;
-  final ValueChanged<T> onChanged;
+  final OrbitValueCallback<T> onChanged;
   final bool expand;
   final bool enabled;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      OrbitAction(builder: (run, busy) => _content(context, run, busy));
+
+  Widget _content(BuildContext context, OrbitRun run, bool busy) {
     final t = context.orbit;
     final items = options.map((opt) {
       final selected = opt.value == value;
@@ -535,7 +575,8 @@ class OrbitSegmentedControl<T> extends StatelessWidget {
         option: opt,
         selected: selected,
         enabled: enabled,
-        onTap: () => onChanged(opt.value),
+        busy: busy,
+        onTap: () => run(() => onChanged(opt.value)),
       );
     }).toList();
     return Container(
@@ -560,12 +601,14 @@ class _SegmentItem<T> extends StatefulWidget {
     required this.option,
     required this.selected,
     required this.enabled,
+    required this.busy,
     required this.onTap,
   });
 
   final OrbitSegmentOption<T> option;
   final bool selected;
   final bool enabled;
+  final bool busy;
   final VoidCallback onTap;
 
   @override
@@ -588,15 +631,21 @@ class _SegmentItemState<T> extends State<_SegmentItem<T>> {
     return Semantics(
       button: true,
       selected: active,
-      enabled: widget.enabled,
+      enabled: widget.enabled && !widget.busy,
       label: widget.option.label,
       child: FocusableActionDetector(
         enabled: widget.enabled,
         onShowHoverHighlight: (v) => setState(() => _hovered = v),
         onShowFocusHighlight: (v) => setState(() => _focused = v),
-        actions: widget.enabled
+        actions: widget.enabled && !widget.busy
             ? <Type, Action<Intent>>{
                 ActivateIntent: CallbackAction<ActivateIntent>(
+                  onInvoke: (_) {
+                    widget.onTap();
+                    return null;
+                  },
+                ),
+                ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
                   onInvoke: (_) {
                     widget.onTap();
                     return null;
@@ -605,12 +654,14 @@ class _SegmentItemState<T> extends State<_SegmentItem<T>> {
               }
             : const <Type, Action<Intent>>{},
         child: MouseRegion(
-          cursor: widget.enabled
+          cursor: widget.busy
+              ? SystemMouseCursors.progress
+              : widget.enabled
               ? SystemMouseCursors.click
               : SystemMouseCursors.basic,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: widget.enabled ? widget.onTap : null,
+            onTap: widget.enabled && !widget.busy ? widget.onTap : null,
             child: AnimatedContainer(
               duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
               curve: OrbitMotion.out,
@@ -679,7 +730,7 @@ class OrbitSwitch extends StatefulWidget {
   });
 
   final bool value;
-  final ValueChanged<bool>? onChanged;
+  final OrbitValueCallback<bool>? onChanged;
   final String? semanticLabel;
 
   @override
@@ -691,35 +742,42 @@ class _OrbitSwitchState extends State<OrbitSwitch> {
   bool _focused = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      OrbitAction(builder: (run, busy) => _content(context, run, busy));
+
+  Widget _content(BuildContext context, OrbitRun run, bool busy) {
     final t = context.orbit;
-    final enabled = widget.onChanged != null;
+    final enabled = widget.onChanged != null && !busy;
+    final interactive = enabled || busy;
+    void activate() {
+      final callback = widget.onChanged;
+      if (callback != null) run(() => callback(!widget.value));
+    }
+
     final on = widget.value;
     return Semantics(
       toggled: on,
       enabled: enabled,
       label: widget.semanticLabel,
       child: FocusableActionDetector(
-        enabled: enabled,
+        enabled: interactive,
         onShowHoverHighlight: (v) => setState(() => _hovered = v),
         onShowFocusHighlight: (v) => setState(() => _focused = v),
         actions: enabled
             ? <Type, Action<Intent>>{
                 ActivateIntent: CallbackAction<ActivateIntent>(
                   onInvoke: (_) {
-                    widget.onChanged?.call(!on);
+                    activate();
                     return null;
                   },
                 ),
               }
             : const <Type, Action<Intent>>{},
         child: MouseRegion(
-          cursor: enabled
-              ? SystemMouseCursors.click
-              : SystemMouseCursors.basic,
+          cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: enabled ? () => widget.onChanged!(!on) : null,
+            onTap: enabled ? activate : null,
             child: AnimatedContainer(
               duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
               curve: OrbitMotion.out,
@@ -727,7 +785,7 @@ class _OrbitSwitchState extends State<OrbitSwitch> {
               height: 24,
               padding: const EdgeInsets.all(2.5),
               decoration: BoxDecoration(
-                color: !enabled
+                color: !interactive
                     ? t.surface1
                     : on
                     ? t.accentPrimary
@@ -741,7 +799,7 @@ class _OrbitSwitchState extends State<OrbitSwitch> {
                       : (_hovered ? t.accentPrimaryRing : t.borderControl),
                   width: _focused ? 1.5 : 1,
                 ),
-                boxShadow: on && enabled
+                boxShadow: on && interactive
                     ? [BoxShadow(color: t.accentPrimarySoft, blurRadius: 8)]
                     : null,
               ),
@@ -754,7 +812,7 @@ class _OrbitSwitchState extends State<OrbitSwitch> {
                   height: 17,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: !enabled
+                    color: !interactive
                         ? t.textDisabled
                         : on
                         ? t.textOnAccent
@@ -828,7 +886,7 @@ class _OrbitTextFieldState extends State<OrbitTextField> {
     final t = context.orbit;
     Widget? suffixIcon = widget.suffix;
     if (widget.obscureText && widget.showPasswordToggle) {
-      suffixIcon = IconButton(
+      suffixIcon = OrbitIconButton(
         tooltip: _obscured ? '显示密码' : '隐藏密码',
         padding: EdgeInsets.zero,
         constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
@@ -988,7 +1046,7 @@ Future<T?> showOrbitModal<T>({
                           style: OrbitFonts.heading(ctx, size: 15),
                         ),
                       ),
-                      IconButton(
+                      OrbitIconButton(
                         tooltip: '关闭',
                         onPressed: () => Navigator.of(ctx).pop(),
                         icon: Icon(

@@ -135,6 +135,24 @@ class ClientController extends StateNotifier<ClientUiState> {
     : super(ClientUiState(snapshot: AppSnapshot.empty()));
 
   final ClientBackend _backend;
+
+  // The same command may be reached from a card, the sidebar and the tray.
+  // Launch it once per target and share its completion across those surfaces.
+  final _pendingCommands = <Record, Future<void>>{};
+
+  Future<void> _once(Record key, Future<void> Function() command) {
+    final pending = _pendingCommands[key];
+    if (pending != null) return pending;
+    final result = Completer<void>();
+    _pendingCommands[key] = result.future;
+    result.complete(
+      Future<void>.sync(command).whenComplete(() {
+        _pendingCommands.remove(key);
+      }),
+    );
+    return result.future;
+  }
+
   StreamSubscription<Map<String, dynamic>>? _eventSub;
   Timer? _streamRetry;
   int _failures = 0;
@@ -667,6 +685,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   void showToast(String message) {
+    if (!mounted) return;
     _toastTimer?.cancel();
     state = state.copyWith(toastMessage: () => message);
     _toastTimer = Timer(const Duration(milliseconds: 2800), () {
@@ -859,7 +878,13 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
-  Future<void> setRoutingMode(LocalProxyRoutingMode mode) async {
+  Future<void> setRoutingMode(LocalProxyRoutingMode mode) => _once((
+    'routing',
+    state.snapshot.sessionId,
+    mode,
+  ), () => _setRoutingMode(mode));
+
+  Future<void> _setRoutingMode(LocalProxyRoutingMode mode) async {
     try {
       final snap = await _backend.setRoutingMode(mode);
       _acceptSnapshot(snap);
@@ -876,7 +901,13 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
-  Future<void> setSystemProxy(bool enabled) async {
+  Future<void> setSystemProxy(bool enabled) => _once((
+    'systemProxy',
+    state.snapshot.sessionId,
+    enabled,
+  ), () => _setSystemProxy(enabled));
+
+  Future<void> _setSystemProxy(bool enabled) async {
     try {
       final snap = await _backend.setSystemProxy(enabled);
       _acceptSnapshot(snap);
@@ -974,7 +1005,13 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
-  Future<void> connectActive({ModeRestore? restoreOnFailure}) async {
+  Future<void> connectActive({ModeRestore? restoreOnFailure}) => _once((
+    'connect',
+    state.snapshot.savedProfile?.id,
+    state.snapshot.savedProfile?.revision,
+  ), () => _connectActive(restoreOnFailure: restoreOnFailure));
+
+  Future<void> _connectActive({ModeRestore? restoreOnFailure}) async {
     _cancelConfigApply();
     if (_stopping) return;
     dismissModeRestore();
@@ -1002,7 +1039,12 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
-  Future<void> disconnectActive() async {
+  Future<void> disconnectActive() => _once((
+    'disconnect',
+    state.snapshot.sessionId,
+  ), () => _disconnectActive());
+
+  Future<void> _disconnectActive() async {
     _cancelConfigApply();
     cancelReconnect();
     try {
@@ -1015,7 +1057,12 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
-  Future<void> cancelCurrentOperation() async {
+  Future<void> cancelCurrentOperation() => _once((
+    'cancel',
+    state.snapshot.operationId,
+  ), () => _cancelCurrentOperation());
+
+  Future<void> _cancelCurrentOperation() async {
     _cancelConfigApply();
     dismissModeRestore();
     cancelReconnect();
@@ -1034,7 +1081,10 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
-  Future<void> resyncSession() async {
+  Future<void> resyncSession() =>
+      _once(('resync', state.snapshot.sessionId), () => _resyncSession());
+
+  Future<void> _resyncSession() async {
     try {
       final snap = await _backend.resyncSession();
       _acceptSnapshot(snap);
@@ -1062,7 +1112,14 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
-  Future<void> selectNode(String memberTag) async {
+  Future<void> selectNode(String memberTag) => _once((
+    'node',
+    state.snapshot.activeProfileId,
+    state.snapshot.sessionId,
+    memberTag,
+  ), () => _selectNode(memberTag));
+
+  Future<void> _selectNode(String memberTag) async {
     final profile = state.snapshot.activeProfile;
     final group = state.snapshot.activeGroup ?? profile?.selectorTag ?? 'pick';
     try {

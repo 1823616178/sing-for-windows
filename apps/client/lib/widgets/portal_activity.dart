@@ -29,6 +29,7 @@ class _ActivityState extends State<_Activity> {
   StreamSubscription<PortalActivity>? subscription;
   Timer? retry;
   int generation = 0;
+  bool refreshing = false;
 
   @override
   void initState() {
@@ -37,6 +38,8 @@ class _ActivityState extends State<_Activity> {
   }
 
   void connect() {
+    if (refreshing) return;
+    setState(() => refreshing = true);
     retry?.cancel();
     subscription?.cancel();
     final attempt = ++generation;
@@ -47,13 +50,17 @@ class _ActivityState extends State<_Activity> {
         if (!current()) return;
         received = true;
         setState(() {
+          refreshing = false;
           data = snapshot;
           error = null;
         });
       },
       onError: (Object e) {
         if (!current()) return;
-        setState(() => error = _message(e));
+        setState(() {
+          refreshing = false;
+          error = _message(e);
+        });
         if (e is ClientError && e.retryable) {
           retry = Timer(const Duration(seconds: 30), connect);
         }
@@ -61,7 +68,12 @@ class _ActivityState extends State<_Activity> {
       cancelOnError: true,
       onDone: () {
         if (!current()) return;
-        if (!received) setState(() => error = '账号活动连接中断，稍后重试');
+        if (!received) {
+          setState(() {
+            refreshing = false;
+            error = '账号活动连接中断，稍后重试';
+          });
+        }
         retry = Timer(
           Duration(seconds: received && data!.live ? 3 : 30),
           connect,
@@ -103,6 +115,7 @@ class _ActivityState extends State<_Activity> {
               label: '刷新',
               icon: LucideIcons.refreshCw,
               compact: true,
+              loading: refreshing,
               onPressed: snapshot?.live == true && error == null
                   ? null
                   : connect,

@@ -47,7 +47,7 @@ class SettingsPage extends StatelessWidget {
                   value: prefs.highContrast,
                   onChanged: (high) {
                     if (high != prefs.highContrast) {
-                      controller.toggleHighContrast();
+                      return controller.toggleHighContrast();
                     }
                   },
                   options: const [
@@ -122,7 +122,7 @@ class SettingsPage extends StatelessWidget {
                                 snap.effectiveProxyMode == ProxyMode.tun),
                         onChanged: (mode) {
                           if (mode != snap.effectiveRoutingMode) {
-                            controller.setRoutingMode(mode);
+                            return controller.setRoutingMode(mode);
                           }
                         },
                         options: const [
@@ -243,7 +243,7 @@ class SettingsPage extends StatelessWidget {
                         value: prefs.closeToTray,
                         onChanged: (value) {
                           if (value != prefs.closeToTray) {
-                            controller.toggleCloseToTray();
+                            return controller.toggleCloseToTray();
                           }
                         },
                         options: const [
@@ -671,13 +671,16 @@ class _LocalProxyPortEditorState extends State<_LocalProxyPortEditor> {
     super.dispose();
   }
 
+  bool _submitting = false;
+
   Future<void> _submit() async {
-    final parsed = int.tryParse(_ctrl.text.trim());
-    if (parsed == null) {
-      await widget.onApply(-1);
-      return;
+    if (_submitting) return;
+    setState(() => _submitting = true);
+    try {
+      await widget.onApply(int.tryParse(_ctrl.text.trim()) ?? -1);
+    } finally {
+      if (mounted) setState(() => _submitting = false);
     }
-    await widget.onApply(parsed);
   }
 
   @override
@@ -719,7 +722,12 @@ class _LocalProxyPortEditorState extends State<_LocalProxyPortEditor> {
           ),
         ),
         const SizedBox(width: 6),
-        OrbitButton(label: '应用', compact: true, onPressed: _submit),
+        OrbitButton(
+          label: '应用',
+          compact: true,
+          loading: _submitting,
+          onPressed: _submit,
+        ),
       ],
     );
   }

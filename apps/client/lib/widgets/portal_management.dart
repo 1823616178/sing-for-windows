@@ -117,6 +117,7 @@ class _AccountFormState extends State<_AccountForm> {
         icon: widget.password ? LucideIcons.keyRound : LucideIcons.check,
         style: OrbitButtonStyle.primary,
         expand: true,
+        loading: busy,
         onPressed: busy ? null : save,
       ),
     ],

@@ -47,7 +47,7 @@ class _CompactBottomNav extends StatelessWidget {
                     horizontal: 4,
                     vertical: 4,
                   ),
-                  child: InkWell(
+                  child: OrbitInkWell(
                     onTap: () => onSelectPage(page),
                     mouseCursor: SystemMouseCursors.click,
                     borderRadius: BorderRadius.circular(5),

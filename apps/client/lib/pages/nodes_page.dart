@@ -59,7 +59,10 @@ class _NodesPageState extends ConsumerState<NodesPage> {
   Future<void> _probeSingle(String tag) async {
     final before = controller.currentSnapshot;
     final sid = before.sessionId;
-    if (sid == null || _testing || _probingTag != null || !before.controlApiHealthy) {
+    if (sid == null ||
+        _testing ||
+        _probingTag != null ||
+        !before.controlApiHealthy) {
       return;
     }
     final generation = ++_generation;
@@ -285,6 +288,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                     children: [
                       if (_testing)
                         OrbitButton(
+                          key: const ValueKey('cancel-probe'),
                           label: '停止测速',
                           icon: LucideIcons.square,
                           style: OrbitButtonStyle.danger,
@@ -383,6 +387,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                     _probingTag == null &&
                     probeableTags.contains(node.tag);
                 return SizedBox(
+                  key: ValueKey(node.tag),
                   width: itemW,
                   child: _NodeCard(
                     node: node,
@@ -390,8 +395,9 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                     hasDelay: hasDelay,
                     delayMs: delayMs,
                     probing: _probingTag == node.tag,
-                    onProbeSingle:
-                        canProbeOne ? () => _probeSingle(node.tag) : null,
+                    onProbeSingle: canProbeOne
+                        ? () => _probeSingle(node.tag)
+                        : null,
                     profileName: profile.name,
                     isCurrent: isCurrent,
                     connected: connected,
@@ -434,13 +440,13 @@ class _NodeCard extends StatefulWidget {
   final bool hasDelay;
   final int? delayMs;
   final bool probing;
-  final VoidCallback? onProbeSingle;
+  final OrbitCallback? onProbeSingle;
   final bool recommended;
   final String profileName;
   final bool isCurrent;
   final bool connected;
   final bool disabled;
-  final VoidCallback onTap;
+  final OrbitCallback onTap;
 
   @override
   State<_NodeCard> createState() => _NodeCardState();
@@ -460,7 +466,10 @@ class _NodeCardState extends State<_NodeCard> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      OrbitAction(builder: (run, busy) => _content(context, run, busy));
+
+  Widget _content(BuildContext context, OrbitRun run, bool busy) {
     final t = context.orbit;
     final border = _focused
         ? t.accentPrimaryHover
@@ -489,7 +498,7 @@ class _NodeCardState extends State<_NodeCard> {
             ? <Type, Action<Intent>>{
                 ActivateIntent: CallbackAction<ActivateIntent>(
                   onInvoke: (_) {
-                    widget.onTap();
+                    run(widget.onTap);
                     return null;
                   },
                 ),
@@ -500,7 +509,7 @@ class _NodeCardState extends State<_NodeCard> {
               ? SystemMouseCursors.basic
               : SystemMouseCursors.click,
           child: GestureDetector(
-            onTap: widget.disabled ? null : widget.onTap,
+            onTap: widget.disabled || busy ? null : () => run(widget.onTap),
             child: AnimatedContainer(
               duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
               curve: OrbitMotion.out,
@@ -508,10 +517,7 @@ class _NodeCardState extends State<_NodeCard> {
               decoration: BoxDecoration(
                 color: bg,
                 borderRadius: BorderRadius.circular(6),
-                border: Border.all(
-                  color: border,
-                  width: _focused ? 1.4 : 1,
-                ),
+                border: Border.all(color: border, width: _focused ? 1.4 : 1),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -634,7 +640,7 @@ class _NodeCardState extends State<_NodeCard> {
                               const SizedBox(width: 6),
                               Tooltip(
                                 message: '单独测速',
-                                child: InkWell(
+                                child: OrbitInkWell(
                                   mouseCursor: SystemMouseCursors.click,
                                   borderRadius: BorderRadius.circular(4),
                                   onTap: widget.onProbeSingle,

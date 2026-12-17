@@ -38,7 +38,7 @@ class WorkbenchShell extends ConsumerStatefulWidget {
   });
 
   final bool enableWindowChrome;
-  final VoidCallback? onWindowCloseRequested;
+  final OrbitCallback? onWindowCloseRequested;
   final Future<void> Function()? onExitForUpdate;
 
   @override
@@ -527,7 +527,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                               _handleSidebarNodeTap(n, uiState, ctrl),
                           onImport: () {
                             ctrl.setMobileDrawer(false);
-                            showImportConfigFlow(context, ctrl);
+                            return showImportConfigFlow(context, ctrl);
                           },
                           onManageProfiles: () =>
                               ctrl.setPage(NavPage.profiles),

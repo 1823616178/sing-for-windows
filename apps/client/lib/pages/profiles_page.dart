@@ -90,6 +90,7 @@ class ProfilesPage extends StatelessWidget {
                   for (int i = 0; i < snap.profiles.length; i++) ...[
                     if (i > 0) Divider(height: 1, color: t.border),
                     _ProfileRow(
+                      key: ValueKey(snap.profiles[i].id),
                       profile: snap.profiles[i],
                       canDeactivate:
                           snap.sessionId == null &&
@@ -266,6 +267,7 @@ class ProfilesPage extends StatelessWidget {
 
 class _ProfileRow extends StatelessWidget {
   const _ProfileRow({
+    super.key,
     required this.profile,
     required this.canDeactivate,
     required this.onDeactivate,
@@ -281,13 +283,13 @@ class _ProfileRow extends StatelessWidget {
 
   final ProfileSummary profile;
   final bool canDeactivate, coreReady;
-  final VoidCallback onDeactivate, install;
-  final VoidCallback onDetail;
-  final VoidCallback onActivate;
-  final VoidCallback onRefresh;
-  final VoidCallback onRollback;
-  final VoidCallback onRename;
-  final VoidCallback onDelete;
+  final OrbitCallback onDeactivate, install;
+  final OrbitCallback onDetail;
+  final OrbitCallback onActivate;
+  final OrbitCallback onRefresh;
+  final OrbitCallback onRollback;
+  final OrbitCallback onRename;
+  final OrbitCallback onDelete;
 
   IconData _sourceIcon() => switch (profile.sourceKind) {
     'sbm_portal' => LucideIcons.cloud,
@@ -329,7 +331,7 @@ class _ProfileRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          InkWell(
+          OrbitInkWell(
             onTap: onDetail,
             mouseCursor: SystemMouseCursors.click,
             hoverColor: t.surface2,
@@ -367,10 +369,7 @@ class _ProfileRow extends StatelessWidget {
                               const OrbitTag(label: '仅保存', warning: true)
                             else
                               const OrbitTag(label: '已保存', muted: true),
-                            OrbitTag(
-                              label: sourceLabel,
-                              muted: true,
-                            ),
+                            OrbitTag(label: sourceLabel, muted: true),
                           ],
                         ),
                         const SizedBox(height: 5),
@@ -407,83 +406,88 @@ class _ProfileRow extends StatelessWidget {
                           compact: true,
                           onPressed: coreReady ? onRefresh : install,
                         ),
-                      PopupMenuButton<String>(
-                        tooltip: '更多操作',
-                        color: t.surface2,
-                        icon: Icon(
-                          LucideIcons.ellipsis,
-                          size: 16,
-                          color: t.textSecondary,
+                      OrbitAction(
+                        round: true,
+                        builder: (run, busy) => PopupMenuButton<String>(
+                          enabled: !busy,
+                          tooltip: '更多操作',
+                          color: t.surface2,
+                          icon: Icon(
+                            LucideIcons.ellipsis,
+                            size: 16,
+                            color: t.textSecondary,
+                          ),
+                          onSelected: (v) {
+                            switch (v) {
+                              case 'deactivate':
+                                run(onDeactivate);
+                              case 'detail':
+                                run(onDetail);
+                              case 'refresh':
+                                run(onRefresh);
+                              case 'rollback':
+                                run(onRollback);
+                              case 'rename':
+                                run(onRename);
+                              case 'delete':
+                                run(onDelete);
+                            }
+                          },
+                          itemBuilder: (ctx) => [
+                            const PopupMenuItem(
+                              value: 'detail',
+                              child: _MenuRow(
+                                icon: LucideIcons.info,
+                                label: '查看详情',
+                              ),
+                            ),
+                            const PopupMenuItem(
+                              value: 'refresh',
+                              child: _MenuRow(
+                                icon: LucideIcons.refreshCw,
+                                label: '预览更新',
+                              ),
+                            ),
+                            if (profile.hasRollback)
+                              PopupMenuItem(
+                                value: 'rollback',
+                                child: _MenuRow(
+                                  icon: LucideIcons.history,
+                                  label:
+                                      '恢复上一成功版 (v${profile.lastGoodRevision})',
+                                ),
+                              ),
+                            const PopupMenuItem(
+                              value: 'rename',
+                              child: _MenuRow(
+                                icon: LucideIcons.pencil,
+                                label: '重命名',
+                              ),
+                            ),
+                            if (profile.isActive) ...[
+                              const PopupMenuDivider(height: 8),
+                              PopupMenuItem(
+                                value: 'deactivate',
+                                enabled: canDeactivate,
+                                child: _MenuRow(
+                                  icon: LucideIcons.circleOff,
+                                  label: canDeactivate ? '取消选用' : '断开后可取消选用',
+                                ),
+                              ),
+                            ],
+                            if (!profile.isActive) ...[
+                              const PopupMenuDivider(height: 8),
+                              PopupMenuItem(
+                                value: 'delete',
+                                child: _MenuRow(
+                                  icon: LucideIcons.trash2,
+                                  label: '删除配置',
+                                  danger: true,
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                        onSelected: (v) {
-                          switch (v) {
-                            case 'deactivate':
-                              onDeactivate();
-                            case 'detail':
-                              onDetail();
-                            case 'refresh':
-                              onRefresh();
-                            case 'rollback':
-                              onRollback();
-                            case 'rename':
-                              onRename();
-                            case 'delete':
-                              onDelete();
-                          }
-                        },
-                        itemBuilder: (ctx) => [
-                          const PopupMenuItem(
-                            value: 'detail',
-                            child: _MenuRow(
-                              icon: LucideIcons.info,
-                              label: '查看详情',
-                            ),
-                          ),
-                          const PopupMenuItem(
-                            value: 'refresh',
-                            child: _MenuRow(
-                              icon: LucideIcons.refreshCw,
-                              label: '预览更新',
-                            ),
-                          ),
-                          if (profile.hasRollback)
-                            PopupMenuItem(
-                              value: 'rollback',
-                              child: _MenuRow(
-                                icon: LucideIcons.history,
-                                label: '恢复上一成功版 (v${profile.lastGoodRevision})',
-                              ),
-                            ),
-                          const PopupMenuItem(
-                            value: 'rename',
-                            child: _MenuRow(
-                              icon: LucideIcons.pencil,
-                              label: '重命名',
-                            ),
-                          ),
-                          if (profile.isActive) ...[
-                            const PopupMenuDivider(height: 8),
-                            PopupMenuItem(
-                              value: 'deactivate',
-                              enabled: canDeactivate,
-                              child: _MenuRow(
-                                icon: LucideIcons.circleOff,
-                                label: canDeactivate ? '取消选用' : '断开后可取消选用',
-                              ),
-                            ),
-                          ],
-                          if (!profile.isActive) ...[
-                            const PopupMenuDivider(height: 8),
-                            PopupMenuItem(
-                              value: 'delete',
-                              child: _MenuRow(
-                                icon: LucideIcons.trash2,
-                                label: '删除配置',
-                                danger: true,
-                              ),
-                            ),
-                          ],
-                        ],
                       ),
                     ],
                   ),

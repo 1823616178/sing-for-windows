@@ -11,9 +11,9 @@ class _DesktopStatusBar extends StatelessWidget {
 
   final AppSnapshot snap;
   final Color statusColor;
-  final VoidCallback onOpenProfiles;
-  final VoidCallback onOpenLogs;
-  final VoidCallback onOpenUpdate;
+  final OrbitCallback onOpenProfiles;
+  final OrbitCallback onOpenLogs;
+  final OrbitCallback onOpenUpdate;
 
   @override
   Widget build(BuildContext context) {
@@ -121,7 +121,7 @@ class _StatusAction extends StatefulWidget {
 
   final IconData icon;
   final String label;
-  final VoidCallback onTap;
+  final OrbitCallback onTap;
 
   @override
   State<_StatusAction> createState() => _StatusActionState();
@@ -131,7 +131,10 @@ class _StatusActionState extends State<_StatusAction> {
   bool _hovered = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      OrbitAction(builder: (run, busy) => _content(context, run, busy));
+
+  Widget _content(BuildContext context, OrbitRun run, bool busy) {
     final t = context.orbit;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -139,7 +142,7 @@ class _StatusActionState extends State<_StatusAction> {
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
+        onTap: () => run(widget.onTap),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
           decoration: BoxDecoration(

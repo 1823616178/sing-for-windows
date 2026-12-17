@@ -228,7 +228,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                       ),
                       suffixIcon: _query.isEmpty
                           ? null
-                          : IconButton(
+                          : OrbitIconButton(
                               tooltip: '清除日志筛选',
                               padding: EdgeInsets.zero,
                               icon: Icon(
@@ -449,7 +449,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                                 ),
                               ),
                             ),
-                            InkWell(
+                            OrbitInkWell(
                               onTap: _resumeAndJump,
                               mouseCursor: SystemMouseCursors.click,
                               borderRadius: BorderRadius.circular(4),
@@ -589,7 +589,10 @@ class _LevelFilterChipState extends State<_LevelFilterChip> {
   bool _hovered = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      OrbitAction(builder: (run, busy) => _content(context, run, busy));
+
+  Widget _content(BuildContext context, OrbitRun run, bool busy) {
     final t = context.orbit;
     final selected = widget.selected;
     return MouseRegion(
@@ -598,7 +601,7 @@ class _LevelFilterChipState extends State<_LevelFilterChip> {
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
+        onTap: () => run(widget.onTap),
         child: AnimatedContainer(
           duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
           height: 30,

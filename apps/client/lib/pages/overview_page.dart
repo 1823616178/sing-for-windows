@@ -460,7 +460,7 @@ class _ProxyModeCard extends StatelessWidget {
                       !busy && snap.phase != ConnectionPhase.controlApiLost,
                   onChanged: (next) {
                     if (next != routing) {
-                      controller.setRoutingMode(next);
+                      return controller.setRoutingMode(next);
                     }
                   },
                   options: const [
@@ -478,7 +478,7 @@ class _ProxyModeCard extends StatelessWidget {
                 ),
                 Tooltip(
                   message: '点击复制代理地址 http://127.0.0.1:$port',
-                  child: InkWell(
+                  child: OrbitInkWell(
                     mouseCursor: SystemMouseCursors.click,
                     borderRadius: BorderRadius.circular(4),
                     onTap: () async {
@@ -559,8 +559,8 @@ class _PropertiesCard extends StatelessWidget {
   final AppSnapshot snap;
   final ProfileSummary profile;
   final bool narrow;
-  final VoidCallback onTapNode;
-  final VoidCallback onTapDetail;
+  final OrbitCallback onTapNode;
+  final OrbitCallback onTapDetail;
 
   @override
   Widget build(BuildContext context) {
@@ -697,7 +697,7 @@ class _PropCell extends StatelessWidget {
   final String value;
   final bool monoValue;
   final Color? liveDotColor;
-  final VoidCallback? onTap;
+  final OrbitCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -763,7 +763,7 @@ class _PropCell extends StatelessWidget {
     );
 
     if (onTap == null) return content;
-    return InkWell(
+    return OrbitInkWell(
       onTap: onTap,
       mouseCursor: SystemMouseCursors.click,
       hoverColor: t.surface2,
@@ -782,7 +782,7 @@ class LogRowWidget extends StatefulWidget {
 
   final LogEntry entry;
   final bool narrow;
-  final VoidCallback? onCopied;
+  final OrbitCallback? onCopied;
 
   @override
   State<LogRowWidget> createState() => _LogRowWidgetState();
@@ -928,7 +928,7 @@ class _LogRowWidgetState extends State<LogRowWidget> {
             const SizedBox(width: 6),
             Tooltip(
               message: '复制此条日志',
-              child: InkWell(
+              child: OrbitInkWell(
                 mouseCursor: SystemMouseCursors.click,
                 borderRadius: BorderRadius.circular(4),
                 onTap: () => _copy(entry),

@@ -360,9 +360,9 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                                 : OrbitButtonStyle.secondary,
                             onPressed: state.busy || !opt.$3
                                 ? null
-                                : () {
+                                : () async {
                                     if (data.selectedRouting == opt.$1) return;
-                                    showPortalRoutingSwitchFlow(
+                                    await showPortalRoutingSwitchFlow(
                                       context,
                                       controller,
                                       profile,
@@ -688,7 +688,7 @@ class _CompactIconAction extends StatefulWidget {
 
   final String tooltip;
   final IconData icon;
-  final VoidCallback? onPressed;
+  final OrbitCallback? onPressed;
 
   @override
   State<_CompactIconAction> createState() => _CompactIconActionState();
@@ -698,7 +698,12 @@ class _CompactIconActionState extends State<_CompactIconAction> {
   bool _hovered = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => OrbitAction(
+    round: true,
+    builder: (run, busy) => _content(context, run, busy),
+  );
+
+  Widget _content(BuildContext context, OrbitRun run, bool busy) {
     final t = context.orbit;
     final enabled = widget.onPressed != null;
     return Tooltip(
@@ -709,7 +714,7 @@ class _CompactIconActionState extends State<_CompactIconAction> {
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: widget.onPressed,
+          onTap: enabled && !busy ? () => run(widget.onPressed!) : null,
           child: Container(
             width: 26,
             height: 26,

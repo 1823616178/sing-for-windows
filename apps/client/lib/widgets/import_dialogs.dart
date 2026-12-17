@@ -334,7 +334,7 @@ Future<void> _showPreviewAndStageModal(
                               style: OrbitFonts.heading(ctx, size: 15),
                             ),
                           ),
-                          IconButton(
+                          OrbitIconButton(
                             tooltip: '关闭',
                             onPressed: staging
                                 ? null
@@ -1178,12 +1178,12 @@ class _SourceChoiceRow extends StatelessWidget {
   final IconData icon;
   final String title;
   final String subtitle;
-  final VoidCallback onTap;
+  final OrbitCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
-    return InkWell(
+    return OrbitInkWell(
       onTap: onTap,
       mouseCursor: SystemMouseCursors.click,
       hoverColor: t.surface2,

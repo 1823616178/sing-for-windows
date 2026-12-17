@@ -18,8 +18,8 @@ class _PageHeader extends StatelessWidget {
   final Color statusColor;
   final String powerLabel;
   final bool powerDisabled;
-  final VoidCallback onPower;
-  final VoidCallback onImport;
+  final OrbitCallback onPower;
+  final OrbitCallback onImport;
 
   @override
   Widget build(BuildContext context) {
@@ -93,7 +93,9 @@ class _PageHeader extends StatelessWidget {
         const SizedBox(width: 12),
         if (page == NavPage.overview)
           OrbitButton(
+            key: ValueKey(snap.phase.isBusyStarting),
             label: powerLabel,
+            loading: powerDisabled,
             icon: LucideIcons.power,
             style: OrbitButtonStyle.primary,
             onPressed: powerDisabled ? null : onPower,

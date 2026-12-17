@@ -16,10 +16,10 @@ class _NodeSidebar extends StatelessWidget {
   final ClientController controller;
   final TextEditingController searchCtrl;
   final bool compact;
-  final ValueChanged<NodeSummary> onSelectNode;
-  final VoidCallback onImport;
-  final VoidCallback onManageProfiles;
-  final VoidCallback onCloseDrawer;
+  final OrbitValueCallback<NodeSummary> onSelectNode;
+  final OrbitCallback onImport;
+  final OrbitCallback onManageProfiles;
+  final OrbitCallback onCloseDrawer;
 
   @override
   Widget build(BuildContext context) {
@@ -95,7 +95,7 @@ class _NodeSidebar extends StatelessWidget {
                 ),
                 const Spacer(),
                 if (!compact)
-                  IconButton(
+                  OrbitIconButton(
                     tooltip: '管理配置',
                     onPressed: onManageProfiles,
                     icon: Icon(
@@ -110,7 +110,7 @@ class _NodeSidebar extends StatelessWidget {
                     ),
                   )
                 else
-                  IconButton(
+                  OrbitIconButton(
                     tooltip: '关闭节点列表',
                     onPressed: onCloseDrawer,
                     icon: Icon(LucideIcons.x, size: 16, color: t.textSecondary),
@@ -143,7 +143,7 @@ class _NodeSidebar extends StatelessWidget {
                     ),
                     suffixIcon: uiState.searchQuery.isEmpty
                         ? null
-                        : IconButton(
+                        : OrbitIconButton(
                             tooltip: '清除搜索',
                             padding: EdgeInsets.zero,
                             icon: Icon(
@@ -195,7 +195,7 @@ class _NodeSidebar extends StatelessWidget {
                   runSpacing: 5,
                   children: protocols.map((g) {
                     final active = g == activeFilter;
-                    return InkWell(
+                    return OrbitInkWell(
                       onTap: () => controller.setProtocolFilter(g),
                       mouseCursor: SystemMouseCursors.click,
                       borderRadius: BorderRadius.circular(4),
@@ -289,7 +289,8 @@ class _NodeSidebar extends StatelessWidget {
                       final isCurrent = connected
                           ? (snap.activeNode == node.tag)
                           : (snap.preferredNode == node.tag || node.isSelected);
-                      return InkWell(
+                      return OrbitInkWell(
+                        key: ValueKey(node.tag),
                         onTap: () => onSelectNode(node),
                         mouseCursor: SystemMouseCursors.click,
                         borderRadius: BorderRadius.circular(5),

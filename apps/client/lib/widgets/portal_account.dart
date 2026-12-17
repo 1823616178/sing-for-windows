@@ -87,8 +87,8 @@ class _PortalActionsState extends State<PortalActions> {
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
-    void open(String title, IconData icon, Widget body) {
-      showOrbitModal<void>(
+    Future<void> open(String title, IconData icon, Widget body) async {
+      await showOrbitModal<void>(
         context: context,
         title: title,
         icon: icon,
@@ -142,7 +142,7 @@ class _PortalActionsState extends State<PortalActions> {
           ),
         Row(
           children: [
-            InkWell(
+            OrbitInkWell(
               onTap: () => setState(() => expanded = !expanded),
               mouseCursor: SystemMouseCursors.click,
               borderRadius: BorderRadius.circular(4),
@@ -278,10 +278,15 @@ class _DevicesState extends State<_Devices> {
   late Future<List<PortalDevice>> _items = widget.controller.devices();
   bool _busy = false;
   String? _error;
-  void _reload() => setState(() {
-    _items = widget.controller.devices();
-    _error = null;
-  });
+  Future<void> _reload() async {
+    setState(() {
+      _items = widget.controller.devices();
+      _error = null;
+    });
+    // FutureBuilder owns the error display.
+    await _items.then<void>((_) {}, onError: (Object _) {});
+  }
+
   Future<void> _revoke(PortalDevice device) async {
     final ok = await _confirm(
       context,
@@ -296,7 +301,7 @@ class _DevicesState extends State<_Devices> {
     });
     try {
       await widget.controller.revoke(device.id);
-      if (mounted) _reload();
+      if (mounted) await _reload();
     } catch (e) {
       if (mounted) setState(() => _error = _message(e));
     } finally {
@@ -388,10 +393,14 @@ class _History extends StatefulWidget {
 class _HistoryState extends State<_History> {
   int _days = 7;
   late Future<PortalHistory> _history = widget.controller.traffic(_days);
-  void _load(int days) => setState(() {
-    _days = days;
-    _history = widget.controller.traffic(days);
-  });
+  Future<void> _load(int days) async {
+    setState(() {
+      _days = days;
+      _history = widget.controller.traffic(days);
+    });
+    await _history.then<void>((_) {}, onError: (Object _) {});
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
