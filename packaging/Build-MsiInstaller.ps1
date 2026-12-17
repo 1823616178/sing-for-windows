@@ -5,13 +5,8 @@ param(
     [switch]$SkipBuild,
     [switch]$InstallWix,
     [string]$Formats = 'Desktop',
-    [uri]$FeedRoot,
     [switch]$InstallTools,
-    [ValidatePattern('^$|^[A-Fa-f0-9]{40}$')]
-    [string]$CertificateThumbprint = '',
-    [string]$Culture = 'zh-CN',
-    [ValidateSet('CurrentUser', 'LocalMachine')]
-    [string]$CertificateStore = 'CurrentUser'
+    [string]$Culture = 'zh-CN'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,21 +25,8 @@ Add-PathIfExists (Join-Path $env:USERPROFILE '.cargo\bin')
 Add-PathIfExists (Join-Path $env:USERPROFILE '.dotnet\tools')
 
 $root = Split-Path -Parent $PSScriptRoot
-if (!$PSBoundParameters.ContainsKey('CertificateThumbprint') -and (Test-Path -LiteralPath (Join-Path $root '.git'))) {
-    $configured = git -C $root config --local --get chengliu.signingThumbprint
-    if ($LASTEXITCODE -eq 0) {
-        if ($configured -notmatch '^[0-9a-fA-F]{40}$') { throw 'Invalid local signing thumbprint.' }
-        $CertificateThumbprint = $configured
-    } elseif ($LASTEXITCODE -ne 1) {
-        throw 'Failed to read local signing configuration.'
-    }
-}
 . "$PSScriptRoot/InstallerFormats.ps1"
 $selected = @(Get-ChengliuFormats $Formats)
-if ('MSIX' -in $selected) {
-    Test-ChengliuMsixSigning $CertificateThumbprint $CertificateStore $FeedRoot
-}
-if ($FeedRoot -and 'MSIX' -notin $selected) { throw 'FeedRoot requires MSIX.' }
 $clientDir = Join-Path $root 'apps/client'
 $releaseDir = Join-Path $clientDir 'build/windows/x64/runner/Release'
 $installerDir = Join-Path $clientDir 'windows/installer'
@@ -64,8 +46,8 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 }
 
 $displayVersion = $Version.Trim().TrimStart('v', 'V')
-$msiVersion = ($displayVersion -split '[+-]')[0]
-if ($msiVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
+$msiVersion = $displayVersion
+if ($msiVersion -notmatch '^\d+\.\d+\.\d+$') {
     throw "Invalid MSI ProductVersion '$msiVersion' derived from '$Version'."
 }
 
@@ -97,13 +79,18 @@ if (-not $SkipBuild) {
     }
 }
 
-foreach ($required in @('chengliu.exe', 'chengliu_bridge.dll', 'chengliu-helper.exe')) {
+foreach ($required in @('chengliu.exe', 'chengliu_bridge.dll', 'chengliu-helper.exe', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat')) {
     $p = Join-Path $releaseDir $required
     if (-not (Test-Path -LiteralPath $p)) {
         throw "Missing release binary: $p. Run without -SkipBuild first."
     }
 }
 
+foreach ($name in 'chengliu.exe','chengliu-helper.exe','chengliu_bridge.dll') {
+    if ((Get-AuthenticodeSignature -LiteralPath "$releaseDir/$name").Status -ne 'NotSigned') {
+        throw "Expected unsigned $name. Rebuild the Windows client from source."
+    }
+}
 foreach ($native in @('chengliu-helper.exe', 'chengliu_bridge.dll')) {
     $builtPath = Join-Path $root "target/release/$native"
     $bundledPath = Join-Path $releaseDir $native
@@ -116,9 +103,18 @@ foreach ($native in @('chengliu-helper.exe', 'chengliu_bridge.dll')) {
     }
 }
 
+# Never package an extracted user's data or a marker from a previous distribution.
+foreach ($name in 'ChengliuData','chengliu.portable','chengliu.setup') {
+    if (Test-Path -LiteralPath "$releaseDir/$name") { throw "Unexpected $name in the Flutter build directory." }
+}
 # Stage clean payload directory for WiX harvesting.
 $stageDir = Join-Path $root "target/msi-stage/$displayVersion"
 if (Test-Path -LiteralPath $stageDir) {
+    $stage = Get-Item -LiteralPath $stageDir
+    if ($stage.LinkType -or $stage.Parent.LinkType -or $stage.Parent.Parent.LinkType -or
+        (Resolve-Path -LiteralPath $stageDir).Path -ne [IO.Path]::GetFullPath($stageDir)) {
+        throw "Unexpected staging directory $stageDir"
+    }
     Remove-Item -LiteralPath $stageDir -Recurse -Force
 }
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
@@ -134,17 +130,7 @@ if (-not (Test-Path -LiteralPath $iconInStage)) {
     Copy-Item -LiteralPath (Join-Path $clientDir 'windows/runner/resources/chengliu.ico') -Destination $iconInStage -Force
 }
 
-$signScript = Join-Path $PSScriptRoot 'Sign-WindowsArtifacts.ps1'
-if ($CertificateThumbprint) {
-    $signParams = @{ CertificateThumbprint = $CertificateThumbprint; CertificateStore = $CertificateStore }
-    $nativeFiles = @('chengliu-helper.exe', 'chengliu_bridge.dll') |
-        ForEach-Object { Join-Path $stageDir $_ }
-    & $signScript -Path $nativeFiles @signParams
-}
 & (Join-Path $PSScriptRoot 'Set-HelperDigest.ps1') -BundleDirectory $stageDir
-if ($CertificateThumbprint) {
-    & $signScript -Path (Join-Path $stageDir 'chengliu.exe') @signParams
-}
 
 # Locate or install WiX Toolset (v5+ required for <Files Include=...>).
 $wixCmd = Get-Command wix -ErrorAction SilentlyContinue
@@ -201,11 +187,6 @@ if ($LASTEXITCODE -ne 0) {
     throw "wix build failed with exit code $LASTEXITCODE"
 }
 
-if ($CertificateThumbprint) {
-    Write-Host "==> Signing $msiName..."
-    & $signScript -Path $msiPath -CertificateThumbprint $CertificateThumbprint -CertificateStore $CertificateStore
-}
-
 # Validate generated MSI file magic header (OLE Compound File: D0 CF 11 E0 A1 B1 1A E1).
 $msiItem = Get-Item -LiteralPath $msiPath
 if ($msiItem.Length -lt 102400) {
@@ -226,32 +207,7 @@ if ($read -ne 8 -or ([BitConverter]::ToString($magic) -ne [BitConverter]::ToStri
 & (Join-Path $PSScriptRoot 'Test-MsiPayload.ps1') -MsiPath $msiPath -WixPath $wixCmd.Source -ExpectedDirectory $stageDir
 
 $names = @($msiName)
-$launchers = @{
-    Version = $displayVersion
-    Directory = $OutputDir
-    Formats = $selected
-    CertificateThumbprint = $CertificateThumbprint
-    CertificateStore = $CertificateStore
-    InstallTools = $InstallTools
-}
-$executables = @(& "$PSScriptRoot/Build-SetupLaunchers.ps1" @launchers)
-foreach ($exe in $executables) {
-    if ($CertificateThumbprint) {
-        & $signScript -Path $exe -CertificateThumbprint $CertificateThumbprint -CertificateStore $CertificateStore
-    }
-    $stream = [IO.File]::OpenRead($exe)
-    try {
-        if ($stream.ReadByte() -ne 77 -or $stream.ReadByte() -ne 90 -or $stream.Length -lt 65536) {
-            throw "Invalid setup launcher $exe"
-        }
-    } finally { $stream.Dispose() }
-    $names += [IO.Path]::GetFileName($exe)
-}
-if ('MSIX' -in $selected) {
-    & "$PSScriptRoot/Build-AppInstaller.ps1" -StageDirectory $stageDir -ProductVersion $displayVersion -OutputDirectory $OutputDir -CertificateThumbprint $CertificateThumbprint -CertificateStore $CertificateStore -FeedRoot $FeedRoot
-    $names += "Chengliu-$displayVersion-x64.msix"
-    if ($FeedRoot) { $names += 'Chengliu.appinstaller' }
-}
+$names += @(& "$PSScriptRoot/Build-SetupLaunchers.ps1" -Version $displayVersion -StageDirectory $stageDir -Directory $OutputDir -InstallTools:$InstallTools)
 Write-ChengliuChecksums -Directory $OutputDir -Names $names
 $verified = @(Get-ChengliuReleaseFiles -Directory $OutputDir -Version $displayVersion)
 Write-Host "Verified release files:" -ForegroundColor Green

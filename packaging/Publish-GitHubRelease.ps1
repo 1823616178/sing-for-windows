@@ -53,7 +53,17 @@ if (!$VerifyOnly) {
     $release = $releases | Where-Object { $_.tag_name -ceq $Tag } | Select-Object -First 1
     if (!$release) {
         if (!$Body) { $Body = "澄流 $Tag · Windows x64" }
-        $Body += "`n`n同一版本只需选择一种安装方式。MSI 用于应用内更新，Setup、Inno 和 NSIS 三个 EXE 均包含相同的 MSI。请使用 SHA256SUMS.txt 核对文件。"
+        $Body += @"
+
+
+请选择一种 Windows x64 版本。升级时请沿用原格式。
+
+- Setup.exe 为独立安装版。
+- Portable.zip 为免安装版。完整解压到可写目录，运行 Chengliu 文件夹中的 chengliu.exe。升级前请退出程序并保留 ChengliuData 文件夹。
+- MSI 提供按需 TUN 服务和应用内 MSI 升级。旧版通过 Burn、Inno 或 NSIS 引导安装的用户请继续使用 MSI。
+
+本版未进行代码签名，Windows 可能提示未知发布者。请使用 SHA256SUMS.txt 核对下载文件。
+"@
         $payload = @{ tag_name = $Tag; target_commitish = $commit; name = "澄流 $Tag"
                       body = $Body; draft = $true; prerelease = $false } | ConvertTo-Json
         $release = Invoke-RestMethod "$api/releases" -Headers $auth -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($payload)) -ContentType 'application/json' -TimeoutSec 45

@@ -224,7 +224,7 @@ fn integrity_error() -> AppError {
     )
 }
 
-// The installer embeds the final (possibly signed) helper SHA-256 in the
+// The installer embeds the final helper SHA-256 in the
 // runner's RCDATA. NULL selects the host executable, never a sidecar file.
 fn embedded_helper_digest() -> Option<[u8; 32]> {
     unsafe {

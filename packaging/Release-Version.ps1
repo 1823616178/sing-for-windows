@@ -6,20 +6,14 @@ param(
     [string]$Remote = 'github',
     [string]$Notes = '',
     [string]$Formats = 'Desktop',
-    [uri]$FeedRoot,
     [switch]$SkipTests,
-    [switch]$DryRun,
-    [ValidatePattern('^$|^[A-Fa-f0-9]{40}$')]
-    [string]$CertificateThumbprint = '',
-    [ValidateSet('CurrentUser', 'LocalMachine')]
-    [string]$CertificateStore = 'CurrentUser'
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/InstallerFormats.ps1"
 $selected = @(Get-ChengliuFormats $Formats)
-if ($FeedRoot -and 'MSIX' -notin $selected) { throw 'FeedRoot requires MSIX.' }
 
 function Add-PathIfExists([string]$Dir) {
     if ($Dir -and (Test-Path -LiteralPath $Dir)) {
@@ -95,14 +89,11 @@ try {
     Write-Host "==> Preparing release $tag (current: v$currentVer, pubspec build: +$nextBuild)" -ForegroundColor Cyan
     if ($DryRun) {
         Write-Host "[DryRun] $currentVer -> $nextVer (+$nextBuild) | $branch -> $Remote | $tag"
-        Write-Host "计划执行版本同步、测试、所选格式打包与助手校验、提交、推送、发布和 GitHub latest 核验。"
-        Write-Host "预计生成 $($selected -join '、') 和 SHA256SUMS.txt。本次未修改或发布任何文件。"
+        Write-Host "计划执行版本同步、测试、打包与助手校验、提交、推送、发布和 GitHub latest 核验。"
+        Write-Host "预计生成未签名的 MSI、独立 Setup.exe、Portable.zip 和 SHA256SUMS.txt。本次未修改或发布任何文件。"
         return
     }
 
-    if ('MSIX' -in $selected) {
-        Test-ChengliuMsixSigning $CertificateThumbprint $CertificateStore $FeedRoot
-    }
     $remoteUrl = git remote get-url --push $Remote
     if ($LASTEXITCODE -ne 0 -or $remoteUrl -notmatch '^(https://github\.com/|git@github\.com:)1823616178/sing-for-windows(?:\.git)?/?$') {
         throw 'Select the GitHub remote for 1823616178/sing-for-windows with -Remote.'
@@ -158,11 +149,6 @@ try {
     Write-Host "==> Building Windows installers for $tag..." -ForegroundColor Cyan
     $buildArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Build-MsiInstaller.ps1'), '-Version', $nextVer, '-InstallWix')
     $buildArgs += @('-Formats', ($selected -join ','), '-InstallTools')
-    if ($FeedRoot) { $buildArgs += @('-FeedRoot', $FeedRoot.AbsoluteUri) }
-    $buildArgs += @('-CertificateStore', $CertificateStore)
-    if ($CertificateThumbprint) {
-        $buildArgs += @('-CertificateThumbprint', $CertificateThumbprint)
-    }
     & pwsh @buildArgs
     if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed.' }
 

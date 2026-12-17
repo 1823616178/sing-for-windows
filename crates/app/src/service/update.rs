@@ -620,7 +620,7 @@ impl AppService {
             }
             UpdateCheckStatus::UpdateAvailable => {
                 if !allow_msi {
-                    Some(format!("发现新版本 v{latest_canonical}。请使用原 MSIX 安装源更新，避免重复安装桌面版"))
+                    Some(format!("发现新版本 v{latest_canonical}。请点击「手动更新」，下载与当前版本相同格式的文件"))
                 } else if asset_sha256.is_none() {
                     Some(format!(
                         "发现新版本 v{latest_canonical}，但发布元数据缺少有效 SHA-256，已阻止自动下载和安装"

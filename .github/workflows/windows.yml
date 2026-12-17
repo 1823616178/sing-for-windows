@@ -92,12 +92,10 @@ jobs:
         env:
           VERSION: ${{ steps.release.outputs.version }}
         run: |
-          ./packaging/Build-MsiInstaller.ps1 -Version $env:VERSION -InstallWix -InstallTools -Formats 'MSI,Burn,Inno,NSIS'
-          $stage = "target/msi-stage/$env:VERSION"
-          ./packaging/Build-AppInstaller.ps1 -ValidateOnly -StageDirectory $stage -ProductVersion $env:VERSION
+          ./packaging/Build-MsiInstaller.ps1 -Version $env:VERSION -InstallWix -InstallTools
           . ./packaging/InstallerFormats.ps1
           $files = @(Get-ChengliuReleaseFiles -Directory dist -Version $env:VERSION)
-          if ($files.Count -ne 5) { throw 'Expected the MSI, three EXE launchers and checksums' }
+          if ($files.Count -ne 4) { throw 'Expected MSI, standalone Setup, portable ZIP and checksums' }
       - name: Upload unsigned test installer and checksums
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
@@ -106,5 +104,6 @@ jobs:
           if-no-files-found: error
           path: |
             dist/Chengliu-${{ steps.release.outputs.version }}-x64.msi
-            dist/Chengliu-${{ steps.release.outputs.version }}-*.exe
+            dist/Chengliu-${{ steps.release.outputs.version }}-x64-Setup.exe
+            dist/Chengliu-${{ steps.release.outputs.version }}-x64-Portable.zip
             dist/SHA256SUMS.txt

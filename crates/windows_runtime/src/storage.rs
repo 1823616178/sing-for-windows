@@ -41,7 +41,7 @@ pub struct StoredIndex {
     pub profiles: Vec<StoredProfileRecord>,
 }
 
-/// Local user storage (`%LOCALAPPDATA%\Chengliu`) with atomic index persistence,
+/// Local user storage with atomic index persistence,
 /// DPAPI-encrypted sensitive blobs, and content-addressed rule snapshots.
 #[derive(Debug, Clone)]
 pub struct ProfileStore {
@@ -133,6 +133,12 @@ impl ProfileStore {
     }
 
     pub fn default_root() -> PathBuf {
+        if let Some(root) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().and_then(crate::portable_data_dir))
+        {
+            return root;
+        }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             PathBuf::from(local).join("Chengliu")
         } else {

@@ -117,8 +117,7 @@ install(FILES
   COMPONENT Runtime
   OPTIONAL)
 
-# Pin the unmodified helper in standalone builds. MSI staging repeats this
-# after signing the helper, before signing the runner.
+# Pin the helper in standalone builds and verify it again during packaging.
 install(CODE "
   if(EXISTS \"${INSTALL_BUNDLE_LIB_DIR}/chengliu-helper.exe\")
     execute_process(

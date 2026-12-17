@@ -1,5 +1,5 @@
 ---
-description: 澄流项目打包与发版规则：每次打包前先更新版本号，随后打包为 Windows MSI 和三种 EXE 并上传至 GitHub Releases。
+description: 澄流每次打包前先更新版本号，随后生成未签名的独立 Setup.exe、Portable.zip 和 MSI，并上传至 GitHub Releases。
 ---
 
 # 项目打包与发版规则（强制遵守）
@@ -13,8 +13,9 @@ description: 澄流项目打包与发版规则：每次打包前先更新版本�
   - `apps/client/pubspec.yaml`：`version: X.Y.Z+N`（`N` 同步递增）
 - 对应的 Git Tag 格式必须为 `vX.Y.Z`。
 
-## 2. 必须打包为 Windows MSI 和三种 EXE 并上传至 GitHub Releases
-- 交付产物为 Windows x64 MSI 安装包（`dist/Chengliu-X.Y.Z-x64.msi`）、WiX Burn、Inno Setup 和 NSIS 三个 EXE 及校验清单（`dist/SHA256SUMS.txt`）。
+## 2. 生成三种 Windows x64 产物并上传至 GitHub Releases
+- 交付 `dist/Chengliu-X.Y.Z-x64-Setup.exe`、`dist/Chengliu-X.Y.Z-x64-Portable.zip`、`dist/Chengliu-X.Y.Z-x64.msi` 和 `dist/SHA256SUMS.txt`。
+- 独立 Setup 和绿色 ZIP 均直接使用应用文件。禁止使用证书对澄流程序或安装包签名。保留助手摘要、运行库来源及所有发布文件的 SHA-256 校验。
 - 打包完成后必须上传发布到 GitHub Releases：`https://github.com/1823616178/sing-for-windows/releases`。
 - **优先使用内置一键发版脚本**（自动完成版本递增、Rust/Flutter 测试、多格式构建与头/摘要校验、提交与打 Tag、推送及自动复用 Git 凭据上传 GitHub Releases）：
   ```powershell

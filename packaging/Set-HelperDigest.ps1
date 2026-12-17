@@ -9,7 +9,7 @@ $runner = (Get-Item -LiteralPath (Join-Path $BundleDirectory 'chengliu.exe')).Fu
 $helper = Join-Path $BundleDirectory 'chengliu-helper.exe'
 $digest = [Convert]::FromHexString((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash)
 
-# Bind the exact helper bytes to the runner before signing the runner.
+# Bind the exact helper bytes to the runner shared by all three editions.
 if (-not ('Chengliu.HelperResource' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
