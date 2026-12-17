@@ -665,17 +665,34 @@ unsafe fn enable_take_ownership() {
     let _ = CloseHandle(token);
 }
 
-unsafe fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> Result<PSID, AppError> {
-    let mut buf = [0u8; 68];
-    let mut size = buf.len() as u32;
-    let sid = PSID(buf.as_mut_ptr().cast());
-    CreateWellKnownSid(kind, None, Some(sid), &mut size).map_err(|_| protected_root_error())?;
-    Ok(sid)
+/// Owned buffer holding a well-known SID so the pointer stays valid for the caller.
+///
+/// `CreateWellKnownSid` writes into caller-provided storage, so returning a bare
+/// `PSID` that points into a function-local buffer would dangle once the function
+/// returns. Keeping the buffer alive here avoids that use-after-free.
+struct OwnedWellKnownSid {
+    buf: [u8; 68],
 }
 
-/// Create (or re-secure) `path` with `PROTECTED_ROOT_SDDL` and SYSTEM ownership.
+impl OwnedWellKnownSid {
+    unsafe fn new(kind: WELL_KNOWN_SID_TYPE) -> Result<Self, AppError> {
+        let mut buf = [0u8; 68];
+        let mut size = buf.len() as u32;
+        let sid = PSID(buf.as_mut_ptr().cast());
+        CreateWellKnownSid(kind, None, Some(sid), &mut size)
+            .map_err(|_| protected_root_error())?;
+        Ok(Self { buf })
+    }
+
+    fn as_psid(&self) -> PSID {
+        PSID(self.buf.as_ptr().cast_mut().cast())
+    }
+}
+
+/// Create (or re-secure) `path` with `PROTECTED_ROOT_SDDL`.
 /// Safe to call on an existing directory: it repairs a permissive inherited ACL
-/// instead of failing, then verifies the result.
+/// instead of failing, then verifies the result. Reassigning ownership to SYSTEM is
+/// best effort; `verify_protected_directory` is the gate that refuses an unsafe root.
 pub fn harden_protected_directory(path: &Path) -> Result<(), AppError> {
     reject_reparse_points(path)?;
     let wide = to_wide_null(path.as_os_str());
@@ -696,21 +713,36 @@ pub fn harden_protected_directory(path: &Path) -> Result<(), AppError> {
         GetSecurityDescriptorDacl(sd.as_raw(), &mut dacl_present, &mut dacl, &mut dacl_defaulted)
             .map_err(|_| protected_root_error())?;
 
-        enable_take_ownership();
-        let system_sid = well_known_sid(WinLocalSystemSid)?;
-        let status = SetNamedSecurityInfoW(
+        // Apply the protected DACL on its own. Combining it with an owner change makes
+        // the whole call fail when ownership cannot be reassigned, which would leave a
+        // pre-existing permissive ACL untouched.
+        let dacl_status = SetNamedSecurityInfoW(
             PCWSTR(wide.as_ptr()),
             SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION
-                | DACL_SECURITY_INFORMATION
-                | PROTECTED_DACL_SECURITY_INFORMATION,
-            Some(system_sid),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
             None,
             Some(dacl),
             None,
         );
-        if status != ERROR_SUCCESS {
+        if dacl_status != ERROR_SUCCESS {
             return Err(protected_root_error());
+        }
+
+        // Best effort: reclaim ownership from a non-privileged user who pre-created the
+        // directory. Failure is not fatal — verify_protected_directory below refuses an
+        // unsafe directory, so this only decides recovery versus fail-closed.
+        enable_take_ownership();
+        if let Ok(system_sid) = OwnedWellKnownSid::new(WinLocalSystemSid) {
+            let _ = SetNamedSecurityInfoW(
+                PCWSTR(wide.as_ptr()),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                Some(system_sid.as_psid()),
+                None,
+                None,
+                None,
+            );
         }
     }
 
@@ -789,9 +821,20 @@ pub fn verify_protected_directory(path: &Path) -> Result<(), AppError> {
         result
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_directory_owned_by_non_privileged_principal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loose");
+        std::fs::create_dir_all(&path).unwrap();
+        // A temp directory inherits a permissive ACL granting write access to
+        // non-privileged principals, so verification must refuse it.
+        assert!(verify_protected_directory(&path).is_err());
+    }
 
     #[test]
     fn builds_valid_sddl_and_gets_current_sid() {
@@ -802,17 +845,6 @@ mod tests {
         assert!(build_restricted_pipe_sddl("INVALID;DROP").is_err());
         assert!(OwnedSecurityDescriptor::from_sddl(TUN_SERVICE_SDDL).is_ok());
         assert!(OwnedSecurityDescriptor::from_sddl(TUN_SERVICE_PIPE_SDDL).is_ok());
-    }
-
-    #[test]
-    fn rejects_directory_owned_by_non_privileged_principal() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("loose");
-        std::fs::create_dir_all(&path).unwrap();
-        // A temp directory is owned by the current user with full control, so
-        // verification must refuse it: an attacker-owned root lets the owner
-        // rewrite the DACL at any time.
-        assert!(verify_protected_directory(&path).is_err());
     }
 
     #[test]
