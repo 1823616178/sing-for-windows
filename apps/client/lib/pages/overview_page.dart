@@ -95,7 +95,9 @@ class OverviewPage extends StatelessWidget {
           OrbitBanner(
             tone: OrbitBannerTone.warning,
             message: snap.effectiveProxyMode == ProxyMode.tun
-                ? '内核异常退出，${uiState.reconnectSeconds} 秒后将提示确认 TUN 重连，需要管理员权限。'
+                ? (snap.capabilities.tunServiceInstalled
+                      ? '内核异常退出，网络已清理。${uiState.reconnectSeconds} 秒后将通过按需 TUN 服务尝试重新连接一次。'
+                      : '内核异常退出，${uiState.reconnectSeconds} 秒后将提示确认 TUN 重连，需要管理员权限。')
                 : '内核异常退出，网络已清理。${uiState.reconnectSeconds} 秒后将尝试重新连接一次。',
             trailing: OrbitButton(
               label: '取消重连',
@@ -490,6 +492,12 @@ class _ProxyModeCard extends StatelessWidget {
                   warning: !profile.strictRoute,
                   muted: profile.strictRoute,
                 ),
+                if (snap.capabilities.tunServiceInstalled)
+                  OrbitTag(
+                    icon: LucideIcons.shieldCheck,
+                    label: '按需服务免 UAC',
+                    muted: !connected,
+                  ),
               ],
             ],
           ),

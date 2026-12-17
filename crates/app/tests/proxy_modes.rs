@@ -280,8 +280,10 @@ async fn failed_start_restores_only_typed_diagnostics_and_clears_history() {
         port_ready_ms: Some(240),
         api_ready_ms: None,
         exited: false,
+        exit_code: None,
         warnings: 1,
         errors: 2,
+        error_kinds: vec![chengliu_contract::KernelErrorKind::TunDriverOrAdapter],
     });
     let wire = serde_json::to_vec(&HelperResponse::Error { error }).unwrap();
     let HelperResponse::Error { error } = serde_json::from_slice(&wire).unwrap() else {
@@ -328,6 +330,7 @@ async fn failed_start_restores_only_typed_diagnostics_and_clears_history() {
             "20150 ms",
             "9 次",
             "240 ms",
+            "Wintun 虚拟网卡初始化失败",
             "2 条错误",
         ] {
             assert!(text.contains(part), "{part} missing from {text}");
@@ -373,4 +376,69 @@ fn diagnostic_history_is_bounded_and_tolerates_invalid_data() {
     assert_eq!(store.load_startup_failures(), &rows[..MAX_STARTUP_FAILURES]);
     std::fs::write(dir.path().join("startup-failures.json"), b"broken").unwrap();
     assert!(store.load_startup_failures().is_empty());
+}
+
+#[tokio::test]
+async fn failed_tun_start_preserves_residual_categories_and_cancelled_recovery_emits_snapshot() {
+    use chengliu_contract::{AppError, AppEvent, ErrorStage, RecoveryItem};
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = setup_service(&dir).await;
+    svc.update_preferences(UserPreferences {
+        proxy_mode: ProxyMode::Tun,
+        ..Default::default()
+    })
+    .unwrap();
+
+    // 1. Startup failure carrying real TUN residual items must surface them directly.
+    *rt.fail_start.lock().unwrap() = Some(
+        AppError::new(ErrorCode::RecoveryPending, ErrorStage::Recovery, "残留未清理")
+            .with_residuals(vec![RecoveryItem {
+                category: "dns".into(),
+                identifier: "nrpt:sing-box-1".into(),
+                description: "检测到残留的 Windows NRPT 隧道 DNS 策略规则".into(),
+                owned_by_session: true,
+                modified_externally: false,
+            }]),
+    );
+    svc.connect(id.clone(), 1).await.unwrap();
+    timeout(Duration::from_secs(3), async {
+        while svc.get_snapshot().phase != ConnectionPhase::RecoveryPending {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let snap = svc.get_snapshot();
+    assert_eq!(snap.recovery_items.len(), 1);
+    assert_eq!(snap.recovery_items[0].category, "dns");
+    assert_eq!(snap.recovery_items[0].identifier, "nrpt:sing-box-1");
+
+    // Clear recovery to test cancelled-start late error snapshot notification.
+    svc.recheck_recovery().await.unwrap();
+    assert_eq!(svc.get_snapshot().phase, ConnectionPhase::Disconnected);
+
+    // 2. Cancelled TUN start whose late error indicates RecoveryPending MUST emit Snapshot event.
+    let mut rx = svc.subscribe_events();
+    *rt.start_delay_ms.lock().unwrap() = 120;
+    *rt.fail_start.lock().unwrap() = Some(AppError::new(
+        ErrorCode::IpcDisconnected,
+        ErrorStage::Privilege,
+        "helper dropped",
+    ));
+    let op = svc.connect(id, 1).await.unwrap();
+    tokio::task::yield_now().await;
+    svc.cancel_operation(op).await.unwrap();
+
+    let saw_recovery_event = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(AppEvent::Snapshot { snapshot, .. }) = rx.recv().await {
+                if snapshot.phase == ConnectionPhase::RecoveryPending {
+                    return snapshot;
+                }
+            }
+        }
+    })
+    .await
+    .expect("cancelled failed start must emit RecoveryPending snapshot");
+    assert_eq!(saw_recovery_event.recovery_items[0].category, "tun_ledger");
 }

@@ -517,4 +517,39 @@ void main() {
     );
     expect(nodeInk.mouseCursor, SystemMouseCursors.click);
   });
+
+  testWidgets('tun service capability and dns recovery category drive UI copy', (
+    t,
+  ) async {
+    final base = FakeClientBackend.createSampleConnectedSnapshot();
+    final withService = AppSnapshot(
+      seq: base.seq + 1,
+      phase: ConnectionPhase.recoveryPending,
+      reachability: base.reachability,
+      core: base.core,
+      activeProfileId: base.activeProfileId,
+      profiles: base.profiles,
+      controlApiHealthy: false,
+      elapsedSecs: 0,
+      trafficHistory: const [],
+      logs: const [],
+      recoveryItems: const [
+        RecoveryItem(
+          category: 'dns',
+          identifier: 'nrpt:sing-box-1',
+          description: '检测到残留的 Windows NRPT 隧道 DNS 策略规则',
+          ownedBySession: true,
+          modifiedExternally: false,
+        ),
+      ],
+      preferences: base.preferences.copyWith(proxyMode: ProxyMode.tun),
+      capabilities: const PlatformCapabilities(tunServiceInstalled: true),
+    );
+    await start(t, FakeClientBackend(initial: withService));
+    expect(find.text('按需服务免 UAC'), findsOneWidget);
+    await press(t, find.text('查看详情').first);
+    expect(find.textContaining('无需弹窗授权'), findsOneWidget);
+    expect(find.text('授权并检查'), findsNothing);
+    await press(t, find.text('关闭').last);
+  });
 }

@@ -2,7 +2,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Versioned IPC protocol between unprivileged runtime and elevated helper.
-pub const IPC_PROTOCOL_VERSION: u32 = 3;
+pub const IPC_PROTOCOL_VERSION: u32 = 4;
+/// Windows on-demand restricted TUN service name registered by the per-machine MSI.
+pub const TUN_SERVICE_NAME: &str = "ChengliuTunService";
+/// Single-instance restricted Named Pipe hosted by the on-demand TUN service.
+pub const TUN_SERVICE_PIPE_NAME: &str = r"\\.\pipe\chengliu-tun-service-v4";
 pub const PROBE_BATCH_LIMIT: usize = 6;
 pub const DEFAULT_LOCAL_PROXY_PORT: u16 = 3067;
 pub const MIN_LOCAL_PROXY_PORT: u16 = 1024;
@@ -111,6 +115,7 @@ pub enum ReadinessStep {
     AdapterMissing,
     AdapterDown,
     RouteMissing,
+    DnsMissing,
     MixedPort,
     MixedPortConflict,
     MixedPortLookup,
@@ -130,6 +135,24 @@ pub enum SlowStartupTask {
     ClashServer,
 }
 
+/// Classified kernel error categories. Never attach raw kernel lines,
+/// domains, node tags, or configuration text across the diagnostic boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KernelErrorKind {
+    PermissionDenied,
+    TunDriverOrAdapter,
+    RouteOrDnsConfig,
+    PortInUse,
+    RuleSetLoad,
+    ConfigInvalid,
+    UpstreamOrTls,
+    DnsResolve,
+    ProcessCrash,
+    MissingDependency,
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadinessReport {
     pub step: ReadinessStep,
@@ -140,8 +163,12 @@ pub struct ReadinessReport {
     pub port_ready_ms: Option<u64>,
     pub api_ready_ms: Option<u64>,
     pub exited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<u32>,
     pub warnings: u32,
     pub errors: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub error_kinds: Vec<KernelErrorKind>,
 }
 
 pub const MAX_STARTUP_FAILURES: usize = 20;
@@ -165,6 +192,8 @@ pub struct AppError {
     pub user_message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readiness: Option<Box<ReadinessReport>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub residual_items: Vec<RecoveryItem>,
 }
 
 impl AppError {
@@ -176,11 +205,17 @@ impl AppError {
             retryable: false,
             user_message: user_message.into(),
             readiness: None,
+            residual_items: Vec::new(),
         }
     }
 
     pub fn with_readiness(mut self, report: ReadinessReport) -> Self {
         self.readiness = Some(Box::new(report));
+        self
+    }
+
+    pub fn with_residuals(mut self, residual_items: Vec<RecoveryItem>) -> Self {
+        self.residual_items = residual_items;
         self
     }
 
@@ -564,6 +599,8 @@ pub struct PlatformCapabilities {
     pub supports_traffic: bool,
     pub can_install_core: bool,
     pub supports_tray: bool,
+    #[serde(default)]
+    pub tun_service_installed: bool,
 }
 
 impl PlatformCapabilities {
@@ -575,6 +612,7 @@ impl PlatformCapabilities {
             supports_traffic: true,
             can_install_core: true,
             supports_tray: true,
+            tun_service_installed: false,
         }
     }
 }
@@ -689,6 +727,12 @@ pub enum HelperRequest {
         protocol_version: u32,
         session_id: String,
         nonce_hex: String,
+    },
+    /// Handshake used exclusively over the per-machine Windows TUN service pipe
+    /// after kernel-level peer image, integrity level, and interactive session checks.
+    ServiceHandshake {
+        protocol_version: u32,
+        session_id: String,
     },
     InstallCore {
         zip_path: String,
@@ -819,6 +863,10 @@ pub enum HelperResponse {
         upload_bps: Option<u64>,
         elapsed_secs: u64,
         recent_logs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recent_error_kinds: Vec<KernelErrorKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<u32>,
     },
     SessionStopped {
         session_id: String,

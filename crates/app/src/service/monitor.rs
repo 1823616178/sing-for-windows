@@ -1,4 +1,6 @@
 use super::*;
+use chengliu_contract::KernelErrorKind;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 const KERNEL_INFO_COALESCE_WINDOW: Duration = Duration::from_secs(60);
@@ -16,6 +18,7 @@ impl AppService {
         let mut pending_info = 0usize;
         let mut pending_warn = 0usize;
         let mut pending_err = 0usize;
+        let mut pending_err_kinds: BTreeMap<KernelErrorKind, usize> = BTreeMap::new();
         let mut last_info_flush = Instant::now();
         let mut last_warn_flush: Option<Instant> = None;
         let mut last_err_flush: Option<Instant> = None;
@@ -44,14 +47,24 @@ impl AppService {
                             _ => pending_info += 1,
                         }
                     }
+                    for &kind in &status.recent_error_kinds {
+                        *pending_err_kinds.entry(kind).or_insert(0) += 1;
+                    }
                     let tick_now = Instant::now();
                     if pending_err > 0
                         && (!status.alive
                             || last_err_flush
                                 .is_none_or(|t| tick_now.duration_since(t) >= KERNEL_ERR_COALESCE_WINDOW))
                     {
-                        self.push_log(LogLevel::Error, Diagnostic::KernelErrors(pending_err));
+                        let mut summary: Vec<(KernelErrorKind, usize)> =
+                            pending_err_kinds.iter().map(|(&k, &c)| (k, c)).collect();
+                        summary.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                        self.push_log(
+                            LogLevel::Error,
+                            Diagnostic::KernelErrors(pending_err, summary),
+                        );
                         pending_err = 0;
+                        pending_err_kinds.clear();
                         last_err_flush = Some(tick_now);
                     }
                     if pending_warn > 0
@@ -73,7 +86,17 @@ impl AppService {
                     }
                     if !status.alive {
                         // Unexpected kernel exit!
-                        self.push_log(LogLevel::Error, "内核进程意外退出，正在核查并清理网络状态");
+                        let mode = {
+                            let inner = self.inner.lock().unwrap();
+                            inner.active_proxy_mode.unwrap_or(ProxyMode::LocalProxy)
+                        };
+                        self.push_log(
+                            LogLevel::Error,
+                            Diagnostic::KernelExited(
+                                status.exit_code,
+                                status.recent_error_kinds.clone(),
+                            ),
+                        );
                         let stop = self
                             .runtime
                             .stop_session(&session_id, "unexpected_exit")
@@ -88,7 +111,7 @@ impl AppService {
                             inner.download_bps = None;
                             inner.upload_bps = None;
                             inner.recovery_items = if !clean && residuals.is_empty() {
-                                vec![cleanup_error()]
+                                vec![fallback_cleanup_item(mode)]
                             } else {
                                 residuals
                             };

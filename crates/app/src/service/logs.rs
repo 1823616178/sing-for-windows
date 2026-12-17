@@ -1,5 +1,5 @@
 use super::*;
-use chengliu_contract::{ProbeIssue, ReadinessStep, MAX_STARTUP_FAILURES};
+use chengliu_contract::{KernelErrorKind, ProbeIssue, ReadinessStep, MAX_STARTUP_FAILURES};
 use chrono::Local;
 
 // Free-form node names, URLs, profile names and kernel output must not enter
@@ -16,7 +16,8 @@ pub(super) enum Diagnostic {
     Rules(u32, u32, bool),
     KernelEvents(usize),
     KernelWarnings(usize),
-    KernelErrors(usize),
+    KernelErrors(usize, Vec<(KernelErrorKind, usize)>),
+    KernelExited(Option<u32>, Vec<KernelErrorKind>),
     UpdateAvailable,
     UpdateCheckFailed(ErrorCode),
 }
@@ -49,7 +50,39 @@ impl Diagnostic {
             ),
             Self::KernelEvents(count) => format!("收到 {count} 条内核运行事件"),
             Self::KernelWarnings(count) => format!("检测到 {count} 条内核警告事件"),
-            Self::KernelErrors(count) => format!("检测到 {count} 条内核错误事件"),
+            Self::KernelErrors(count, kinds) => {
+                if kinds.is_empty() {
+                    format!("检测到 {count} 条内核错误事件")
+                } else {
+                    let parts: Vec<String> = kinds
+                        .into_iter()
+                        .take(3)
+                        .map(|(k, c)| format!("{} {c}", describe_kernel_error_kind(k)))
+                        .collect();
+                    format!("检测到 {count} 条内核错误事件（{}）", parts.join("、"))
+                }
+            }
+            Self::KernelExited(exit_code, kinds) => {
+                let mut msg = "内核进程意外退出，正在核查并清理网络状态".to_string();
+                if let Some(code) = exit_code {
+                    msg.push_str(&format!("（退出码 {}）", format_exit_code(code)));
+                }
+                if !kinds.is_empty() {
+                    let mut uniq: Vec<KernelErrorKind> = Vec::new();
+                    for k in kinds {
+                        if !uniq.contains(&k) {
+                            uniq.push(k);
+                        }
+                    }
+                    let labels: Vec<&str> = uniq
+                        .into_iter()
+                        .take(3)
+                        .map(describe_kernel_error_kind)
+                        .collect();
+                    msg.push_str(&format!("，分类：{}", labels.join("、")));
+                }
+                msg
+            }
             Self::UpdateAvailable => "检测到新的客户端发行版本".into(),
             Self::UpdateCheckFailed(code) => format!("检查客户端更新失败（{code:?}）"),
         }
@@ -67,6 +100,31 @@ fn describe_probe(issue: ProbeIssue) -> String {
     }
 }
 
+fn describe_kernel_error_kind(kind: KernelErrorKind) -> &'static str {
+    use KernelErrorKind::*;
+    match kind {
+        PermissionDenied => "权限不足",
+        TunDriverOrAdapter => "Wintun 虚拟网卡初始化失败",
+        RouteOrDnsConfig => "系统路由或 DNS 配置失败",
+        PortInUse => "监听端口被占用",
+        RuleSetLoad => "规则集文件加载失败",
+        ConfigInvalid => "运行配置无效",
+        UpstreamOrTls => "上游连接或 TLS 握手失败",
+        DnsResolve => "DNS 解析失败",
+        ProcessCrash => "内核异常崩溃",
+        MissingDependency => "缺少系统运行库或依赖 DLL",
+        Unknown => "未分类内核错误",
+    }
+}
+
+fn format_exit_code(code: u32) -> String {
+    if code >= 0x8000_0000 {
+        format!("0x{code:08X}")
+    } else {
+        code.to_string()
+    }
+}
+
 fn describe_step(step: ReadinessStep) -> String {
     use ReadinessStep::*;
     match step {
@@ -78,7 +136,8 @@ fn describe_step(step: ReadinessStep) -> String {
         NetworkQuery => "无法读取 Windows 网卡或路由表",
         AdapterMissing => "未检测到 TUN 网卡",
         AdapterDown => "TUN 网卡尚未启用",
-        RouteMissing => "TUN 网卡已启用，未检测到对应 IPv4 路由",
+        RouteMissing => "TUN 网卡已启用，未检测到有效接管路由",
+        DnsMissing => "TUN 网卡与路由已生效，未检测到隧道 DNS 配置",
         MixedPort => "本地代理端口未监听",
         MixedPortConflict => "其他进程占用了本地代理端口",
         MixedPortLookup => "无法查询本地代理端口归属",
@@ -125,6 +184,18 @@ fn describe_failure(failure: &StartupFailure) -> String {
                 let _ = write!(msg, "，控制接口和节点组已就绪（{api} ms）");
             }
             msg.push('。');
+        }
+        if let Some(code) = r.exit_code {
+            let _ = write!(msg, "\n内核退出码：{}。", format_exit_code(code));
+        }
+        if !r.error_kinds.is_empty() {
+            let labels: Vec<&str> = r
+                .error_kinds
+                .iter()
+                .copied()
+                .map(describe_kernel_error_kind)
+                .collect();
+            let _ = write!(msg, "\n内核错误分类：{}。", labels.join("、"));
         }
         if r.warnings > 0 || r.errors > 0 {
             let _ = write!(
@@ -364,21 +435,30 @@ mod tests {
                 port_ready_ms: Some(124),
                 api_ready_ms: Some(830),
                 exited: false,
+                exit_code: None,
                 warnings: 0,
                 errors: 0,
+                error_kinds: Vec::new(),
             }),
         };
         let msg = describe_failure(&failure);
-        assert!(msg.contains("IPv4 路由"));
+        assert!(msg.contains("有效接管路由"));
         assert!(msg.contains("830 ms"));
         assert!(!msg.contains("内核提前退出"));
+        failure.report.as_mut().unwrap().step = ReadinessStep::DnsMissing;
+        let msg = describe_failure(&failure);
+        assert!(msg.contains("隧道 DNS"));
         let r = failure.report.as_mut().unwrap();
         r.step = ReadinessStep::Version(ProbeIssue::Timeout);
         r.api_ready_ms = None;
         r.exited = true;
+        r.exit_code = Some(0xC000_0135);
+        r.error_kinds = vec![KernelErrorKind::MissingDependency];
         let msg = describe_failure(&failure);
         assert!(msg.contains("/version 请求超时"));
         assert!(msg.contains("内核提前退出"));
+        assert!(msg.contains("0xC0000135"));
+        assert!(msg.contains("缺少系统运行库或依赖 DLL"));
         assert!(!msg.contains("节点组已就绪"));
     }
 }

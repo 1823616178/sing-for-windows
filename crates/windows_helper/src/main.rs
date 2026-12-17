@@ -3,18 +3,47 @@ use chengliu_windows_helper::session::HelperController;
 use chengliu_windows_helper::win_sec::{
     current_user_sid_string, harden_dll_search, ignore_ctrl_break_in_helper, reject_reparse_points,
 };
+use chengliu_windows_helper::win_service::{configure_service_acl, run_windows_service};
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-// Main owns the synchronous pipe. Worker threads keep the traffic stream
-// and timers progressing even while the client is idle between requests.
-#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() -> ExitCode {
+// Service mode builds its own runtime inside Windows ServiceMain; per-session UAC /
+// LocalProxy mode enters the single-client pipe server loop directly.
+fn main() -> ExitCode {
     harden_dll_search();
     ignore_ctrl_break_in_helper();
 
     let args: Vec<String> = std::env::args().collect();
+    if args.len() == 2 {
+        match args[1].as_str() {
+            "--service" => {
+                return match run_windows_service() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(_) => ExitCode::from(10),
+                };
+            }
+            "--configure-service-acl" => {
+                return match configure_service_acl() {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(_) => ExitCode::from(11),
+                };
+            }
+            _ => return ExitCode::from(2),
+        }
+    }
+
+    let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    else {
+        return ExitCode::from(1);
+    };
+    runtime.block_on(run_ephemeral_helper(args))
+}
+
+async fn run_ephemeral_helper(args: Vec<String>) -> ExitCode {
     let mut pipe_name: Option<String> = None;
     let mut session_id: Option<String> = None;
     let mut nonce_file: Option<PathBuf> = None;

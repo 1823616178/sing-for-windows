@@ -217,8 +217,8 @@ class ClientController extends StateNotifier<ClientUiState> {
       _cooldown = Timer(const Duration(minutes: 5), () {
         _cooldown = null;
       });
-      if (mode == ProxyMode.tun) {
-        // Only a fresh user action may launch an elevated process.
+      if (mode == ProxyMode.tun && !now.capabilities.tunServiceInstalled) {
+        // Only a fresh user action may launch an elevated UAC process.
         unawaited(onTunReconnect?.call(profile));
       } else {
         unawaited(connectActive());

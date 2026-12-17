@@ -123,6 +123,7 @@ struct AppInner {
     recovery_checked_at_ms: Option<i64>,
     app_version: String,
     app_update: AppUpdateInfo,
+    tun_service_installed: bool,
     previews: HashMap<String, Arc<PendingPreview>>,
     staged: HashMap<String, Arc<PendingStaged>>,
 }
@@ -134,6 +135,25 @@ fn cleanup_error() -> RecoveryItem {
         description: "未能确认助手清理结果，请重新检查网络恢复".into(),
         owned_by_session: true,
         modified_externally: false,
+    }
+}
+
+fn fallback_cleanup_item(mode: ProxyMode) -> RecoveryItem {
+    match mode {
+        ProxyMode::Tun => RecoveryItem {
+            category: "tun_ledger".into(),
+            identifier: "cleanup".into(),
+            description: "未能确认 TUN 会话与网络清理结果，请检查虚拟网卡、路由与 DNS 恢复".into(),
+            owned_by_session: true,
+            modified_externally: false,
+        },
+        ProxyMode::LocalProxy => RecoveryItem {
+            category: "system_proxy".into(),
+            identifier: "cleanup".into(),
+            description: "未能确认本地代理会话清理结果，请重新检查 Windows 系统代理状态".into(),
+            owned_by_session: true,
+            modified_externally: false,
+        },
     }
 }
 
@@ -218,6 +238,7 @@ impl AppService {
         let (events, _) = broadcast::channel(256);
         let failures = store.load_startup_failures();
         let startup_diagnostics = logs::restore_failures(&failures);
+        let tun_service_installed = runtime.tun_service_installed();
         let mut inner = AppInner {
             seq: 1 + failures.len() as u64,
             coordinator: SessionCoordinator::default(),
@@ -245,6 +266,7 @@ impl AppService {
             recovery_checked_at_ms: None,
             app_version: app_version.clone(),
             app_update: AppUpdateInfo::idle(app_version, release_page_url),
+            tun_service_installed,
             previews: HashMap::new(),
             staged: HashMap::new(),
         };

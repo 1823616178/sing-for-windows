@@ -808,6 +808,7 @@ class PlatformCapabilities {
     this.supportsTraffic = true,
     this.canInstallCore = true,
     this.supportsTray = true,
+    this.tunServiceInstalled = false,
   });
 
   final bool supportsTun;
@@ -816,6 +817,7 @@ class PlatformCapabilities {
   final bool supportsTraffic;
   final bool canInstallCore;
   final bool supportsTray;
+  final bool tunServiceInstalled;
 
   factory PlatformCapabilities.fromJson(Map<String, dynamic> j) =>
       PlatformCapabilities(
@@ -825,6 +827,7 @@ class PlatformCapabilities {
         supportsTraffic: (j['supports_traffic'] as bool?) ?? true,
         canInstallCore: (j['can_install_core'] as bool?) ?? true,
         supportsTray: (j['supports_tray'] as bool?) ?? true,
+        tunServiceInstalled: (j['tun_service_installed'] as bool?) ?? false,
       );
 }
 

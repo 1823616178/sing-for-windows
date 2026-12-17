@@ -44,18 +44,31 @@ impl HelperController {
         }
 
         let graceful = sess.process.stop(GRACEFUL_STOP_TIMEOUT);
+        if sess.process.is_alive() {
+            residual_items.push(RecoveryItem {
+                category: "process".to_string(),
+                identifier: format!("pid:{}", sess.process.pid()),
+                description: "断开后内核进程未能完全退出，请核查系统进程与网络状态".to_string(),
+                owned_by_session: true,
+                modified_externally: false,
+            });
+        }
 
         // Promptly remove plaintext runtime config & session directory.
         let _ = fs::remove_file(&sess.runtime_config_path);
         remove_dir_forcing_writable(&sess.session_dir);
 
-        // Give Windows a brief moment to tear down Wintun interface after kernel exit.
+        // Poll briefly for Wintun interface, routes, and DNS teardown to finish cleanly.
         if sess.proxy_mode == ProxyMode::Tun && !sess.test_no_tun {
-            std::thread::sleep(Duration::from_millis(350));
-            let mut tun_res = verify_network_restored(
+            if !graceful {
+                cleanup_owned_nrpt_residuals(&sess.baseline, &sess.tun_dns_servers);
+            }
+            let mut tun_res = wait_network_restored(
                 &sess.baseline,
                 sess.adapter_name.as_deref(),
                 sess.adapter_luid,
+                &sess.tun_dns_servers,
+                NETWORK_TEARDOWN_WAIT,
             )
             .unwrap_or_else(|_| {
                 vec![RecoveryItem {
@@ -69,13 +82,25 @@ impl HelperController {
             residual_items.append(&mut tun_res);
         }
 
-        if sess.session_dir.try_exists().unwrap_or(true)
-            || (residual_items.is_empty() && self.remove_ledger().is_err())
-        {
+        if sess.session_dir.try_exists().unwrap_or(true) {
             residual_items.push(RecoveryItem {
                 category: "storage".into(),
                 identifier: "session".into(),
-                description: "未能删除会话目录或恢复记录".into(),
+                description: "未能删除临时会话目录".into(),
+                owned_by_session: true,
+                modified_externally: false,
+            });
+        }
+        if residual_items.is_empty() && self.remove_ledger().is_err() {
+            residual_items.push(RecoveryItem {
+                category: if sess.proxy_mode == ProxyMode::Tun {
+                    "tun_ledger"
+                } else {
+                    "ledger"
+                }
+                .into(),
+                identifier: "recovery.json".into(),
+                description: "未能删除恢复记录文件".into(),
                 owned_by_session: true,
                 modified_externally: false,
             });
@@ -162,20 +187,46 @@ impl HelperController {
             remove_dir_forcing_writable(&sdir);
         }
         if sdir.try_exists().unwrap_or(true) {
-            return unknown();
+            items.push(RecoveryItem {
+                category: "storage".into(),
+                identifier: "session".into(),
+                description: "上次会话临时目录仍被占用，未能清理".into(),
+                owned_by_session: true,
+                modified_externally: false,
+            });
         }
         if ledger.proxy_mode == ProxyMode::Tun {
-            let Ok(mut net_items) = verify_network_restored(
-                &NetworkBaseline::default(),
+            let baseline = ledger.network_baseline.clone().unwrap_or_default();
+            cleanup_owned_nrpt_residuals(&baseline, &ledger.tun_dns_servers);
+            match verify_network_restored(
+                &baseline,
                 ledger.adapter_name.as_deref(),
                 ledger.adapter_luid,
-            ) else {
-                return unknown();
-            };
-            items.append(&mut net_items);
+                &ledger.tun_dns_servers,
+            ) {
+                Ok(mut net_items) => items.append(&mut net_items),
+                Err(_) => items.push(RecoveryItem {
+                    category: "network".into(),
+                    identifier: "verify".into(),
+                    description: "恢复期间未能核查 Windows 网卡、路由或 DNS 状态".into(),
+                    owned_by_session: false,
+                    modified_externally: false,
+                }),
+            }
         }
         if items.is_empty() && self.remove_ledger().is_err() {
-            return unknown();
+            items.push(RecoveryItem {
+                category: if ledger.proxy_mode == ProxyMode::Tun {
+                    "tun_ledger"
+                } else {
+                    "ledger"
+                }
+                .into(),
+                identifier: "recovery.json".into(),
+                description: "未能删除恢复记录文件".into(),
+                owned_by_session: true,
+                modified_externally: false,
+            });
         }
         HelperResponse::RecoveryReport {
             pending: !items.is_empty(),
@@ -227,6 +278,8 @@ mod tests {
         let ledger: RecoveryLedger = serde_json::from_value(old).unwrap();
         assert_eq!(ledger.proxy_mode, ProxyMode::Tun);
         assert!(ledger.system_proxy.is_none());
+        assert!(ledger.tun_dns_servers.is_empty());
+        assert!(ledger.network_baseline.is_none());
     }
 
     #[test]

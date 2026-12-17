@@ -40,6 +40,18 @@
     <Feature Id="Chengliu" Title="澄流">
       <ComponentGroupRef Id="ApplicationFiles" />
     </Feature>
+
+    <CustomAction Id="ConfigureTunServiceAcl"
+                  FileRef="ChengliuHelperExe"
+                  ExeCommand="--configure-service-acl"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="ConfigureTunServiceAcl"
+              After="InstallServices"
+              Condition="NOT REMOVE=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
   </Package>
 
   <Fragment>
@@ -70,8 +82,23 @@
       <Component>
         <File Id="ChengliuBridgeDll" Source="!(bindpath.payload)\chengliu_bridge.dll" KeyPath="yes" />
       </Component>
-      <Component>
+      <Component Id="ChengliuHelperComponent">
         <File Id="ChengliuHelperExe" Source="!(bindpath.payload)\chengliu-helper.exe" KeyPath="yes" />
+        <ServiceInstall Id="InstallChengliuTunService"
+                        Name="ChengliuTunService"
+                        DisplayName="澄流 TUN 虚拟网卡助手服务"
+                        Description="按需为澄流桌面客户端提供受限的 TUN 虚拟网卡生命周期管理，空闲时自动退出。"
+                        Type="ownProcess"
+                        Start="demand"
+                        ErrorControl="normal"
+                        Account="LocalSystem"
+                        Arguments="--service"
+                        Vital="yes" />
+        <ServiceControl Id="ControlChengliuTunService"
+                        Name="ChengliuTunService"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
       </Component>
       <Component>
         <RegistryValue Root="HKLM" Key="Software\Chengliu"

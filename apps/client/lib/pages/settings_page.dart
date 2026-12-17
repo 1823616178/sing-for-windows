@@ -80,7 +80,9 @@ class SettingsPage extends StatelessWidget {
                       title: '接入模式',
                       subtitle: snap.effectiveProxyMode == ProxyMode.localProxy
                           ? '本机回环混合代理（HTTP + SOCKS5），无需管理员权限，可配合 Windows 系统代理使用'
-                          : 'Wintun 虚拟网卡接管系统路由，支持全部应用流量，启动时申请管理员权限',
+                          : (caps.tunServiceInstalled
+                                ? 'Wintun 虚拟网卡接管系统路由，支持全部应用流量，已由按需 TUN 服务托管（无需每次弹窗授权）'
+                                : 'Wintun 虚拟网卡接管系统路由，支持全部应用流量，启动时申请管理员权限'),
                       trailing: OrbitSegmentedControl<ProxyMode>(
                         value: snap.effectiveProxyMode,
                         enabled:
@@ -206,8 +208,9 @@ class SettingsPage extends StatelessWidget {
                   ),
                   OrbitRowLine(
                     title: '内核异常退出后自动重连',
-                    subtitle:
-                        '清理后等待 5 秒。本地代理自动重连，TUN 需确认管理员授权，后台时通过托盘提醒。5 分钟内只尝试一次。',
+                    subtitle: caps.tunServiceInstalled
+                        ? '清理后等待 5 秒。本地代理和已安装按需服务的 TUN 自动重连。5 分钟内只尝试一次。'
+                        : '清理后等待 5 秒。本地代理自动重连，TUN 需确认管理员授权，后台时通过托盘提醒。5 分钟内只尝试一次。',
                     showTopBorder: true,
                     trailing: OrbitSwitch(
                       value: prefs.autoReconnect,

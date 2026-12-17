@@ -41,6 +41,44 @@ impl HelperPipeClient {
         expected_pid: u32,
         limit: Duration,
     ) -> Result<Self, AppError> {
+        Self::connect_with_handshake(
+            pipe_name,
+            session_id,
+            expected_pid,
+            limit,
+            HelperRequest::Handshake {
+                protocol_version: IPC_PROTOCOL_VERSION,
+                session_id: session_id.to_string(),
+                nonce_hex: nonce_hex.to_string(),
+            },
+        )
+    }
+
+    pub fn connect_service_and_handshake(
+        pipe_name: &str,
+        session_id: &str,
+        expected_pid: u32,
+        limit: Duration,
+    ) -> Result<Self, AppError> {
+        Self::connect_with_handshake(
+            pipe_name,
+            session_id,
+            expected_pid,
+            limit,
+            HelperRequest::ServiceHandshake {
+                protocol_version: IPC_PROTOCOL_VERSION,
+                session_id: session_id.to_string(),
+            },
+        )
+    }
+
+    fn connect_with_handshake(
+        pipe_name: &str,
+        session_id: &str,
+        expected_pid: u32,
+        limit: Duration,
+        handshake: HelperRequest,
+    ) -> Result<Self, AppError> {
         let (tx, rx) = mpsc::channel::<Request>();
         let name = pipe_name.to_owned();
         let (ready, opened) = mpsc::channel();
@@ -56,7 +94,7 @@ impl HelperPipeClient {
                 let Ok(mut pipe) = runtime.block_on(timeout_open(name, limit)) else {
                     return;
                 };
-                // Verify the kernel-reported server PID before disclosing the nonce.
+                // Verify the kernel-reported server PID before sending handshake.
                 let mut pid = 0;
                 let valid = unsafe {
                     GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid).is_ok()
@@ -85,11 +123,7 @@ impl HelperPipeClient {
             ));
         }
         let mut client = Self { tx };
-        let ack = client.send_request(&HelperRequest::Handshake {
-            protocol_version: IPC_PROTOCOL_VERSION,
-            session_id: session_id.to_string(),
-            nonce_hex: nonce_hex.to_string(),
-        })?;
+        let ack = client.send_request(&handshake)?;
 
         match ack {
             HelperResponse::HandshakeAck {

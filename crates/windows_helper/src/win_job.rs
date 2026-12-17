@@ -1,19 +1,21 @@
-use crate::win_sec::to_wide_null;
-use chengliu_contract::{AppError, ErrorCode, ErrorStage, SlowStartupTask};
-use std::collections::VecDeque;
+use crate::win_sec::{ignore_ctrl_break_in_helper, to_wide_null};
+use chengliu_contract::{AppError, ErrorCode, ErrorStage, KernelErrorKind, SlowStartupTask};
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::os::windows::io::FromRawHandle;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, STILL_ACTIVE, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
-use windows::Win32::System::Console::{GenerateConsoleCtrlEvent, CTRL_BREAK_EVENT};
+use windows::Win32::System::Console::{
+    AllocConsole, GenerateConsoleCtrlEvent, GetConsoleWindow, CTRL_BREAK_EVENT,
+};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -27,34 +29,185 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
+/// Ensure the current process has a console attached (in Session 0 Windows services,
+/// AllocConsole creates a headless invisible console) and ignores CTRL_BREAK_EVENT so
+/// child process groups can be gracefully stopped with CTRL_BREAK_EVENT.
+pub fn ensure_hidden_console_for_ctrl_break() {
+    unsafe {
+        if GetConsoleWindow().0.is_null() {
+            let _ = AllocConsole();
+        }
+    }
+    ignore_ctrl_break_in_helper();
+}
+
 /// Managed `sing-box.exe` child process attached to a Win32 Job Object (`KILL_ON_JOB_CLOSE`).
 pub struct ManagedKernelProcess {
     job: HANDLE,
     process: HANDLE,
     pid: u32,
     logs: Arc<Mutex<KernelLogs>>,
+    reader_eof: Arc<(Mutex<bool>, Condvar)>,
 }
 
 #[derive(Default)]
 struct KernelLogs {
     levels: VecDeque<&'static str>,
+    error_kinds: VecDeque<KernelErrorKind>,
+    startup_error_kinds: BTreeSet<KernelErrorKind>,
     slow_task: Option<SlowStartupTask>,
+}
+
+fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub fn classify_kernel_error_line(clean_line: &str) -> KernelErrorKind {
+    let lower = clean_line.to_ascii_lowercase();
+    if lower.contains("panic:")
+        || lower.contains("fatal error:")
+        || lower.contains("runtime error:")
+    {
+        return KernelErrorKind::ProcessCrash;
+    }
+    if lower.contains("libcronet")
+        || lower.contains("module could not be found")
+        || lower.contains("procedure could not be found")
+        || (lower.contains(".dll")
+            && !lower.contains("wintun")
+            && (lower.contains("load") || lower.contains("missing")))
+    {
+        return KernelErrorKind::MissingDependency;
+    }
+    if lower.contains("access is denied")
+        || lower.contains("permission denied")
+        || lower.contains("requires elevation")
+        || lower.contains("operation not permitted")
+        || lower.contains("administrator")
+        || lower.contains("privilege")
+    {
+        return KernelErrorKind::PermissionDenied;
+    }
+    if lower.contains("address already in use")
+        || lower.contains("only one usage of each socket address")
+        || lower.contains("bind:")
+        || lower.contains("listen tcp")
+        || lower.contains("listen udp")
+    {
+        return KernelErrorKind::PortInUse;
+    }
+    if lower.contains("wintun")
+        || lower.contains("open interface")
+        || lower.contains("create tun")
+        || lower.contains("tun interface")
+        || lower.contains("setupapi")
+        || lower.contains("winipcfg")
+    {
+        return KernelErrorKind::TunDriverOrAdapter;
+    }
+    if lower.contains("auto_route")
+        || lower.contains("auto-route")
+        || lower.contains("ipforward")
+        || lower.contains("route table")
+        || lower.contains("add route")
+        || lower.contains("default interface")
+        || lower.contains("set interface dns")
+        || lower.contains("nrpt")
+        || lower.contains("configure dns")
+    {
+        return KernelErrorKind::RouteOrDnsConfig;
+    }
+    if lower.contains("rule-set")
+        || lower.contains("rule_set")
+        || lower.contains(".srs")
+    {
+        return KernelErrorKind::RuleSetLoad;
+    }
+    if lower.contains("decode config")
+        || lower.contains("parse config")
+        || lower.contains("unknown field")
+        || lower.contains("invalid config")
+        || lower.contains("initialize inbound")
+        || lower.contains("initialize outbound")
+    {
+        return KernelErrorKind::ConfigInvalid;
+    }
+    if lower.contains("dns:")
+        || lower.contains("dns/")
+        || lower.contains("lookup ")
+        || lower.contains("no such host")
+        || lower.contains("server misbehaving")
+        || lower.contains("nxdomain")
+    {
+        return KernelErrorKind::DnsResolve;
+    }
+    if lower.contains("tls")
+        || lower.contains("x509")
+        || lower.contains("certificate")
+        || lower.contains("handshake")
+        || lower.contains("dial ")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("i/o timeout")
+        || lower.contains("quic")
+        || lower.contains("outbound/")
+    {
+        return KernelErrorKind::UpstreamOrTls;
+    }
+    KernelErrorKind::Unknown
+}
+
+pub fn classify_exit_code(code: u32) -> Option<KernelErrorKind> {
+    match code {
+        0 => None,
+        0xC000_0135 | 0xC000_0139 | 0xC000_007B => Some(KernelErrorKind::MissingDependency),
+        0xC000_0005 | 0xC000_00FD | 0xC000_0409 | 0xC000_001D | 2 => {
+            Some(KernelErrorKind::ProcessCrash)
+        }
+        5 => Some(KernelErrorKind::PermissionDenied),
+        _ => None,
+    }
 }
 
 impl KernelLogs {
     fn record(&mut self, line: &str) {
-        if line.trim().is_empty() {
+        let clean = strip_ansi(line);
+        let trimmed = clean.trim();
+        if trimmed.is_empty() {
             return;
         }
-        let level = if line.contains("ERROR") || line.contains("FATAL") {
+        let lower = trimmed.to_ascii_lowercase();
+        let is_panic = lower.starts_with("panic:")
+            || lower.contains("fatal error:")
+            || lower.contains("runtime error:");
+        let level = if is_panic || trimmed.contains("ERROR") || trimmed.contains("FATAL") {
+            let kind = classify_kernel_error_line(trimmed);
+            if self.error_kinds.len() >= 200 {
+                self.error_kinds.pop_front();
+            }
+            self.error_kinds.push_back(kind);
+            if self.startup_error_kinds.len() < 8 {
+                self.startup_error_kinds.insert(kind);
+            }
             "ERROR"
-        } else if line.contains("WARN") {
+        } else if trimmed.contains("WARN") {
             // sing-box 1.14.9 common/taskmonitor emits nested warnings.
             // Keep only known task categories, preferring the specific one.
-            if let Some(task) = line
-                .trim_end()
-                .strip_suffix(" take too much time to finish!")
-            {
+            if let Some(task) = trimmed.strip_suffix(" take too much time to finish!") {
                 use SlowStartupTask::*;
                 if task.ends_with("open interface") {
                     self.slow_task = Some(TunOpen);
@@ -223,6 +376,8 @@ impl ManagedKernelProcess {
 
             let logs = Arc::new(Mutex::new(KernelLogs::default()));
             let logs_bg = Arc::clone(&logs);
+            let reader_eof = Arc::new((Mutex::new(false), Condvar::new()));
+            let reader_eof_bg = Arc::clone(&reader_eof);
             let raw_read = read_pipe.0 as usize;
             std::thread::spawn(move || {
                 let file = File::from_raw_handle(raw_read as *mut std::ffi::c_void);
@@ -232,6 +387,11 @@ impl ManagedKernelProcess {
                         guard.record(&line);
                     }
                 }
+                let (lock, cvar) = &*reader_eof_bg;
+                if let Ok(mut done) = lock.lock() {
+                    *done = true;
+                    cvar.notify_all();
+                }
             });
 
             Ok(Self {
@@ -239,6 +399,7 @@ impl ManagedKernelProcess {
                 process: pi.hProcess,
                 pid: pi.dwProcessId,
                 logs,
+                reader_eof,
             })
         }
     }
@@ -248,12 +409,38 @@ impl ManagedKernelProcess {
     }
 
     pub fn is_alive(&self) -> bool {
+        self.exit_code().is_none()
+    }
+
+    pub fn exit_code(&self) -> Option<u32> {
         unsafe {
             let mut code = 0u32;
             if GetExitCodeProcess(self.process, &mut code).is_ok() {
-                code == STILL_ACTIVE.0 as u32
+                (code != STILL_ACTIVE.0 as u32).then_some(code)
             } else {
-                false
+                Some(1)
+            }
+        }
+    }
+
+    /// Wait briefly for the stdout/stderr reader thread to consume trailing FATAL lines
+    /// after the child process exits, preventing a race where the fatal reason is lost.
+    pub fn wait_logs_drained(&self, max_wait: Duration) {
+        let (lock, cvar) = &*self.reader_eof;
+        let Ok(mut done) = lock.lock() else {
+            return;
+        };
+        let deadline = Instant::now() + max_wait;
+        while !*done {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let Ok((guard, res)) = cvar.wait_timeout(done, remaining) else {
+                break;
+            };
+            done = guard;
+            if res.timed_out() {
+                break;
             }
         }
     }
@@ -262,9 +449,38 @@ impl ManagedKernelProcess {
         self.logs.lock().ok()?.slow_task
     }
 
+    pub(crate) fn startup_error_kinds(&self) -> Vec<KernelErrorKind> {
+        let mut kinds: Vec<KernelErrorKind> = self
+            .logs
+            .lock()
+            .ok()
+            .map(|g| g.startup_error_kinds.iter().copied().collect())
+            .unwrap_or_default();
+        if let Some(code) = self.exit_code() {
+            if let Some(k) = classify_exit_code(code) {
+                if !kinds.contains(&k) {
+                    kinds.push(k);
+                }
+            }
+        }
+        // Drop generic Unknown when more specific error categories were identified.
+        if kinds.len() > 1 {
+            kinds.retain(|k| *k != KernelErrorKind::Unknown);
+        }
+        kinds
+    }
+
     pub fn drain_logs(&self) -> Vec<String> {
         if let Ok(mut guard) = self.logs.lock() {
             guard.levels.drain(..).map(str::to_owned).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn drain_error_kinds(&self) -> Vec<KernelErrorKind> {
+        if let Ok(mut guard) = self.logs.lock() {
+            guard.error_kinds.drain(..).collect()
         } else {
             Vec::new()
         }
@@ -357,5 +573,36 @@ mod tests {
         logs.record("INFO[0010] open interface take too much time to finish!");
         assert_eq!(logs.slow_task, None);
         assert_eq!(logs.levels.len(), 200);
+    }
+
+    #[test]
+    fn classifies_kernel_errors_and_panics_without_retaining_secrets() {
+        let mut logs = KernelLogs::default();
+        logs.record("\x1b[31mFATAL\x1b[0m[0000] start service: open interface private.example: Access is denied.");
+        logs.record("ERROR[0001] inbound/tun[my-tun]: failed to load wintun.dll");
+        logs.record("ERROR[0002] outbound/vless[secret-node]: tls handshake failed: x509: unknown authority");
+        logs.record("ERROR[0003] listen tcp 127.0.0.1:3067: bind: Only one usage of each socket address");
+        logs.record("panic: runtime error: invalid memory address or nil pointer dereference");
+
+        let kinds: Vec<_> = logs.error_kinds.iter().copied().collect();
+        assert_eq!(
+            kinds,
+            vec![
+                KernelErrorKind::PermissionDenied,
+                KernelErrorKind::TunDriverOrAdapter,
+                KernelErrorKind::UpstreamOrTls,
+                KernelErrorKind::PortInUse,
+                KernelErrorKind::ProcessCrash,
+            ]
+        );
+        assert_eq!(logs.levels, ["ERROR"; 5]);
+        assert_eq!(
+            classify_exit_code(0xC000_0135),
+            Some(KernelErrorKind::MissingDependency)
+        );
+        assert_eq!(
+            classify_exit_code(0xC000_0005),
+            Some(KernelErrorKind::ProcessCrash)
+        );
     }
 }

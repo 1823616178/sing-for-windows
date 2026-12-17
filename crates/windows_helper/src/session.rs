@@ -1,8 +1,9 @@
 use crate::clash_api::{ClashApiClient, LiveTrafficState, SelectorSnapshot};
 use crate::win_job::ManagedKernelProcess;
 use crate::win_net::{
-    capture_network_baseline, check_tun_ready, verify_loopback_tcp_port_owner,
-    verify_network_restored, NetworkBaseline,
+    capture_network_baseline, check_tun_ready, cleanup_owned_nrpt_residuals,
+    verify_loopback_tcp_port_owner, verify_network_restored, wait_network_restored,
+    NetworkBaseline, TunReadinessExpectation,
 };
 use crate::win_proxy::{AppliedSystemProxy, SystemProxyManager};
 use crate::win_sec::reject_reparse_points;
@@ -31,6 +32,8 @@ use std::time::{Duration, Instant};
 
 const STARTUP_READINESS_TIMEOUT: Duration = Duration::from_secs(20);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const NETWORK_TEARDOWN_WAIT: Duration = Duration::from_secs(2);
+const LOG_DRAIN_WAIT: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RecoveryLedger {
@@ -43,6 +46,10 @@ struct RecoveryLedger {
     proxy_mode: ProxyMode,
     adapter_name: Option<String>,
     adapter_luid: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tun_dns_servers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    network_baseline: Option<NetworkBaseline>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     system_proxy: Option<AppliedSystemProxy>,
     session_dir: String,
@@ -79,6 +86,7 @@ struct ActiveSession {
     system_proxy_active: bool,
     adapter_name: Option<String>,
     adapter_luid: Option<u64>,
+    tun_dns_servers: Vec<String>,
     test_no_tun: bool,
     session_dir: PathBuf,
     runtime_config_path: PathBuf,
@@ -91,14 +99,25 @@ struct ActiveSession {
     started_at: Instant,
 }
 
-/// Stateful controller inside the elevated helper process.
+/// Stateful controller inside the elevated helper or restricted TUN service process.
 pub struct HelperController {
     protected_root: PathBuf,
+    tun_only: bool,
     active: Option<ActiveSession>,
 }
 
 impl HelperController {
     pub fn new(protected_root: PathBuf) -> Result<Self, AppError> {
+        Self::with_mode(protected_root, false)
+    }
+
+    /// Construct a controller bound to TUN-only mode (used by the LocalSystem Windows
+    /// service so it can never be asked to mutate per-user HKCU system proxy state).
+    pub fn new_tun_service(protected_root: PathBuf) -> Result<Self, AppError> {
+        Self::with_mode(protected_root, true)
+    }
+
+    fn with_mode(protected_root: PathBuf, tun_only: bool) -> Result<Self, AppError> {
         reject_reparse_points(&protected_root)?;
         fs::create_dir_all(&protected_root).map_err(|_| {
             AppError::new(
@@ -109,8 +128,13 @@ impl HelperController {
         })?;
         Ok(Self {
             protected_root,
+            tun_only,
             active: None,
         })
+    }
+
+    pub fn has_active_session(&self) -> bool {
+        self.active.is_some()
     }
 
     pub fn default_protected_root() -> PathBuf {
@@ -147,11 +171,13 @@ impl HelperController {
     async fn dispatch(&mut self, req: HelperRequest) -> Result<HelperResponse, AppError> {
         let polling = matches!(req, HelperRequest::PollStatus { .. });
         match req {
-            HelperRequest::Handshake { .. } => Err(AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "重复握手请求已拒绝",
-            )),
+            HelperRequest::Handshake { .. } | HelperRequest::ServiceHandshake { .. } => {
+                Err(AppError::new(
+                    ErrorCode::IpcAuthFailed,
+                    ErrorStage::Privilege,
+                    "重复握手请求已拒绝",
+                ))
+            }
             HelperRequest::InstallCore {
                 zip_path,
                 expected_zip_sha256,
@@ -404,8 +430,20 @@ impl HelperController {
                         "会话标识不匹配",
                     ));
                 }
-                let alive = sess.process.is_alive();
+                let exit_code = sess.process.exit_code();
+                let alive = exit_code.is_none();
+                if !alive {
+                    sess.process.wait_logs_drained(LOG_DRAIN_WAIT);
+                }
                 let logs = sess.process.drain_logs();
+                let mut error_kinds = sess.process.drain_error_kinds();
+                if let Some(code) = exit_code {
+                    if let Some(kind) = crate::win_job::classify_exit_code(code) {
+                        if !error_kinds.contains(&kind) {
+                            error_kinds.push(kind);
+                        }
+                    }
+                }
                 // Keep process and traffic checks at 1 Hz. Explicit queries always
                 // refresh, and a lost control API is retried on each heartbeat.
                 let refresh = !polling || sess.selector.is_none();
@@ -451,6 +489,8 @@ impl HelperController {
                     upload_bps: traffic_ok.then(|| sess.traffic.upload_bps.load(Ordering::SeqCst)),
                     elapsed_secs: sess.started_at.elapsed().as_secs(),
                     recent_logs: logs,
+                    recent_error_kinds: error_kinds,
+                    exit_code,
                 })
             }
             HelperRequest::StopSession {

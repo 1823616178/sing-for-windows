@@ -59,15 +59,49 @@ pub fn launch_helper(
     launch_helper_with_privilege(mode, store, session_id, true)
 }
 
-/// Spawn `chengliu-helper.exe`, elevating via UAC only when `elevate == true` (TUN mode).
-/// LocalProxy mode spawns unprivileged in the current user session with `--protected-root`
-/// pointing at `store.root()`, avoiding UAC prompts and ensuring HKCU system proxy access.
+/// Returns true when the on-demand restricted Windows TUN service is installed,
+/// verified against the embedded helper digest, and startable without UAC.
+pub fn is_tun_service_available(mode: &HelperLaunchMode) -> bool {
+    match mode {
+        HelperLaunchMode::ElevatedUac { helper_exe } => {
+            crate::service_client::probe_verified_tun_service(helper_exe)
+        }
+        HelperLaunchMode::DirectForTests { .. } => false,
+    }
+}
+
+/// Try to connect to the verified on-demand Windows TUN service without triggering UAC.
+/// Returns `Ok(None)` when the service is not installed or unavailable.
+pub fn try_connect_tun_service(
+    mode: &HelperLaunchMode,
+    session_id: &str,
+) -> Result<Option<LaunchedHelper>, AppError> {
+    match mode {
+        HelperLaunchMode::ElevatedUac { helper_exe } => {
+            crate::service_client::connect_verified_tun_service(helper_exe, session_id)
+        }
+        HelperLaunchMode::DirectForTests { .. } => Ok(None),
+    }
+}
+
+/// Spawn `chengliu-helper.exe`, preferring the verified on-demand Windows TUN service
+/// (zero UAC) when `elevate == true`, and falling back to UAC (`runas`) when no matching
+/// service is installed. LocalProxy mode spawns unprivileged in the current user session.
 pub fn launch_helper_with_privilege(
     mode: &HelperLaunchMode,
     store: &ProfileStore,
     session_id: &str,
     elevate: bool,
 ) -> Result<LaunchedHelper, AppError> {
+    if elevate {
+        if let HelperLaunchMode::ElevatedUac { helper_exe } = mode {
+            if let Some(launched) =
+                crate::service_client::connect_verified_tun_service(helper_exe, session_id)?
+            {
+                return Ok(launched);
+            }
+        }
+    }
     // Hold a read-only sharing lock through process creation and authentication.
     let _helper_guard = match mode {
         HelperLaunchMode::ElevatedUac { helper_exe } => Some(verify_helper(helper_exe)?),
@@ -202,7 +236,7 @@ fn embedded_helper_digest() -> Option<[u8; 32]> {
     }
 }
 
-fn verify_helper(path: &Path) -> Result<File, AppError> {
+pub(crate) fn verify_helper(path: &Path) -> Result<File, AppError> {
     ensure_helper_exists(path)?;
     if !path.is_absolute() || locate_helper_exe().as_deref() != Some(path) {
         return Err(integrity_error());

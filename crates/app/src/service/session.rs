@@ -388,9 +388,19 @@ impl AppService {
             Err(_) => (
                 false,
                 vec![RecoveryItem {
-                    category: "ipc".to_string(),
+                    category: if was_local_proxy {
+                        "system_proxy"
+                    } else {
+                        "network"
+                    }
+                    .to_string(),
                     identifier: "disconnect".to_string(),
-                    description: "断开时助手控制通道异常，请核对网卡与路由状态".to_string(),
+                    description: if was_local_proxy {
+                        "断开时本地代理助手控制通道异常，请核对 Windows 系统代理状态"
+                    } else {
+                        "断开时助手控制通道异常，请核对虚拟网卡、路由与 DNS 状态"
+                    }
+                    .to_string(),
                     owned_by_session: true,
                     modified_externally: false,
                 }],
@@ -492,7 +502,7 @@ impl AppService {
             inner.recovery_items.iter().any(|item| {
                 matches!(
                     item.category.as_str(),
-                    "tun_ledger" | "adapter" | "route" | "network"
+                    "tun_ledger" | "adapter" | "route" | "dns" | "network" | "process"
                 )
             })
         };
@@ -501,8 +511,10 @@ impl AppService {
         } else {
             self.runtime.verify_recovery(allow_elevation).await?
         };
+        let service_installed = self.runtime.tun_service_installed();
         {
             let mut inner = self.inner.lock().unwrap();
+            inner.tun_service_installed = service_installed;
             inner.recovery_items = items;
             inner.recovery_checked_at_ms = Some(checked_at_ms);
             inner.coordinator.mark_recovery_pending(pending);

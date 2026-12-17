@@ -55,6 +55,9 @@ impl AppService {
         self.push_log(
             LogLevel::Info,
             match start_args.proxy_mode {
+                ProxyMode::Tun if self.runtime.tun_service_installed() => {
+                    "开始准备连接会话并通过澄流 TUN 服务启动虚拟网卡"
+                }
                 ProxyMode::Tun => "开始准备连接会话并申请虚拟网卡权限",
                 ProxyMode::LocalProxy => "开始准备本地代理会话",
             },
@@ -196,8 +199,8 @@ impl AppService {
         let revision = args.revision;
         let mode = args.proxy_mode;
 
-        // Advance to AwaitingElevation only when TUN mode needs UAC elevation.
-        if args.proxy_mode == ProxyMode::Tun {
+        // Advance to AwaitingElevation only when TUN mode needs interactive UAC elevation.
+        if args.proxy_mode == ProxyMode::Tun && !self.runtime.tun_service_installed() {
             {
                 let mut inner = self.inner.lock().unwrap();
                 if inner.coordinator.advance_to_elevation(&op_id).is_err() {
@@ -309,27 +312,55 @@ impl AppService {
             }
             Err(err) => {
                 let is_elevation_denied = err.code == ErrorCode::ElevationDenied;
-                {
+                let was_cancelled = {
                     let mut inner = self.inner.lock().unwrap();
                     inner.clear_live();
                     if inner.coordinator.state().active_operation_id.as_ref() != Some(&op_id) {
-                        if matches!(
+                        true
+                    } else {
+                        if is_elevation_denied {
+                            // User cancelled UAC: return cleanly to Disconnected (01-product.md).
+                            inner.coordinator.cancel(&op_id);
+                            inner.last_error = Some(err.clone());
+                        } else {
+                            inner.coordinator.mark_failed(Some(&op_id), true);
+                            inner.last_error = Some(err.clone());
+                        }
+                        false
+                    }
+                };
+                if was_cancelled {
+                    let stop_info = self
+                        .runtime
+                        .stop_session(&sid, "cancelled_failed_cleanup")
+                        .await
+                        .ok();
+                    let mut residuals = merge_residuals(
+                        &err.residual_items,
+                        stop_info
+                            .as_ref()
+                            .map(|s| s.residual_items.as_slice())
+                            .unwrap_or(&[]),
+                    );
+                    let clean = residuals.is_empty()
+                        && stop_info.as_ref().is_some_and(|s| s.network_clean)
+                        && !matches!(
                             err.code,
                             ErrorCode::IpcDisconnected | ErrorCode::RecoveryPending
-                        ) {
-                            inner.coordinator.mark_recovery_pending(true);
-                            inner.recovery_items = vec![cleanup_error()];
+                        );
+                    if !clean {
+                        if residuals.is_empty() {
+                            residuals.push(fallback_cleanup_item(mode));
                         }
-                        return;
+                        {
+                            let mut inner = self.inner.lock().unwrap();
+                            inner.recovery_items = residuals;
+                            inner.coordinator.mark_recovery_pending(true);
+                        }
+                        self.push_log(LogLevel::Warn, "取消启动后检测到会话残留，请核查网络恢复");
+                        self.emit_snapshot();
                     }
-                    if is_elevation_denied {
-                        // User cancelled UAC: return cleanly to Disconnected (01-product.md).
-                        inner.coordinator.cancel(&op_id);
-                        inner.last_error = Some(err.clone());
-                    } else {
-                        inner.coordinator.mark_failed(Some(&op_id), true);
-                        inner.last_error = Some(err.clone());
-                    }
+                    return;
                 }
                 if is_elevation_denied {
                     self.push_log(LogLevel::Info, "已取消管理员授权，TUN 未连接");
@@ -344,20 +375,25 @@ impl AppService {
                         .stop_session(&sid, "startup_failed_cleanup")
                         .await
                         .ok();
-                    let clean = stop_info.as_ref().is_some_and(|s| s.network_clean)
+                    let mut residuals = merge_residuals(
+                        &err.residual_items,
+                        stop_info
+                            .as_ref()
+                            .map(|s| s.residual_items.as_slice())
+                            .unwrap_or(&[]),
+                    );
+                    let clean = residuals.is_empty()
+                        && stop_info.as_ref().is_some_and(|s| s.network_clean)
                         && !matches!(
                             err.code,
                             ErrorCode::IpcDisconnected | ErrorCode::RecoveryPending
                         );
-                    let residuals: Vec<RecoveryItem> =
-                        stop_info.map(|s| s.residual_items).unwrap_or_default();
+                    if !clean && residuals.is_empty() {
+                        residuals.push(fallback_cleanup_item(mode));
+                    }
                     {
                         let mut inner = self.inner.lock().unwrap();
-                        inner.recovery_items = if !clean && residuals.is_empty() {
-                            vec![cleanup_error()]
-                        } else {
-                            residuals
-                        };
+                        inner.recovery_items = residuals;
                         inner.coordinator.mark_cleanup_finished(clean);
                     }
                     self.emit_snapshot();
@@ -365,4 +401,17 @@ impl AppService {
             }
         }
     }
+}
+
+fn merge_residuals(primary: &[RecoveryItem], secondary: &[RecoveryItem]) -> Vec<RecoveryItem> {
+    let mut merged: Vec<RecoveryItem> = primary.to_vec();
+    for item in secondary {
+        if !merged
+            .iter()
+            .any(|m| m.category == item.category && m.identifier == item.identifier)
+        {
+            merged.push(item.clone());
+        }
+    }
+    merged
 }

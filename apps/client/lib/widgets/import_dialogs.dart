@@ -604,6 +604,7 @@ Future<void> confirmConnection(
     profile,
     proxyMode: mode,
     allowLocalProxy: snap.capabilities.supportsLocalProxy,
+    tunServiceInstalled: snap.capabilities.tunServiceInstalled,
     routingMode: snap.preferences.localProxyRoutingMode,
     localProxyPort: snap.preferences.localProxyPort,
     autoSetSystemProxy: snap.preferences.autoSetSystemProxy,
@@ -670,7 +671,9 @@ Future<void> confirmSwitchProxyMode(
       children: [
         Text(
           targetMode == ProxyMode.tun
-              ? '将先安全断开当前本地代理并恢复 Windows 系统代理，随后以 TUN 虚拟网卡重新连接。Windows 可能要求授权 chengliu-helper.exe 设置网卡、路由和 DNS。取消授权后可恢复本地代理。'
+              ? (before.capabilities.tunServiceInstalled
+                    ? '将先安全断开当前本地代理并恢复 Windows 系统代理，随后通过已安装的按需 TUN 服务启动虚拟网卡（无需弹出管理员授权窗口）。'
+                    : '将先安全断开当前本地代理并恢复 Windows 系统代理，随后以 TUN 虚拟网卡重新连接。Windows 可能要求授权 chengliu-helper.exe 设置网卡、路由和 DNS。取消授权后可恢复本地代理。')
               : '将先安全断开当前 TUN 虚拟网卡，随后在本机 127.0.0.1:$targetPort 启动本地代理，使用${(routing ?? before.preferences.localProxyRoutingMode).label}（无需管理员权限）。',
           style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
         ),
@@ -775,6 +778,7 @@ Future<ProxyMode?> showConnectConfirmDialog(
   ProfileSummary profile, {
   ProxyMode proxyMode = ProxyMode.tun,
   bool allowLocalProxy = false,
+  bool tunServiceInstalled = false,
   LocalProxyRoutingMode routingMode = LocalProxyRoutingMode.rule,
   int localProxyPort = defaultLocalProxyPort,
   bool autoSetSystemProxy = true,
@@ -820,13 +824,15 @@ Future<ProxyMode?> showConnectConfirmDialog(
 
   final ok = await showOrbitModal<ProxyMode>(
     context: context,
-    title: '开启 TUN 需要管理员权限',
+    title: tunServiceInstalled ? '开启 TUN 虚拟网卡' : '开启 TUN 需要管理员权限',
     icon: LucideIcons.shield,
     body: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          '澄流助手 chengliu-helper.exe 将创建虚拟网卡（${profile.tunInterfaceName ?? "TUN"}）、接管系统路由并按「${profile.name}」执行 DNS 分流。Windows 可能会请求授权。断开连接后助手将退出。',
+          tunServiceInstalled
+              ? '将通过已安装的澄流按需 TUN 服务创建虚拟网卡（${profile.tunInterfaceName ?? "TUN"}）、接管系统路由并按「${profile.name}」执行 DNS 分流，无需弹出管理员授权窗口。断开后服务空闲时自动退出。'
+              : '澄流助手 chengliu-helper.exe 将创建虚拟网卡（${profile.tunInterfaceName ?? "TUN"}）、接管系统路由并按「${profile.name}」执行 DNS 分流。Windows 可能会请求授权。断开连接后助手将退出。',
           style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
         ),
         if (!profile.strictRoute) ...[
@@ -846,7 +852,7 @@ Future<ProxyMode?> showConnectConfirmDialog(
           onPressed: () => Navigator.of(context).pop(ProxyMode.localProxy),
         ),
       OrbitButton(
-        label: '授权并连接',
+        label: tunServiceInstalled ? '连接 TUN' : '授权并连接',
         icon: LucideIcons.shield,
         style: OrbitButtonStyle.primary,
         onPressed: () => Navigator.of(context).pop(ProxyMode.tun),
@@ -995,13 +1001,16 @@ bool needsTunRecovery(List<RecoveryItem> items) => items.any(
     'tun_ledger',
     'adapter',
     'route',
+    'dns',
     'network',
+    'process',
   }.contains(item.category),
 );
 
 Future<void> requestRecoveryCheck(BuildContext context, ClientController ctrl) {
-  final items = ctrl.currentSnapshot.recoveryItems;
-  return needsTunRecovery(items)
+  final snap = ctrl.currentSnapshot;
+  final items = snap.recoveryItems;
+  return needsTunRecovery(items) && !snap.capabilities.tunServiceInstalled
       ? showRecoveryDialog(context, ctrl, items)
       : ctrl.recheckRecovery();
 }
@@ -1012,6 +1021,8 @@ Future<void> showRecoveryDialog(
   List<RecoveryItem> items,
 ) {
   final elevated = needsTunRecovery(items);
+  final serviceReady = controller.currentSnapshot.capabilities.tunServiceInstalled;
+  final needsUac = elevated && !serviceReady;
   return showOrbitModal<void>(
     context: context,
     title: '网络恢复诊断',
@@ -1025,8 +1036,10 @@ Future<void> showRecoveryDialog(
         ),
         const SizedBox(height: 12),
         if (elevated) ...[
-          const Text(
-            '检查 TUN 网卡、路由并清理上次会话的受保护文件时，Windows 可能请求授权澄流助手 chengliu-helper.exe。',
+          Text(
+            needsUac
+                ? '检查 TUN 网卡、路由和 DNS 并清理上次会话的受保护文件时，Windows 可能请求授权澄流助手 chengliu-helper.exe。'
+                : '将通过已安装的澄流按需 TUN 服务核查虚拟网卡、路由与 DNS 并清理上次会话的受保护文件（无需弹窗授权）。',
           ),
           const SizedBox(height: 12),
         ],
@@ -1054,8 +1067,8 @@ Future<void> showRecoveryDialog(
     actions: [
       OrbitButton(label: '关闭', onPressed: () => Navigator.of(context).pop()),
       OrbitButton(
-        label: elevated ? '授权并检查' : '重新检查',
-        icon: elevated ? LucideIcons.shield : null,
+        label: needsUac ? '授权并检查' : '重新检查',
+        icon: needsUac ? LucideIcons.shield : null,
         style: OrbitButtonStyle.primary,
         onPressed: () async {
           Navigator.of(context).pop();

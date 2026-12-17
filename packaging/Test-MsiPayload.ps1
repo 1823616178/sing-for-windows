@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$MsiPath,
@@ -36,7 +36,13 @@ try {
         Copy-Item -LiteralPath $source -Destination (Join-Path $work $filename)
     }
     & (Join-Path $PSScriptRoot 'Set-HelperDigest.ps1') -BundleDirectory $work -VerifyOnly
-    Write-Host "MSI 内的客户端与助手校验通过。 $msi" -ForegroundColor Green
+    $decompiled = Get-Content -LiteralPath (Join-Path $work 'verify.wxs') -Raw
+    foreach ($marker in @('ChengliuTunService', '--service', '--configure-service-acl')) {
+        if ($decompiled -notlike "*$marker*") {
+            throw "MSI 中缺少预期的按需 TUN 服务定义标记：$marker"
+        }
+    }
+    Write-Host "MSI 内的客户端、助手与按需 TUN 服务校验通过。 $msi" -ForegroundColor Green
 } finally {
     $resolved = (Resolve-Path -LiteralPath $work).Path
     if ($resolved -eq (Join-Path $target $name) -and !(Get-Item -LiteralPath $resolved).LinkType) {

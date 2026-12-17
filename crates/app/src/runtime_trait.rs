@@ -1,11 +1,12 @@
 use async_trait::async_trait;
 use chengliu_contract::{
-    AppError, ErrorCode, ErrorStage, HelperRequest, HelperResponse, LocalProxyRoutingMode,
-    ProxyMode, RecoveryItem, StagedRuleFile,
+    AppError, ErrorCode, ErrorStage, HelperRequest, HelperResponse, KernelErrorKind,
+    LocalProxyRoutingMode, ProxyMode, RecoveryItem, StagedRuleFile,
 };
 use chengliu_core_dist::run_kernel_check;
 use chengliu_windows_runtime::{
-    launch_helper_with_privilege, HelperLaunchMode, LaunchedHelper, ProfileStore,
+    is_tun_service_available, launch_helper_with_privilege, try_connect_tun_service,
+    HelperLaunchMode, LaunchedHelper, ProfileStore,
 };
 use chrono::Utc;
 use std::path::{Path, PathBuf};
@@ -78,6 +79,8 @@ pub struct SessionStatusInfo {
     pub upload_bps: Option<u64>,
     pub elapsed_secs: u64,
     pub recent_logs: Vec<String>,
+    pub recent_error_kinds: Vec<KernelErrorKind>,
+    pub exit_code: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -143,6 +146,12 @@ pub trait KernelRuntime: Send + Sync {
     ) -> Result<(bool, i64, Vec<RecoveryItem>), AppError> {
         self.check_recovery().await
     }
+
+    /// Returns true when the MSI-installed on-demand restricted Windows TUN service
+    /// is verified and ready to manage TUN sessions without per-connect UAC prompts.
+    fn tun_service_installed(&self) -> bool {
+        false
+    }
 }
 
 /// Production Windows runtime managing the short-lived elevated helper over a restricted Named Pipe.
@@ -180,6 +189,8 @@ impl WindowsKernelRuntime {
                 upload_bps,
                 elapsed_secs,
                 recent_logs,
+                recent_error_kinds,
+                exit_code,
                 ..
             } => Ok(SessionStatusInfo {
                 alive,
@@ -193,6 +204,8 @@ impl WindowsKernelRuntime {
                 upload_bps,
                 elapsed_secs,
                 recent_logs,
+                recent_error_kinds,
+                exit_code,
             }),
             HelperResponse::Error { error } => Err(error),
             _ => Err(AppError::new(
@@ -350,11 +363,27 @@ impl KernelRuntime for WindowsKernelRuntime {
                 system_proxy_active,
                 stripped_fields,
             } => {
-                let mut slot = self.active_helper.lock().unwrap();
-                if slot.is_some() || launched.session_id != session_id {
+                let orphaned = {
+                    let mut slot = self.active_helper.lock().unwrap();
+                    if slot.is_some() || launched.session_id != session_id {
+                        Some(launched)
+                    } else {
+                        *slot = Some(launched);
+                        None
+                    }
+                };
+                if let Some(mut orphaned) = orphaned {
+                    // Best-effort explicit stop on the orphaned helper before returning stale error.
+                    let sid_stop = session_id;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = orphaned.client.send_request(&HelperRequest::StopSession {
+                            session_id: sid_stop,
+                            reason: "stale_slot_conflict".into(),
+                        });
+                    })
+                    .await;
                     return Err(stale_session());
                 }
-                *slot = Some(launched);
                 Ok(StartedSessionInfo {
                     session_id,
                     kernel_pid,
@@ -505,11 +534,26 @@ impl KernelRuntime for WindowsKernelRuntime {
             slot.take()
         };
         let Some(mut helper) = helper_opt else {
-            return Ok(StopSessionInfo {
-                graceful: true,
-                network_clean: true,
-                residual_items: Vec::new(),
-            });
+            // Never fabricate `network_clean: true` when no helper handle is held
+            // (e.g. after a failed or dropped startup); truthfully verify ledgers on disk.
+            return match self.check_recovery().await {
+                Ok((pending, _, items)) => Ok(StopSessionInfo {
+                    graceful: true,
+                    network_clean: !pending && items.is_empty(),
+                    residual_items: items,
+                }),
+                Err(_) => Ok(StopSessionInfo {
+                    graceful: false,
+                    network_clean: false,
+                    residual_items: vec![RecoveryItem {
+                        category: "network".into(),
+                        identifier: "verify".into(),
+                        description: "停止清理期间未能核查恢复记录，请重新检查网络状态".into(),
+                        owned_by_session: true,
+                        modified_externally: false,
+                    }],
+                }),
+            };
         };
 
         let sid = session_id.to_string();
@@ -615,7 +659,43 @@ impl KernelRuntime for WindowsKernelRuntime {
                 let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
                 let tun_ledger = PathBuf::from(pd).join("Chengliu").join("recovery.json");
                 if !matches!(tun_ledger.try_exists(), Ok(false)) {
-                    items.push(tun_recovery_item());
+                    let mut handled_via_service = false;
+                    if self.active_helper.lock().unwrap().is_none()
+                        && is_tun_service_available(&self.mode)
+                    {
+                        let mode = self.mode.clone();
+                        let svc_res = tokio::task::spawn_blocking(move || {
+                            let sid = format!("svc-rec-{}", uuid::Uuid::new_v4().simple());
+                            let Some(mut helper) = try_connect_tun_service(&mode, &sid)? else {
+                                return Ok::<Option<HelperResponse>, AppError>(None);
+                            };
+                            Ok(Some(helper.client.send_request(&HelperRequest::CheckRecovery)?))
+                        })
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten();
+                        match svc_res {
+                            Some(HelperResponse::RecoveryReport { pending: false, .. }) => {
+                                handled_via_service = true;
+                            }
+                            Some(HelperResponse::RecoveryReport {
+                                items: mut rem, ..
+                            }) if !rem.is_empty() => {
+                                for item in &mut rem {
+                                    if item.category == "ledger" {
+                                        item.category = "tun_ledger".into();
+                                    }
+                                }
+                                items.append(&mut rem);
+                                handled_via_service = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !handled_via_service {
+                        items.push(tun_recovery_item());
+                    }
                 }
 
                 Ok((!items.is_empty(), now, items))
@@ -681,9 +761,11 @@ impl KernelRuntime for WindowsKernelRuntime {
                 let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
                 let tun_ledger = PathBuf::from(pd).join("Chengliu").join("recovery.json");
                 if !matches!(tun_ledger.try_exists(), Ok(false)) {
+                    let service_ready = is_tun_service_available(&self.mode);
                     // A new ledger may appear after the UI last inspected recovery.
-                    // Report it first so a plain recheck never unexpectedly raises UAC.
-                    if !allow_elevation {
+                    // Without the verified TUN service, report it first so a plain recheck
+                    // never unexpectedly raises UAC.
+                    if !allow_elevation && !service_ready {
                         all_items.push(tun_recovery_item());
                         return Ok((true, now, all_items));
                     }
@@ -691,7 +773,14 @@ impl KernelRuntime for WindowsKernelRuntime {
                     let store = self.store.clone();
                     let (_, _, mut tun_items) = tokio::task::spawn_blocking(move || {
                         let sid = format!("recovery-tun-{}", uuid::Uuid::new_v4().simple());
-                        let mut helper = launch_helper_with_privilege(&mode, &store, &sid, true)?;
+                        let mut helper = if !allow_elevation {
+                            match try_connect_tun_service(&mode, &sid)? {
+                                Some(h) => h,
+                                None => return Ok((true, now, vec![tun_recovery_item()])),
+                            }
+                        } else {
+                            launch_helper_with_privilege(&mode, &store, &sid, true)?
+                        };
                         match helper.client.send_request(&HelperRequest::CheckRecovery)? {
                             HelperResponse::RecoveryReport {
                                 pending,
@@ -715,6 +804,10 @@ impl KernelRuntime for WindowsKernelRuntime {
                 Ok((!all_items.is_empty(), now, all_items))
             }
         }
+    }
+
+    fn tun_service_installed(&self) -> bool {
+        is_tun_service_available(&self.mode)
     }
 }
 
@@ -951,6 +1044,8 @@ impl KernelRuntime for FakeKernelRuntime {
             },
             elapsed_secs: 5,
             recent_logs: Vec::new(),
+            recent_error_kinds: Vec::new(),
+            exit_code: None,
         })
     }
 
