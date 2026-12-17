@@ -1,9 +1,3 @@
-# CNB (cnb.cool) Cloud CI Pipeline
-# Runs on CNB official Linux cloud runners (no self-hosted machine required).
-# Windows MSI packaging is automated on tag push via local Git pre-push hook
-# (.githooks/pre-push) or `packaging/Release-Version.ps1`, and can also be run
-# manually on a self-hosted Windows runner via `web_trigger_windows_msi`.
-
 main:
   push:
     - name: Rust portable checks (contract / domain / core_dist)
@@ -53,25 +47,6 @@ main:
             flutter pub get
             flutter analyze --no-pub
             flutter test --no-pub
-
-  web_trigger_windows_msi:
-    - name: Optional self-hosted Windows MSI Release
-      runner:
-        namespace: group
-        tags:
-          - windows
-      stages:
-        - name: Build and publish Windows MSI
-          script: |
-            $ErrorActionPreference = 'Stop'
-            $args = @('-NoProfile', '-File', 'packaging/Build-MsiInstaller.ps1', '-InstallWix')
-            if ($env:RELEASE_TAG) { $args += @('-Version', $env:RELEASE_TAG) }
-            & pwsh @args
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            if ($env:RELEASE_TAG) {
-              & pwsh -NoProfile -File packaging/Publish-CnbRelease.ps1 -Tag $env:RELEASE_TAG
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
 
 "v*":
   tag_push:

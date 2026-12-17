@@ -1,0 +1,48 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param([switch]$Offline)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+Push-Location (Split-Path -Parent $PSScriptRoot)
+try {
+    $flags = @('--locked')
+    if ($Offline) { $flags += '--offline' }
+    cargo build @flags -p chengliu-windows-helper
+    if ($LASTEXITCODE -ne 0) { throw 'Helper build failed' }
+    $artifacts = cargo test @flags --no-run --message-format=json --test real_recovery --test m0_real_singbox
+    if ($LASTEXITCODE -ne 0) { throw 'Test compilation failed' }
+    $dest = Join-Path $PWD 'target/windows10-tests'
+    [void][IO.Directory]::CreateDirectory((Join-Path $dest 'deps'))
+    $bins = $artifacts | ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable }
+    foreach ($name in 'real_recovery','m0_real_singbox') {
+        $bin = @($bins | Where-Object { $_.target.name -eq $name })
+        if ($bin.Count -ne 1) { throw "Missing test binary $name" }
+        Copy-Item -LiteralPath $bin[0].executable -Destination "$dest/deps/$name.exe" -Force
+    }
+    Copy-Item -LiteralPath 'target/debug/chengliu-helper.exe' -Destination $dest -Force
+    Copy-Item -LiteralPath "$PSScriptRoot/Test-Windows10Vm.ps1" -Destination $dest -Force
+    & (Join-Path $PSScriptRoot 'Copy-VcRuntime.ps1') -Destination $dest -RustOnly
+    Copy-Item -LiteralPath "$dest/vcruntime140.dll" -Destination "$dest/deps" -Force
+    $files = @('chengliu-helper.exe','deps/real_recovery.exe','deps/m0_real_singbox.exe',
+               'vcruntime140.dll','deps/vcruntime140.dll')
+    $core = 'sing-box-1.14.9-windows-amd64.zip'
+    $source = Join-Path $env:TEMP "chengliu-m0-official-cache/$core"
+    if (Test-Path -LiteralPath $source) {
+        $hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+        if ($hash -ne '51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1') {
+            throw 'Unexpected cached core digest'
+        }
+        Copy-Item -LiteralPath $source -Destination $dest -Force
+        $files += $core
+    } elseif ($Offline) {
+        throw "Missing verified core in $source"
+    }
+    $hashes = [ordered]@{}
+    foreach ($file in $files) {
+        $hashes[$file] = (Get-FileHash -LiteralPath "$dest/$file" -Algorithm SHA256).Hash
+    }
+    $hashes | ConvertTo-Json | Set-Content -LiteralPath "$dest/hashes.json" -Encoding ascii
+    Write-Host "Windows 10 test directory ready at $dest"
+} finally {
+    Pop-Location
+}

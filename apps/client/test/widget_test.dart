@@ -1,5 +1,6 @@
 import 'fake_client_backend.dart';
 import 'package:chengliu/main.dart';
+import 'package:chengliu/widgets/cap_cat.dart';
 import 'package:chengliu/models/client_models.dart';
 import 'package:chengliu/models/portal.dart';
 import 'package:chengliu/state/client_controller.dart';
@@ -58,6 +59,61 @@ class _RecoveryBackend extends FakeClientBackend {
 }
 
 void main() {
+  testWidgets('Single login remains reachable while using a local profile', (tester) async {
+    tester.view.physicalSize = const Size(1080, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final snapshot = AppSnapshot.fromJson({
+      'seq': 1,
+      'phase': 'disconnected',
+      'core': {'verified': true},
+      'active_profile_id': 'local',
+      'portal_profile_id': 'current',
+      'profiles': [
+        {'id': 'current', 'name': 'SBM', 'source_kind': 'sbm_portal'},
+        {'id': 'local', 'name': 'Local', 'is_active': true},
+        {'id': 'old', 'name': 'Old', 'source_kind': 'sbm_portal'},
+      ],
+    });
+    expect(snapshot.copyWith(seq: 2).portalProfile?.id, 'current');
+    final backend = FakeClientBackend(initial: snapshot);
+    await tester.pumpWidget(_buildTestApp(backend));
+    await tester.pumpAndSettle();
+    expect(find.byType(CapCat), findsOneWidget);
+    await tester.tap(find.byTooltip('添加配置'));
+    await tester.pumpAndSettle();
+    expect(find.text('登录 SBM 获取配置'), findsNothing);
+    expect(find.text('从本地 JSON 文件导入'), findsOneWidget);
+    expect(find.text('从 URL 导入'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('退出登录'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认退出'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('添加配置'));
+    await tester.pumpAndSettle();
+    expect(find.text('登录 SBM 获取配置'), findsOneWidget);
+  });
+
+  testWidgets('Welcome cat responds to taps in both layouts', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.view.physicalSize = const Size(1080, 740);
+    final backend = FakeClientBackend(initial: AppSnapshot.empty());
+    await tester.pumpWidget(_buildTestApp(backend));
+    await tester.pumpAndSettle();
+    for (final width in [1080.0, 390.0]) {
+      tester.view.physicalSize = Size(width, 740);
+      await tester.pumpAndSettle();
+      expect(find.byType(CapCat), findsOneWidget);
+      await tester.tap(find.byType(CapCat));
+      await tester.pump(const Duration(milliseconds: 210));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   for (final elevated in [false, true]) {
     testWidgets('Recovery prompts only for TUN (elevated=$elevated)', (
       tester,
@@ -213,6 +269,34 @@ void main() {
       expect((await backend.getSnapshot()).activeNode, '香港 02');
     },
   );
+
+  testWidgets('Cancelling a login preview discards the temporary session', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final backend = FakeClientBackend();
+    await tester.pumpWidget(_buildTestApp(backend));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('添加配置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('登录 SBM 获取配置'));
+    await tester.pumpAndSettle();
+    final fields = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(fields.first, 'https://panel.example.test');
+    await tester.enterText(fields.at(1), 'alice');
+    await tester.enterText(fields.at(2), ' test ');
+    await tester.tap(find.text('登录并获取配置'));
+    await tester.pumpAndSettle();
+    expect(find.text('导入预览'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(backend.discardedLogin, 'prv-sbm');
+  });
 
   testWidgets('SBM registration accepts invitation and explains review', (
     tester,

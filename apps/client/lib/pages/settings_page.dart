@@ -519,7 +519,7 @@ class _AppUpdateCard extends StatelessWidget {
       UpdateCheckStatus.idle => '未检查',
     };
     final subtitle =
-        update.message ?? '当前版本 v${snap.appVersion} · 发布源 CNB Releases';
+        update.message ?? '当前版本 v${snap.appVersion} · 发布源 GitHub Releases';
 
     return OrbitBox(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -616,7 +616,7 @@ class _AppUpdateCard extends StatelessWidget {
           ),
           OrbitRowLine(
             title: '启动时自动检查更新',
-            subtitle: '应用启动后向 CNB 仓库查询公开发布元数据，不上传本机数据；离线时静默跳过',
+            subtitle: '应用启动后向 GitHub 仓库查询公开发布元数据，不上传本机数据；离线时静默跳过',
             showTopBorder: true,
             trailing: OrbitSwitch(
               value: prefs.autoCheckUpdates,

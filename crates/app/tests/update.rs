@@ -7,7 +7,7 @@ use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-async fn spawn_mock_cnb_server(
+async fn spawn_mock_github_server(
     routes: Vec<(String, u16, &'static str, Vec<u8>)>,
 ) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -51,7 +51,7 @@ async fn spawn_mock_cnb_server(
             });
         }
     });
-    format!("http://{addr}/kakusun/sing-box-windows")
+    format!("http://{addr}/repos/1823616178/sing-for-windows")
 }
 
 fn synthetic_msi_bytes() -> Vec<u8> {
@@ -61,9 +61,38 @@ fn synthetic_msi_bytes() -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn empty_cnb_releases_reports_up_to_date() {
-    let base = spawn_mock_cnb_server(vec![(
-        "/kakusun/sing-box-windows/-/releases".into(),
+#[ignore = "post-release check: downloads the public GitHub MSI without running it"]
+async fn github_latest_matches_local_release() {
+    let dir = tempdir().unwrap();
+    let svc = AppService::new(
+        ProfileStore::new(dir.path().to_path_buf()).unwrap(),
+        Arc::new(FakeKernelRuntime::default()),
+        AppConfig {
+            current_app_version_override: Some("0.0.0".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let checked = svc.check_app_update().await.unwrap();
+    assert_eq!(checked.status, UpdateCheckStatus::UpdateAvailable);
+    assert_eq!(checked.latest_version.as_deref(), Some(version));
+    let filename = format!("Chengliu-{version}-x64.msi");
+    let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../dist")
+        .join(&filename);
+    let expected = hex::encode(Sha256::digest(std::fs::read(local).unwrap()));
+    assert_eq!(checked.asset_sha256.as_deref(), Some(expected.as_str()));
+    let downloaded = svc.download_app_update().await.unwrap();
+    assert_eq!(downloaded.status, UpdateCheckStatus::Downloaded);
+    let bytes = std::fs::read(downloaded.downloaded_path.unwrap()).unwrap();
+    assert_eq!(hex::encode(Sha256::digest(bytes)), expected);
+}
+
+#[tokio::test]
+async fn empty_github_releases_reports_up_to_date() {
+    let base = spawn_mock_github_server(vec![(
+        "/repos/1823616178/sing-for-windows/releases".into(),
         200,
         "application/json",
         b"[]".to_vec(),
@@ -91,7 +120,7 @@ async fn empty_cnb_releases_reports_up_to_date() {
 }
 
 #[tokio::test]
-async fn detects_new_cnb_release_downloads_and_verifies_msi() {
+async fn detects_new_github_release_downloads_and_verifies_msi() {
     let msi_bytes = synthetic_msi_bytes();
     let msi_sha = hex::encode(Sha256::digest(&msi_bytes));
     let msi_len = msi_bytes.len();
@@ -102,7 +131,7 @@ async fn detects_new_cnb_release_downloads_and_verifies_msi() {
     };
     let asset_name = format!("Chengliu-0.3.0-{arch_suffix}.msi");
     let asset_path = format!(
-        "/kakusun/sing-box-windows/-/releases/download/v0.3.0/{asset_name}"
+        "/repos/1823616178/sing-for-windows/releases/download/v0.3.0/{asset_name}"
     );
 
     let release_json = serde_json::json!({
@@ -119,15 +148,14 @@ async fn detects_new_cnb_release_downloads_and_verifies_msi() {
                 "name": asset_name,
                 "path": asset_path,
                 "size": msi_len,
-                "hash_algo": "sha256",
-                "hash_value": msi_sha
+                "digest": format!("sha256:{}", msi_sha)
             }
         ]
     });
 
-    let base = spawn_mock_cnb_server(vec![
+    let base = spawn_mock_github_server(vec![
         (
-            "/kakusun/sing-box-windows/-/releases/latest".into(),
+            "/repos/1823616178/sing-for-windows/releases/latest".into(),
             200,
             "application/json",
             serde_json::to_vec(&release_json).unwrap(),
@@ -174,6 +202,48 @@ async fn detects_new_cnb_release_downloads_and_verifies_msi() {
 }
 
 #[tokio::test]
+async fn missing_release_sha256_blocks_cached_and_fresh_downloads() {
+    let msi_bytes = synthetic_msi_bytes();
+    let asset_name = "Chengliu-0.5.0-x64.msi";
+    let release_json = serde_json::json!({
+        "tag_name": "v0.5.0", "name": "v0.5.0", "body": "notes",
+        "draft": false, "prerelease": false,
+        "assets": [{"name": asset_name, "path": "/unused", "size": msi_bytes.len()}]
+    });
+    let base = spawn_mock_github_server(vec![(
+        "/repos/1823616178/sing-for-windows/releases/latest".into(),
+        200,
+        "application/json",
+        serde_json::to_vec(&release_json).unwrap(),
+    )])
+    .await;
+    let dir = tempdir().unwrap();
+    let store = ProfileStore::new(dir.path().to_path_buf()).unwrap();
+    std::fs::create_dir_all(store.updates_dir()).unwrap();
+    std::fs::write(store.updates_dir().join(asset_name), &msi_bytes).unwrap();
+    let svc = AppService::new(
+        store,
+        Arc::new(FakeKernelRuntime::default()),
+        AppConfig {
+            allow_loopback_urls_for_tests: true,
+            update_repo_url: Some(base),
+            current_app_version_override: Some("0.2.0".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let checked = svc.check_app_update().await.unwrap();
+    assert_eq!(checked.status, UpdateCheckStatus::UpdateAvailable);
+    assert!(checked
+        .message
+        .as_deref()
+        .unwrap_or_default()
+        .contains("SHA-256"));
+    let err = svc.download_app_update().await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::UpdateIntegrityFailed);
+}
+
+#[tokio::test]
 async fn rejects_tampered_sha256_and_non_msi_payload() {
     let bad_payload = b"<html>login page</html>".to_vec();
     let fake_sha = "f".repeat(64);
@@ -184,7 +254,7 @@ async fn rejects_tampered_sha256_and_non_msi_payload() {
     };
     let asset_name = format!("Chengliu-0.4.0-{arch_suffix}.msi");
     let asset_path = format!(
-        "/kakusun/sing-box-windows/-/releases/download/v0.4.0/{asset_name}"
+        "/repos/1823616178/sing-for-windows/releases/download/v0.4.0/{asset_name}"
     );
 
     let release_json = serde_json::json!({
@@ -198,15 +268,14 @@ async fn rejects_tampered_sha256_and_non_msi_payload() {
                 "name": asset_name,
                 "path": asset_path,
                 "size": bad_payload.len(),
-                "hash_algo": "sha256",
-                "hash_value": fake_sha
+                "digest": format!("sha256:{}", fake_sha)
             }
         ]
     });
 
-    let base = spawn_mock_cnb_server(vec![
+    let base = spawn_mock_github_server(vec![
         (
-            "/kakusun/sing-box-windows/-/releases/latest".into(),
+            "/repos/1823616178/sing-for-windows/releases/latest".into(),
             200,
             "application/json",
             serde_json::to_vec(&release_json).unwrap(),

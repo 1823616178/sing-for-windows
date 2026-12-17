@@ -22,6 +22,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - name: Validate Windows installer OS detection
+        shell: pwsh
+        run: |
+          ./packaging/Test-WindowsBaseline.ps1
+          dotnet tool install --tool-path "$env:RUNNER_TEMP/wix-tools" wix --version 5.0.2
+          $wix = "$env:RUNNER_TEMP/wix-tools/wix.exe"
+          & $wix extension add -g WixToolset.UI.wixext/5.0.2
+          & $wix build apps/client/windows/installer/Chengliu.wxs -arch x64 -ext WixToolset.UI.wixext -d ProductVersion=0.0.0 -b "payload=$PWD/apps/client/windows/runner" -o "$env:RUNNER_TEMP/authoring.wixlib"
+      - name: Check Windows installer formats with isolated fixtures
+        shell: pwsh
+        run: |
+          $env:Path = "$env:RUNNER_TEMP/wix-tools;$env:Path"
+          ./packaging/Test-InstallerFormats.ps1 -InstallTools
       - name: Check workspace, Flutter and release tag versions
         id: release
         shell: pwsh
@@ -60,7 +73,7 @@ jobs:
       - name: Verify pinned official core and exercise IPC without TUN
         run: cargo test --locked --test m0_real_singbox
       - name: Verify live recovery and shutdown without TUN
-        run: cargo test --locked --test real_recovery -- --ignored
+        run: cargo test --locked --test real_recovery live_recheck_keeps_real_kernel_controllable -- --ignored --exact
       - working-directory: apps/client
         run: flutter build windows --debug --no-pub
       - name: Verify bundled native binaries and embedded helper SHA-256
@@ -73,19 +86,18 @@ jobs:
             if ($built.Hash -ne $bundled.Hash) { throw "Bundle mismatch for $name" }
           }
           ./packaging/Set-HelperDigest.ps1 -BundleDirectory $bundle -VerifyOnly
-      - name: Build and verify unsigned CI installer
+      - name: Build and verify unsigned Windows installers
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: pwsh
         env:
           VERSION: ${{ steps.release.outputs.version }}
         run: |
-          ./packaging/Build-MsiInstaller.ps1 -Version $env:VERSION -InstallWix
-          ./packaging/Set-HelperDigest.ps1 -BundleDirectory "target/msi-stage/$env:VERSION" -VerifyOnly
-          $name = "Chengliu-$env:VERSION-x64.msi"
-          $hash = (Get-FileHash -LiteralPath "dist/$name" -Algorithm SHA256).Hash
-          if ((Get-Content 'dist/SHA256SUMS.txt' -Raw).Trim() -ne "$hash  $name") {
-            throw 'MSI filename or SHA-256 mismatch'
-          }
+          ./packaging/Build-MsiInstaller.ps1 -Version $env:VERSION -InstallWix -InstallTools -Formats 'MSI,Burn,Inno,NSIS'
+          $stage = "target/msi-stage/$env:VERSION"
+          ./packaging/Build-AppInstaller.ps1 -ValidateOnly -StageDirectory $stage -ProductVersion $env:VERSION
+          . ./packaging/InstallerFormats.ps1
+          $files = @(Get-ChengliuReleaseFiles -Directory dist -Version $env:VERSION)
+          if ($files.Count -ne 5) { throw 'Expected the MSI, three EXE launchers and checksums' }
       - name: Upload unsigned test installer and checksums
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
@@ -94,4 +106,5 @@ jobs:
           if-no-files-found: error
           path: |
             dist/Chengliu-${{ steps.release.outputs.version }}-x64.msi
+            dist/Chengliu-${{ steps.release.outputs.version }}-*.exe
             dist/SHA256SUMS.txt

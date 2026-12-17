@@ -60,6 +60,8 @@ struct KernelLogs {
     levels: VecDeque<&'static str>,
     /// ANSI-stripped, redacted kernel output lines retained for display.
     lines: VecDeque<String>,
+    dropped_log_lines: u64,
+    sensitive_terms: Vec<String>,
     error_kinds: VecDeque<KernelErrorKind>,
     startup_error_kinds: BTreeSet<KernelErrorKind>,
     slow_task: Option<SlowStartupTask>,
@@ -85,18 +87,36 @@ fn strip_ansi(line: &str) -> String {
 
 const MAX_KERNEL_LINE_BYTES: usize = 64 * 1024;
 
+fn decode_kernel_line(bytes: &[u8], truncated: bool) -> String {
+    if truncated {
+        for index in bytes.len().saturating_sub(3)..bytes.len() {
+            let width = match bytes[index] {
+                0xC2..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                0xF0..=0xF4 => 4,
+                _ => 1,
+            };
+            if width > 1 && bytes.len() - index < width {
+                return String::from_utf8_lossy(&bytes[..index]).into_owned();
+            }
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 fn read_kernel_lines<R: BufRead>(
     mut reader: R,
     mut on_line: impl FnMut(&str),
 ) -> std::io::Result<()> {
     let mut line = Vec::with_capacity(1024);
+    let mut truncated = false;
     'lines: loop {
         loop {
             let (chunk_len, has_newline) = {
                 let available = reader.fill_buf()?;
                 if available.is_empty() {
                     if !line.is_empty() {
-                        on_line(String::from_utf8_lossy(&line).as_ref());
+                        on_line(&decode_kernel_line(&line, truncated));
                     }
                     return Ok(());
                 }
@@ -105,6 +125,7 @@ fn read_kernel_lines<R: BufRead>(
                 let remaining = MAX_KERNEL_LINE_BYTES.saturating_sub(line.len());
                 let copy_len = remaining.min(chunk_len);
                 line.extend_from_slice(&available[..copy_len]);
+                truncated |= copy_len < chunk_len;
                 (chunk_len, newline.is_some())
             };
             reader.consume(chunk_len);
@@ -115,8 +136,9 @@ fn read_kernel_lines<R: BufRead>(
                         line.pop();
                     }
                 }
-                on_line(String::from_utf8_lossy(&line).as_ref());
+                on_line(&decode_kernel_line(&line, truncated));
                 line.clear();
+                truncated = false;
                 continue 'lines;
             }
         }
@@ -231,6 +253,20 @@ pub fn classify_exit_code(code: u32) -> Option<KernelErrorKind> {
 }
 
 impl KernelLogs {
+    fn with_sensitive_terms(mut terms: Vec<String>) -> Self {
+        terms.retain(|term| !term.is_empty());
+        terms.sort_by_key(|term| std::cmp::Reverse(term.len()));
+        terms.dedup();
+        Self {
+            sensitive_terms: terms,
+            ..Default::default()
+        }
+    }
+
+    fn drain_dropped_log_lines(&mut self) -> u64 {
+        std::mem::take(&mut self.dropped_log_lines)
+    }
+
     fn record(&mut self, line: &str) {
         let clean = strip_ansi(line);
         let trimmed = clean.trim();
@@ -281,8 +317,12 @@ impl KernelLogs {
         // instead of only aggregated level markers.
         if self.lines.len() >= MAX_RETAINED_LOG_LINES {
             self.lines.pop_front();
+            self.dropped_log_lines = self.dropped_log_lines.saturating_add(1);
         }
-        let redacted = chengliu_domain::redact_text(trimmed);
+        let mut redacted = chengliu_domain::redact_kernel_text(trimmed);
+        for term in &self.sensitive_terms {
+            redacted = redacted.replace(term, "<redacted-tag>");
+        }
         let mut line_text: String = redacted.chars().take(MAX_RETAINED_LINE_CHARS).collect();
         if line_text.chars().count() < redacted.chars().count() {
             line_text.push('…');
@@ -303,6 +343,7 @@ impl ManagedKernelProcess {
         config_path: &Path,
         working_dir: &Path,
         session_temp_dir: &Path,
+        sensitive_terms: &[String],
     ) -> Result<Self, AppError> {
         unsafe {
             // 1. Create Job Object with KILL_ON_JOB_CLOSE (no breakaway).
@@ -433,7 +474,9 @@ impl ManagedKernelProcess {
                 ));
             }
 
-            let logs = Arc::new(Mutex::new(KernelLogs::default()));
+            let logs = Arc::new(Mutex::new(KernelLogs::with_sensitive_terms(
+                sensitive_terms.to_vec(),
+            )));
             let logs_bg = Arc::clone(&logs);
             let reader_eof = Arc::new((Mutex::new(false), Condvar::new()));
             let reader_eof_bg = Arc::clone(&reader_eof);
@@ -536,6 +579,13 @@ impl ManagedKernelProcess {
         }
     }
 
+    pub fn drain_dropped_log_lines(&self) -> u64 {
+        self.logs
+            .lock()
+            .map(|mut guard| guard.drain_dropped_log_lines())
+            .unwrap_or(0)
+    }
+
     /// Drain the retained (ANSI-stripped, redacted) full kernel output lines.
     pub fn drain_log_lines(&self) -> Vec<String> {
         if let Ok(mut guard) = self.logs.lock() {
@@ -611,7 +661,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classifies_startup_warnings_without_retaining_tags_or_raw_lines() {
+    fn classifies_startup_warnings_and_redacts_log_lines() {
         use SlowStartupTask::*;
         for (task, expected) in [
             ("open interface", TunOpen),
@@ -691,5 +741,48 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[0] <= MAX_KERNEL_LINE_BYTES);
         assert_eq!(lines[1], "ERROR after".len());
+    }
+
+    #[test]
+    fn oversized_utf8_line_does_not_split_a_chinese_character() {
+        let mut bytes = b"INFO ".to_vec();
+        bytes.extend("测".repeat(MAX_KERNEL_LINE_BYTES).as_bytes());
+        bytes.extend(b"\nERROR after\n");
+        let mut lines = Vec::new();
+        read_kernel_lines(BufReader::new(&bytes[..]), |line| {
+            lines.push(line.to_owned())
+        })
+        .unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(!lines[0].contains('\u{fffd}'));
+        assert!(lines[0].ends_with('测'));
+        assert_eq!(lines[1], "ERROR after");
+    }
+
+    #[test]
+    fn kernel_log_overflow_has_an_explicit_dropped_count() {
+        let mut logs = KernelLogs::default();
+        for _ in 0..=MAX_RETAINED_LOG_LINES {
+            logs.record("INFO output");
+        }
+        assert_eq!(logs.drain_dropped_log_lines(), 1);
+        assert_eq!(logs.drain_dropped_log_lines(), 0);
+    }
+
+    #[test]
+    fn kernel_lines_redact_configured_names_outside_brackets() {
+        let mut logs = KernelLogs::with_sensitive_terms(vec!["香港 01".to_owned()]);
+        logs.record("INFO outbound 香港 01 connected");
+        assert!(!logs.lines[0].contains("香港 01"));
+    }
+
+    #[test]
+    fn kernel_lines_redact_tags_but_keep_timing() {
+        let mut logs = KernelLogs::default();
+        logs.record("INFO[0010] outbound/vless[香港 01]: connected");
+        assert_eq!(
+            logs.lines[0],
+            "INFO[0010] outbound/vless[<redacted-tag>]: connected"
+        );
     }
 }

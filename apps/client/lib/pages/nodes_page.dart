@@ -196,7 +196,9 @@ class _NodesPageState extends ConsumerState<NodesPage> {
       );
     }
 
-    final portal = ref.watch(portalProvider.select((s) => s.data));
+    final portal = snap.portalProfile?.id == profile.id
+        ? ref.watch(portalProvider.select((s) => s.data))
+        : null;
     final recommended =
         portal?.nodes
             .where(

@@ -1,9 +1,9 @@
 use crate::session::HelperController;
 use crate::win_job::ensure_hidden_console_for_ctrl_break;
 use crate::win_sec::{
-    current_user_sid_string, harden_dll_search, harden_protected_directory, reject_reparse_points,
-    to_wide_null, verify_service_pipe_client, OwnedSecurityDescriptor, TUN_SERVICE_PIPE_SDDL,
-    TUN_SERVICE_SDDL,
+    current_user_sid_string, harden_dll_search, harden_protected_directory,
+    named_pipe_client_user_sid, reject_reparse_points, to_wide_null, verify_service_pipe_client,
+    OwnedSecurityDescriptor, TUN_SERVICE_PIPE_SDDL, TUN_SERVICE_SDDL,
 };
 use chengliu_contract::{
     encode_ipc_frame, validate_ipc_frame_len, AppError, ErrorCode, ErrorStage, HelperRequest,
@@ -77,15 +77,14 @@ pub fn configure_service_acl() -> Result<(), AppError> {
     ));
 
     unsafe {
-        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).map_err(
-            |_| {
+        let scm =
+            OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).map_err(|_| {
                 AppError::new(
                     ErrorCode::ElevationFailed,
                     ErrorStage::Privilege,
                     "无法连接 Windows 服务控制管理器 (SCM)",
                 )
-            },
-        )?;
+            })?;
         let svc = OpenServiceW(
             scm,
             PCWSTR(svc_name.as_ptr()),
@@ -294,7 +293,7 @@ fn sha256_path_bytes(path: &Path) -> Result<[u8; 32], AppError> {
 const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
 
 /// HKLM key holding the administrator-only force-start override.
-const CHENGLIU_REGISTRY_KEY: &str = r"SOFTWAREChengliu";
+const CHENGLIU_REGISTRY_KEY: &str = r"SOFTWARE\Chengliu";
 /// REG_DWORD value that lets the service start under a non-LocalSystem account.
 const FORCE_START_VALUE: &str = "AllowNonSystemServiceAccount";
 
@@ -389,14 +388,23 @@ fn create_async_service_pipe(pipe_name: &str) -> Result<NamedPipeServer, AppErro
         .max_instances(1)
         .in_buffer_size(64 * 1024)
         .out_buffer_size(64 * 1024);
-    unsafe { opts.create_with_security_attributes_raw(pipe_name, (&mut sa as *mut SECURITY_ATTRIBUTES).cast()) }
-        .map_err(|_| {
-            AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "无法创建受限 TUN 服务命名管道",
-            )
-        })
+    unsafe {
+        opts.create_with_security_attributes_raw(
+            pipe_name,
+            (&mut sa as *mut SECURITY_ATTRIBUTES).cast(),
+        )
+    }
+    .map_err(|_| {
+        AppError::new(
+            ErrorCode::IpcAuthFailed,
+            ErrorStage::Privilege,
+            "无法创建受限 TUN 服务命名管道",
+        )
+    })
+}
+
+fn authorize_service_user(bound: Option<&str>, candidate: &str) -> bool {
+    !candidate.is_empty() && bound.is_none_or(|owner| owner == candidate)
 }
 
 /// Async single-instance service pipe loop.
@@ -411,6 +419,7 @@ pub async fn run_service_pipe_loop(
     let mut server = create_async_service_pipe(&cfg.pipe_name)?;
     // Consecutive authentication failures from any local process; reset on success.
     let mut auth_failures = 0u32;
+    let mut owner_sid = None;
 
     loop {
         if *shutdown.borrow() {
@@ -438,49 +447,61 @@ pub async fn run_service_pipe_loop(
             continue;
         }
 
-        let pipe_handle = HANDLE(server.as_raw_handle());
-        if let Err(e) = verify_service_pipe_client(
-            pipe_handle,
-            &cfg.allowed_client_exe,
-            cfg.expected_self_sha256,
-            cfg.allow_session_zero_for_tests,
-        ) {
-            let _ = write_async_frame(&mut server, &HelperResponse::Error { error: e }).await;
-            let _ = server.disconnect();
-            auth_failures = auth_failures.saturating_add(1);
-            tokio::time::sleep(auth_backoff(auth_failures)).await;
-            continue;
-        }
-
-        let handshake_ok = match timeout(HANDSHAKE_TIMEOUT, read_async_frame(&mut server)).await {
-            Ok(Ok(HelperRequest::ServiceHandshake {
-                protocol_version,
-                session_id,
-            })) if protocol_version == IPC_PROTOCOL_VERSION && !session_id.trim().is_empty() => {
-                let ack = HelperResponse::HandshakeAck {
-                    protocol_version: IPC_PROTOCOL_VERSION,
-                    helper_pid: std::process::id(),
+        let handshake = async {
+            verify_service_pipe_client(
+                HANDLE(server.as_raw_handle()),
+                &cfg.allowed_client_exe,
+                cfg.expected_self_sha256,
+                cfg.allow_session_zero_for_tests,
+            )?;
+            let session_id = match read_async_frame(&mut server).await? {
+                HelperRequest::ServiceHandshake {
+                    protocol_version,
                     session_id,
-                };
-                write_async_frame(&mut server, &ack).await.is_ok()
-            }
-            Ok(Ok(_)) => {
-                let err = AppError::new(
+                } if protocol_version == IPC_PROTOCOL_VERSION && !session_id.trim().is_empty() => {
+                    session_id
+                }
+                _ => {
+                    return Err(AppError::new(
+                        ErrorCode::IpcAuthFailed,
+                        ErrorStage::Privilege,
+                        "TUN 服务通道未完成服务握手认证，连接已拒绝",
+                    ))
+                }
+            };
+            // Impersonate only after reading the handshake. Do not acknowledge
+            // a second identity or bind an owner on a failed write.
+            let sid = named_pipe_client_user_sid(HANDLE(server.as_raw_handle()))?;
+            if !authorize_service_user(owner_sid.as_deref(), &sid) {
+                return Err(AppError::new(
                     ErrorCode::IpcAuthFailed,
                     ErrorStage::Privilege,
-                    "TUN 服务通道未完成服务握手认证，连接已拒绝",
-                );
-                let _ = write_async_frame(&mut server, &HelperResponse::Error { error: err }).await;
-                false
+                    "TUN 服务已由另一 Windows 用户使用，请等待其断开并释放服务",
+                ));
             }
-            _ => false,
+            let ack = HelperResponse::HandshakeAck {
+                protocol_version: IPC_PROTOCOL_VERSION,
+                helper_pid: std::process::id(),
+                session_id,
+            };
+            write_async_frame(&mut server, &ack).await?;
+            Ok(sid)
         };
-
-        if !handshake_ok {
-            let _ = server.disconnect();
-            auth_failures = auth_failures.saturating_add(1);
-            tokio::time::sleep(auth_backoff(auth_failures)).await;
-            continue;
+        match timeout(HANDSHAKE_TIMEOUT, handshake).await {
+            Ok(Ok(sid)) => owner_sid = Some(sid),
+            result => {
+                if let Ok(Err(error)) = result {
+                    let _ = timeout(
+                        HANDSHAKE_TIMEOUT,
+                        write_async_frame(&mut server, &HelperResponse::Error { error }),
+                    )
+                    .await;
+                }
+                let _ = server.disconnect();
+                auth_failures = auth_failures.saturating_add(1);
+                tokio::time::sleep(auth_backoff(auth_failures)).await;
+                continue;
+            }
         }
         auth_failures = 0;
 
@@ -599,10 +620,7 @@ mod tests {
     #[tokio::test]
     async fn service_pipe_authenticates_rejects_local_proxy_and_auto_exits_on_idle() {
         let tmp = tempfile::tempdir().unwrap();
-        let pipe_name = format!(
-            r"\\.\pipe\chengliu-tun-svc-test-{}",
-            rand::random::<u64>()
-        );
+        let pipe_name = format!(r"\\.\pipe\chengliu-tun-svc-test-{}", rand::random::<u64>());
         let cfg = ServicePipeConfig {
             pipe_name: pipe_name.clone(),
             protected_root: tmp.path().to_path_buf(),
@@ -703,5 +721,18 @@ mod tests {
             .expect("service should exit promptly on SCM stop signal")
             .unwrap()
             .unwrap();
+    }
+
+    #[test]
+    fn service_owner_cannot_be_replaced_by_another_interactive_user() {
+        assert!(authorize_service_user(None, "user-a"));
+        assert!(!authorize_service_user(None, ""));
+        assert!(!authorize_service_user(Some("user-a"), "user-b"));
+        assert!(authorize_service_user(Some("user-a"), "user-a"));
+    }
+
+    #[test]
+    fn registry_override_uses_documented_hklm_path() {
+        assert_eq!(CHENGLIU_REGISTRY_KEY, r"SOFTWARE\Chengliu");
     }
 }

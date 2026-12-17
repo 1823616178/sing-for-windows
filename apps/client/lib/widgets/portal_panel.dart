@@ -397,8 +397,16 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                   '已生效且兼容 ${data.readyCount} / ${data.nodes.length} · ${profile.isActive ? '下方本地节点可用于切换' : '启用配置后可切换节点'}',
                   style: detail,
                 ),
-                if (data.server != null)
+                if (data.server != null) ...[
                   OrbitTag(label: '单服务器 · ${data.server!}', muted: true),
+                  OrbitButton(
+                    label: '恢复全部服务器',
+                    compact: true,
+                    onPressed: state.busy ? null : () => showPortalScopeFlow(
+                      context, controller, profile, null,
+                    ),
+                  ),
+                ],
               ],
             ),
             if (mismatch) ...[
@@ -484,18 +492,14 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                             ),
                             const SizedBox(width: 6),
                           ],
-                          if (n.ready && profile.sourceHost != null) ...[
+                          if (n.ready && n.serverId != data.server) ...[
                             _CompactIconAction(
                               tooltip: '仅导入此服务器 · ${n.serverName}',
                               icon: LucideIcons.download,
                               onPressed: state.busy
                                   ? null
-                                  : () => showPortalImportFlow(
-                                      context,
-                                      controller,
-                                      server: n.serverId,
-                                      host: profile.sourceHost,
-                                      hostIsHttp: profile.sourceIsHttp,
+                                  : () => showPortalScopeFlow(
+                                      context, controller, profile, n.serverId,
                                     ),
                             ),
                             const SizedBox(width: 6),
@@ -531,7 +535,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
               message: state.message!,
             ),
           ],
-          if (running != null && running != profile.revision) ...[
+          if (profile.isActive && running != null && running != profile.revision) ...[
             const SizedBox(height: 10),
             OrbitBanner(
               tone: OrbitBannerTone.notice,

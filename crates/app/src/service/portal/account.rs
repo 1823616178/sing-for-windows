@@ -164,15 +164,8 @@ impl AppService {
     ) -> Result<(Portal<'_>, Session, ProfileSummary), AppError> {
         let _auth = self.portal_auth.lock().await;
         let profile = self.saved_portal_profile(id)?;
-        let mut session: Session = self.store.read_portal_session(id)?;
+        let mut session = self.login_for_profile(&self.inner.lock().unwrap(), id)?;
         let now = Utc::now().timestamp();
-        if session.access_token.is_empty() {
-            return Err(AppError::new(
-                ErrorCode::PortalSignedOut,
-                ErrorStage::Import,
-                "已退出 SBM 登录，重新登录后可继续同步",
-            ));
-        }
         if session.expires_ts <= now {
             self.forget_token(id, &session)?;
             return Err(expired());

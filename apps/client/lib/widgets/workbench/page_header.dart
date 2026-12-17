@@ -85,6 +85,11 @@ class _PageHeader extends StatelessWidget {
             ],
           ),
         ),
+        if (page == NavPage.overview)
+          CapCat(
+            size: compact || MediaQuery.sizeOf(context).height < 800 ? 68 : 104,
+            connected: snap.phase == ConnectionPhase.connected,
+          ),
         const SizedBox(width: 12),
         if (page == NavPage.overview)
           OrbitButton(

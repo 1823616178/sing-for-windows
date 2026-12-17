@@ -123,8 +123,9 @@ pub fn launch_helper_with_privilege(
     let owner_sid = current_user_sid_string()?;
     let my_pid = std::process::id();
 
-    let nonce_file = store
+    let nonce_handoff = store
         .write_ephemeral_handoff_file(&format!("nonce-{safe_sid}.txt"), nonce_hex.as_bytes())?;
+    let nonce_file = nonce_handoff.path().to_path_buf();
 
     let launch = match mode {
         HelperLaunchMode::ElevatedUac { helper_exe } if elevate => {

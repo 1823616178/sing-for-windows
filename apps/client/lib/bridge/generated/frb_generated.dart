@@ -70,7 +70,7 @@ class ChengliuRustLib
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -935863635;
+  int get rustContentHash => 1064498435;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -110,6 +110,8 @@ abstract class ChengliuRustLibApi extends BaseApi {
   Future<String> crateApiDeactivateProfile({required String profileId});
 
   Future<String> crateApiDeleteProfile({required String profileId});
+
+  Future<String> crateApiDiscardPortalLogin({required String candidateId});
 
   Future<String> crateApiDisconnect({String? sessionId});
 
@@ -211,6 +213,11 @@ abstract class ChengliuRustLibApi extends BaseApi {
   Future<String> crateApiPreviewPortalRouting({
     required String profileId,
     String? routing,
+  });
+
+  Future<String> crateApiPreviewPortalScope({
+    required String profileId,
+    String? server,
   });
 
   Future<String> crateApiProbeNodes({
@@ -545,6 +552,36 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
       const TaskConstMeta(debugName: "delete_profile", argNames: ["profileId"]);
 
   @override
+  Future<String> crateApiDiscardPortalLogin({required String candidateId}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(candidateId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 10,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiDiscardPortalLoginConstMeta,
+        argValues: [candidateId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDiscardPortalLoginConstMeta => const TaskConstMeta(
+    debugName: "discard_portal_login",
+    argNames: ["candidateId"],
+  );
+
+  @override
   Future<String> crateApiDisconnect({String? sessionId}) {
     return handler.executeNormal(
       NormalTask(
@@ -554,7 +591,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 11,
             port: port_,
           );
         },
@@ -581,7 +618,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 12,
             port: port_,
           );
         },
@@ -608,7 +645,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 13,
             port: port_,
           );
         },
@@ -635,7 +672,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 14,
             port: port_,
           );
         },
@@ -663,7 +700,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 15,
             port: port_,
           );
         },
@@ -690,7 +727,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 16,
             port: port_,
           );
         },
@@ -717,7 +754,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 17,
             port: port_,
           );
         },
@@ -747,7 +784,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 18,
             port: port_,
           );
         },
@@ -778,7 +815,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 18,
+              funcId: 19,
               port: port_,
             );
           },
@@ -810,7 +847,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 20,
             port: port_,
           );
         },
@@ -838,7 +875,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 21,
             port: port_,
           );
         },
@@ -876,7 +913,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -906,7 +943,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 23,
             port: port_,
           );
         },
@@ -934,7 +971,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 24,
             port: port_,
           );
         },
@@ -970,7 +1007,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 25,
             port: port_,
           );
         },
@@ -1004,7 +1041,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 26,
             port: port_,
           );
         },
@@ -1044,7 +1081,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 27,
             port: port_,
           );
         },
@@ -1078,7 +1115,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 27,
+            funcId: 28,
             port: port_,
           );
         },
@@ -1112,7 +1149,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 29,
             port: port_,
           );
         },
@@ -1146,7 +1183,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1180,7 +1217,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 30,
+            funcId: 31,
             port: port_,
           );
         },
@@ -1210,7 +1247,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 31,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1239,7 +1276,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 32,
+            funcId: 33,
             port: port_,
           );
         },
@@ -1271,7 +1308,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1307,7 +1344,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 34,
+            funcId: 35,
             port: port_,
           );
         },
@@ -1349,7 +1386,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 36,
             port: port_,
           );
         },
@@ -1390,7 +1427,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 37,
             port: port_,
           );
         },
@@ -1412,6 +1449,40 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
       );
 
   @override
+  Future<String> crateApiPreviewPortalScope({
+    required String profileId,
+    String? server,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(profileId, serializer);
+          sse_encode_opt_String(server, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 38,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiPreviewPortalScopeConstMeta,
+        argValues: [profileId, server],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPreviewPortalScopeConstMeta => const TaskConstMeta(
+    debugName: "preview_portal_scope",
+    argNames: ["profileId", "server"],
+  );
+
+  @override
   Future<String> crateApiProbeNodes({
     required String sessionId,
     required List<String> members,
@@ -1425,7 +1496,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 39,
             port: port_,
           );
         },
@@ -1454,7 +1525,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 38,
+            funcId: 40,
             port: port_,
           );
         },
@@ -1486,7 +1557,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 39,
+            funcId: 41,
             port: port_,
           );
         },
@@ -1521,7 +1592,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 40,
+            funcId: 42,
             port: port_,
           );
         },
@@ -1550,7 +1621,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 43,
             port: port_,
           );
         },
@@ -1578,7 +1649,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 42,
+            funcId: 44,
             port: port_,
           );
         },
@@ -1612,7 +1683,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 45,
             port: port_,
           );
         },
@@ -1648,7 +1719,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 44,
+            funcId: 46,
             port: port_,
           );
         },
@@ -1678,7 +1749,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 45,
+            funcId: 47,
             port: port_,
           );
         },
@@ -1706,7 +1777,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 46,
+            funcId: 48,
             port: port_,
           );
         },
@@ -1740,7 +1811,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 47,
+            funcId: 49,
             port: port_,
           );
         },
@@ -1772,7 +1843,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 48,
+              funcId: 50,
               port: port_,
             );
           },
@@ -1806,7 +1877,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 49,
+            funcId: 51,
             port: port_,
           );
         },
@@ -1836,7 +1907,7 @@ class ChengliuRustLibApiImpl extends ChengliuRustLibApiImplPlatform
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 50,
+            funcId: 52,
             port: port_,
           );
         },

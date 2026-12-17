@@ -12,21 +12,12 @@ Future<ImportPreview?> showPortalLogin(
   BuildContext context,
   ClientController controller, {
   ProfileSummary? profile,
-  String? server,
-  String? host,
-  bool hostIsHttp = false,
 }) => showOrbitModal<ImportPreview>(
   context: context,
   title: profile == null ? 'SBM 用户门户' : '重新登录 SBM',
   icon: LucideIcons.userRound,
   barrierDismissible: false,
-  body: PortalLoginForm(
-    controller: controller,
-    profile: profile,
-    server: server,
-    host: host,
-    hostIsHttp: hostIsHttp,
-  ),
+  body: PortalLoginForm(controller: controller, profile: profile),
   actions: const [],
 );
 
@@ -36,15 +27,9 @@ class PortalLoginForm extends StatefulWidget {
     required this.controller,
     this.onPreviewReady,
     this.profile,
-    this.server,
-    this.host,
-    this.hostIsHttp = false,
     this.compactHeader = false,
   });
 
-  final String? server;
-  final String? host;
-  final bool hostIsHttp;
   final ClientController controller;
   final ProfileSummary? profile;
   final ValueChanged<ImportPreview>? onPreviewReady;
@@ -56,9 +41,7 @@ class PortalLoginForm extends StatefulWidget {
 
 class _PortalLoginFormState extends State<PortalLoginForm> {
   late final _server = TextEditingController(
-    text: widget.host != null
-        ? '${widget.hostIsHttp ? 'http' : 'https'}://${widget.host!}'
-        : widget.profile == null
+    text: widget.profile == null
         ? ''
         : '${widget.profile!.sourceIsHttp ? 'http' : 'https'}://${widget.profile!.sourceHost}',
   );
@@ -156,7 +139,8 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
       setState(() => _error = '请填写用户名和密码');
       return;
     }
-    if (!_register && _singleServer &&
+    if (!_register &&
+        _singleServer &&
         !RegExp(r'^[a-z0-9_-]{1,32}$').hasMatch(_scope.text.trim())) {
       setState(() => _error = '服务器 ID 限 1–32 位小写字母、数字、下划线或短横线');
       return;
@@ -207,15 +191,19 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
         });
         return;
       }
-      final result = await widget.controller.previewPortalLogin(
+      final controller = widget.controller;
+      final result = await controller.previewPortalLogin(
         baseUrl: baseUrl,
         userName: userName,
         password: _password.text,
         profileId: widget.profile?.id,
-        server: _singleServer ? _scope.text.trim() : widget.server,
+        server: _singleServer ? _scope.text.trim() : null,
         routing: _routing,
       );
-      if (!mounted) return;
+      if (!mounted) {
+        await controller.discardPortalLogin(result.previewId);
+        return;
+      }
       _password.clear();
       if (widget.onPreviewReady != null) {
         setState(() => _busy = false);
@@ -224,6 +212,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
         Navigator.of(context).pop(result);
       } else {
         setState(() => _busy = false);
+        await controller.discardPortalLogin(result.previewId);
       }
     } catch (e) {
       if (!mounted) return;
@@ -240,8 +229,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
   Widget build(BuildContext context) {
     final t = context.orbit;
     final refresh = widget.profile != null;
-    final canSwitchMode = !refresh && widget.server == null;
-    final serverReadOnly = refresh || widget.host != null;
+    final canSwitchMode = !refresh;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -277,13 +265,6 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
             style: TextStyle(fontSize: 12, height: 1.5, color: t.textSecondary),
           ),
           const SizedBox(height: 14),
-        ],
-        if (widget.server != null) ...[
-          OrbitBanner(
-            tone: OrbitBannerTone.notice,
-            message: '单服务器配置 · ${widget.server!}，请登录以单独保存',
-          ),
-          const SizedBox(height: 12),
         ],
         Padding(
           padding: const EdgeInsets.only(bottom: 12),
@@ -321,7 +302,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
             controller: _server,
             hintText: 'https://panel.example.com',
             prefixIcon: LucideIcons.globe,
-            readOnly: serverReadOnly,
+            readOnly: refresh,
             enabled: !_busy,
             autofocus: !refresh && !widget.compactHeader,
             textInputAction: TextInputAction.next,
@@ -399,16 +380,21 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('分流模式', style: TextStyle(fontSize: 12, color: t.textSecondary)),
+              Text(
+                '分流模式',
+                style: TextStyle(fontSize: 12, color: t.textSecondary),
+              ),
               if (canSwitchMode)
                 OrbitButton(
                   label: _singleServer ? '恢复全部服务器' : '指定服务器',
                   compact: true,
                   style: OrbitButtonStyle.link,
-                  onPressed: _busy ? null : () => setState(() {
-                    _singleServer = !_singleServer;
-                    _error = null;
-                  }),
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() {
+                          _singleServer = !_singleServer;
+                          _error = null;
+                        }),
                 ),
             ],
           ),

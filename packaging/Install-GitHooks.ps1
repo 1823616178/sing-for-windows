@@ -12,8 +12,8 @@ try {
         return
     }
     git config core.hooksPath .githooks
-    Write-Host '==> Enabled automatic MSI release Git hook (core.hooksPath = .githooks).' -ForegroundColor Green
-    Write-Host '    Normal `git push` is unaffected; pushing any `v*` tag will auto-build MSI & upload to CNB Releases.'
+    Write-Host '==> Enabled automatic Windows release Git hook (core.hooksPath = .githooks).' -ForegroundColor Green
+    Write-Host '    Pushing a version tag builds Windows installers and uploads them to GitHub Releases.'
 } finally {
     Pop-Location
 }

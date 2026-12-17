@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
+import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
 import 'orbit_ui.dart';
 import 'portal_login.dart';
@@ -15,6 +16,12 @@ Future<void> showImportConfigFlow(
   BuildContext context,
   ClientController controller,
 ) async {
+  final canLogin =
+      controller.currentSnapshot.portalProfile == null ||
+      ProviderScope.containerOf(
+        context,
+        listen: false,
+      ).read(portalProvider).expired;
   final choice = await showOrbitModal<String>(
     context: context,
     title: '添加配置',
@@ -23,20 +30,24 @@ Future<void> showImportConfigFlow(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          '登录 SBM 获取节点，或导入 sing-box JSON。确认预览前不会启用配置。',
+          canLogin
+              ? '登录 SBM 获取节点，或导入 sing-box JSON。确认预览前不会启用配置。'
+              : '已登录 SBM。如需更换账号，请先退出当前登录。仍可导入本地文件或订阅链接。',
           style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
         ),
         const SizedBox(height: 14),
         OrbitBox(
           child: Column(
             children: [
-              _SourceChoiceRow(
-                icon: LucideIcons.userRound,
-                title: '登录 SBM 获取配置',
-                subtitle: '使用用户门户账号获取 Windows TUN 配置',
-                onTap: () => Navigator.of(context).pop('portal'),
-              ),
-              Divider(height: 1, color: context.orbit.border),
+              if (canLogin) ...[
+                _SourceChoiceRow(
+                  icon: LucideIcons.userRound,
+                  title: '登录 SBM 获取配置',
+                  subtitle: '使用用户门户账号获取 Windows TUN 配置',
+                  onTap: () => Navigator.of(context).pop('portal'),
+                ),
+                Divider(height: 1, color: context.orbit.border),
+              ],
               _SourceChoiceRow(
                 icon: LucideIcons.fileCode,
                 title: '从本地 JSON 文件导入',
@@ -108,19 +119,23 @@ Future<void> showPortalImportFlow(
   BuildContext context,
   ClientController controller, {
   ProfileSummary? profile,
-  String? server,
-  String? host,
-  bool hostIsHttp = false,
 }) async {
-  final preview = await showPortalLogin(
-    context,
-    controller,
-    profile: profile,
-    server: server,
-    host: host,
-    hostIsHttp: hostIsHttp,
-  );
-  if (!context.mounted || preview == null) return;
+  final current = controller.currentSnapshot.portalProfile;
+  if (current != null &&
+      current.id != profile?.id &&
+      !ProviderScope.containerOf(
+        context,
+        listen: false,
+      ).read(portalProvider).expired) {
+    controller.showToast('请先退出当前 SBM 登录');
+    return;
+  }
+  final preview = await showPortalLogin(context, controller, profile: profile);
+  if (preview == null) return;
+  if (!context.mounted) {
+    await controller.discardPortalLogin(preview.previewId);
+    return;
+  }
   await _showPreviewAndStageModal(
     context,
     controller,
@@ -168,6 +183,27 @@ Future<void> _showUrlInputModal(
     final preview = await controller.previewImportUrl(rawUrl, allowHttp: true);
     if (!context.mounted) return;
     await _showPreviewAndStageModal(context, controller, preview);
+  } catch (e) {
+    controller.showToast(e.toString());
+  }
+}
+
+Future<void> showPortalScopeFlow(
+  BuildContext context,
+  ClientController controller,
+  ProfileSummary profile,
+  String? server,
+) async {
+  try {
+    final preview = await controller.previewPortalScope(profile.id, server);
+    if (!context.mounted) return;
+    await _showPreviewAndStageModal(
+      context,
+      controller,
+      preview,
+      expectedRevision: profile.revision,
+      scopeLabel: server == null ? '恢复全部服务器' : '单服务器配置 · $server',
+    );
   } catch (e) {
     controller.showToast(e.toString());
   }
@@ -243,7 +279,9 @@ Future<void> _showPreviewAndStageModal(
   ClientController controller,
   ImportPreview preview, {
   int? expectedRevision,
+  String? scopeLabel,
 }) async {
+  final portal = preview.sourceKind == 'sbm_portal';
   var name = preview.suggestedName;
   bool staging = false;
   String? stageError;
@@ -297,6 +335,7 @@ Future<void> _showPreviewAndStageModal(
                             ),
                           ),
                           IconButton(
+                            tooltip: '关闭',
                             onPressed: staging
                                 ? null
                                 : () => Navigator.of(ctx).pop(),
@@ -321,6 +360,13 @@ Future<void> _showPreviewAndStageModal(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            if (scopeLabel != null) ...[
+                              OrbitBanner(
+                                message: '$scopeLabel。保存后更新当前配置，继续使用已登录的账号。',
+                                tone: OrbitBannerTone.notice,
+                              ),
+                              const SizedBox(height: 12),
+                            ],
                             Text(
                               '配置名称',
                               style: TextStyle(
@@ -370,7 +416,9 @@ Future<void> _showPreviewAndStageModal(
                               const SizedBox(height: 10),
                               OrbitBanner(
                                 tone: OrbitBannerTone.error,
-                                title: '安全白名单阻止启用（仅可保存查看）',
+                                title: portal && expectedRevision != null
+                                    ? '安全白名单阻止更新，已保留原配置'
+                                    : '安全白名单阻止启用（仅可保存查看）',
                                 message: s.blockingIssues
                                     .map((i) => '[${i.fieldPath}] ${i.message}')
                                     .join('\n'),
@@ -440,7 +488,8 @@ Future<void> _showPreviewAndStageModal(
                                 ? null
                                 : () => Navigator.of(ctx).pop(),
                           ),
-                          if (!preview.canStageRules)
+                          if (!preview.canStageRules &&
+                              !(portal && expectedRevision != null))
                             OrbitButton(
                               label: '仅保存配置',
                               style: OrbitButtonStyle.primary,
@@ -463,7 +512,7 @@ Future<void> _showPreviewAndStageModal(
                                       }
                                     },
                             )
-                          else
+                          else if (preview.canStageRules)
                             OrbitButton(
                               label: staging ? '准备规则并检查中…' : '确认并检查',
                               style: OrbitButtonStyle.primary,
@@ -482,6 +531,10 @@ Future<void> _showPreviewAndStageModal(
                                         );
                                         if (ctx.mounted) {
                                           Navigator.of(ctx).pop(res);
+                                        } else if (portal) {
+                                          await controller.discardPortalLogin(
+                                            res.stagedId,
+                                          );
                                         }
                                       } catch (e) {
                                         if (!ctx.mounted) return;
@@ -507,7 +560,14 @@ Future<void> _showPreviewAndStageModal(
 
   final finalName = name.trim().isEmpty ? preview.suggestedName : name.trim();
 
-  if (!context.mounted || stageResult == null) return;
+  if (!context.mounted || stageResult == null) {
+    if (portal) {
+      await controller.discardPortalLogin(
+        stageResult?.stagedId ?? preview.previewId,
+      );
+    }
+    return;
+  }
 
   final commitAction = await showOrbitModal<bool>(
     context: context,
@@ -568,10 +628,12 @@ Future<void> _showPreviewAndStageModal(
             expectedRevision == null &&
             controller.currentSnapshot.activeProfileId == null,
       );
+      return;
     } catch (e) {
       controller.showToast(e.toString());
     }
   }
+  if (portal) await controller.discardPortalLogin(stageResult.stagedId);
 }
 
 Future<void> confirmConnection(

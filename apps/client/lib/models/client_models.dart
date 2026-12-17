@@ -4,7 +4,7 @@ const int defaultLocalProxyPort = 3067;
 const int minLocalProxyPort = 1024;
 const int maxLocalProxyPort = 65535;
 const String defaultReleasePageUrl =
-    'https://cnb.cool/kakusun/sing-box-windows/-/releases';
+    'https://github.com/1823616178/sing-for-windows/releases';
 
 enum UpdateCheckStatus {
   idle,
@@ -840,6 +840,7 @@ class AppSnapshot {
     required this.reachability,
     required this.core,
     this.activeProfileId,
+    this.portalProfileId,
     this.runningProfile,
     required this.profiles,
     this.activeGroup,
@@ -873,6 +874,7 @@ class AppSnapshot {
   final ReachabilityState reachability;
   final CoreInfo core;
   final String? activeProfileId;
+  final String? portalProfileId;
   final ProfileSummary? runningProfile;
   final List<ProfileSummary> profiles;
   final String? activeGroup;
@@ -915,10 +917,11 @@ class AppSnapshot {
   };
 
   ProfileSummary? get portalProfile {
-    final profile = savedProfile;
-    if (profile != null) return profile.sourceKind == 'sbm_portal' ? profile : null;
-    // First import can be saved before the core has been installed.
-    return profiles.where((p) => p.sourceKind == 'sbm_portal').lastOrNull;
+    final portal = profiles.where((p) => p.sourceKind == 'sbm_portal');
+    // Keep logout reachable when a file or subscription drives the proxy.
+    return portal.where((p) => p.id == portalProfileId).firstOrNull ??
+        portal.where((p) => p.id == activeProfileId).firstOrNull ??
+        portal.lastOrNull;
   }
 
   ProfileSummary? get activeProfile => runningProfile ?? savedProfile;
@@ -961,6 +964,7 @@ class AppSnapshot {
     reachability: reachability,
     core: core,
     activeProfileId: activeProfileId,
+    portalProfileId: portalProfileId,
     runningProfile: runningProfile,
     profiles: profiles,
     activeGroup: activeGroup,
@@ -997,6 +1001,7 @@ class AppSnapshot {
     ),
     core: CoreInfo.fromJson(j['core'] as Map<String, dynamic>),
     activeProfileId: j['active_profile_id'] as String?,
+    portalProfileId: j['portal_profile_id'] as String?,
     runningProfile: j['running_profile'] is Map<String, dynamic>
         ? ProfileSummary.fromJson(j['running_profile'] as Map<String, dynamic>)
         : null,

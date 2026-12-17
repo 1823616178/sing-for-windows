@@ -230,7 +230,15 @@ impl AppService {
             if inner.staged.len() > 16 {
                 inner.staged.clear();
             }
-            inner.previews.remove(&preview_id);
+            // Logout or a newer login may have invalidated this preview
+            // while downloads and the kernel check were in flight.
+            if inner.previews.remove(&preview_id).is_none() {
+                return Err(AppError::new(
+                    ErrorCode::RuleSetConsentStale,
+                    ErrorStage::RuleStage,
+                    "导入预览已过期，请重新预览配置",
+                ));
+            }
             inner.staged.insert(
                 staged_id.clone(),
                 Arc::new(PendingStaged {

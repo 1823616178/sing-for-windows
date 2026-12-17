@@ -522,6 +522,20 @@ class FakeClientBackend implements ClientBackend {
     );
   }
 
+  String? discardedLogin;
+  String? requestedServer;
+
+  @override
+  Future<void> discardPortalLogin(String candidateId) async {
+    discardedLogin = candidateId;
+  }
+
+  @override
+  Future<ImportPreview> previewPortalScope(String profileId, String? server) {
+    requestedServer = server;
+    return previewPortalRouting(profileId);
+  }
+
   @override
   Future<ImportPreview> previewPortalRouting(
     String profileId, {

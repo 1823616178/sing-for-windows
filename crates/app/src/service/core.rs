@@ -39,15 +39,19 @@ impl AppService {
                 bytes_total: total,
             });
         })
-        .await?;
+        .await
+        .inspect_err(|err| self.push_log(LogLevel::Warn, Diagnostic::CoreFailure(err.code)))?;
 
-        self.install_verified_core_zip(zip_path).await
+        self.install_verified_core_zip(zip_path)
+            .await
+            .inspect_err(|err| self.push_log(LogLevel::Warn, Diagnostic::CoreFailure(err.code)))
     }
 
     pub async fn prepare_core_offline(&self, zip_path: String) -> Result<CoreInfo, AppError> {
         self.push_log(LogLevel::Info, "正在核验用户选择的本地官方内核 ZIP 包");
         self.install_verified_core_zip(PathBuf::from(zip_path))
             .await
+            .inspect_err(|err| self.push_log(LogLevel::Warn, Diagnostic::CoreFailure(err.code)))
     }
 
     async fn install_verified_core_zip(&self, zip_path: PathBuf) -> Result<CoreInfo, AppError> {

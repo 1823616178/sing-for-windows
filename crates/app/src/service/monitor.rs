@@ -23,17 +23,15 @@ impl AppService {
 
             match self.runtime.poll_status(&session_id).await {
                 Ok(status) => {
-                    // Surface every complete kernel output line so the UI shows real
-                    // sing-box logs instead of only aggregated level counts.
-                    for line in &status.recent_log_lines {
-                        let level = if line.contains("ERROR") || line.contains("FATAL") {
-                            LogLevel::Error
-                        } else if line.contains("WARN") {
-                            LogLevel::Warn
-                        } else {
-                            LogLevel::Info
-                        };
-                        self.push_log(level, Diagnostic::KernelLine(line.clone()));
+                    self.push_kernel_lines_with_levels(
+                        &status.recent_log_lines,
+                        &status.recent_logs,
+                    );
+                    if status.dropped_log_lines > 0 {
+                        self.push_log(
+                            LogLevel::Warn,
+                            Diagnostic::KernelLinesDropped(status.dropped_log_lines),
+                        );
                     }
                     if !status.alive {
                         // Unexpected kernel exit!
@@ -80,6 +78,7 @@ impl AppService {
                     }
 
                     let now = Utc::now().timestamp_millis();
+                    let session_healthy = status.control_api_healthy && status.network_healthy;
                     let mut phase_changed = false;
                     let mut tick_event = None;
                     {
@@ -103,7 +102,7 @@ impl AppService {
                             phase_changed = true;
                             inner.system_proxy_active = status.system_proxy_active;
                         }
-                        if status.control_api_healthy {
+                        if session_healthy {
                             if inner.coordinator.state().phase == ConnectionPhase::ControlApiLost {
                                 inner.coordinator.mark_control_api_recovered(&session_id);
                                 phase_changed = true;
@@ -144,6 +143,17 @@ impl AppService {
                         }
                     }
                     if phase_changed {
+                        if !status.network_healthy {
+                            self.push_log(
+                                LogLevel::Warn,
+                                "TUN 网卡、路由或 DNS 异常，已暂停测速和节点切换",
+                            );
+                        } else if !status.control_api_healthy {
+                            self.push_log(
+                                LogLevel::Warn,
+                                "控制接口失联，已暂停速率展示，可重新同步或断开",
+                            );
+                        }
                         self.emit_snapshot();
                     } else if let Some(ev) = tick_event {
                         let _ = self.events.send(ev);

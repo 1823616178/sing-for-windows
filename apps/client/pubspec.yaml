@@ -1,7 +1,7 @@
 name: chengliu
 description: "澄流 · sing-box Windows 客户端"
 publish_to: 'none'
-version: 0.3.0+9
+version: 0.3.1+10
 
 environment:
   sdk: ^3.10.0
@@ -25,5 +25,7 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  shaders:
+    - shaders/cap_cat.frag
   assets:
     - assets/chengliu.png

@@ -1,0 +1,95 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+$')][string]$Tag,
+    [string]$Body = '',
+    [string]$OutputDir = (Join-Path $PSScriptRoot '../dist'),
+    [switch]$VerifyOnly
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. "$PSScriptRoot/InstallerFormats.ps1"
+$repo = '1823616178/sing-for-windows'
+$api = "https://api.github.com/repos/$repo"
+$headers = @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'Chengliu-release' }
+$expected = @{}
+foreach ($path in Get-ChengliuReleaseFiles -Directory $OutputDir -Version $Tag.Substring(1)) {
+    $file = Get-Item -LiteralPath $path
+    $expected[$file.Name] = @{
+        Path = $file.FullName
+        Size = $file.Length
+        Digest = 'sha256:' + (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+}
+
+function Test-ReleaseAssets($Release) {
+    if ($Release.tag_name -cne $Tag -or $Release.prerelease) { throw "Unexpected release for $Tag" }
+    foreach ($name in $expected.Keys) {
+        $asset = @($Release.assets | Where-Object { $_.name -ceq $name })
+        if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or
+            $asset[0].size -ne $expected[$name].Size -or $asset[0].digest -ne $expected[$name].Digest) {
+            throw "GitHub asset missing or incorrect: $name"
+        }
+    }
+}
+
+if (!$VerifyOnly) {
+    $token = $env:GH_TOKEN
+    if (!$token) { $token = $env:GITHUB_TOKEN }
+    if (!$token) {
+        $credential = "protocol=https`nhost=github.com`nusername=1823616178`n`n" | git credential fill
+        $password = $credential | Where-Object { $_ -like 'password=*' } | Select-Object -First 1
+        if ($LASTEXITCODE -ne 0 -or !$password) { throw 'GitHub credentials unavailable.' }
+        $token = $password.Substring(9)
+    }
+    $auth = $headers.Clone()
+    $auth.Authorization = "Bearer $token"
+    $commit = git -C "$PSScriptRoot/.." rev-parse --verify "refs/tags/$Tag^{commit}"
+    if ($LASTEXITCODE -ne 0) { throw "Missing local tag $Tag" }
+    $remote = Invoke-RestMethod "$api/commits/$Tag" -Headers $auth -TimeoutSec 30
+    if ($remote.sha -cne $commit) { throw "GitHub tag differs from local $Tag" }
+
+    $releases = Invoke-RestMethod "$api/releases?per_page=100" -Headers $auth -TimeoutSec 30
+    $release = $releases | Where-Object { $_.tag_name -ceq $Tag } | Select-Object -First 1
+    if (!$release) {
+        if (!$Body) { $Body = "澄流 $Tag · Windows x64" }
+        $Body += "`n`n同一版本只需选择一种安装方式。MSI 用于应用内更新，Setup、Inno 和 NSIS 三个 EXE 均包含相同的 MSI。请使用 SHA256SUMS.txt 核对文件。"
+        $payload = @{ tag_name = $Tag; target_commitish = $commit; name = "澄流 $Tag"
+                      body = $Body; draft = $true; prerelease = $false } | ConvertTo-Json
+        $release = Invoke-RestMethod "$api/releases" -Headers $auth -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($payload)) -ContentType 'application/json' -TimeoutSec 45
+    }
+    $id = [long]$release.id
+    if ($release.draft) {
+        foreach ($name in ($expected.Keys | Sort-Object)) {
+            $item = $expected[$name]
+            $existing = $release.assets | Where-Object { $_.name -ceq $name }
+            if ($existing) {
+                if ($existing.digest -ne $item.Digest) { throw "Conflicting draft asset: $name" }
+                continue
+            }
+            Write-Host "Uploading $name"
+            $url = "https://uploads.github.com/repos/$repo/releases/$id/assets?name=$([uri]::EscapeDataString($name))"
+            $asset = Invoke-RestMethod $url -Headers $auth -Method Post -InFile $item.Path -ContentType 'application/octet-stream' -TimeoutSec 600
+            if ($asset.digest -ne $item.Digest) { throw "Upload digest mismatch: $name" }
+        }
+        $release = Invoke-RestMethod "$api/releases/$id" -Headers $auth -TimeoutSec 30
+        Test-ReleaseAssets $release
+        $release = Invoke-RestMethod "$api/releases/$id" -Headers $auth -Method Patch -Body '{"draft":false,"make_latest":"true"}' -ContentType 'application/json' -TimeoutSec 45
+    }
+    Test-ReleaseAssets $release
+    Write-Host $release.html_url
+}
+
+# Check the same unauthenticated endpoint as the Windows client.
+for ($attempt = 1; $attempt -le 6; $attempt++) {
+    try {
+        $latest = Invoke-RestMethod "$api/releases/latest" -Headers $headers -TimeoutSec 20
+        if ($latest.draft) { throw "Release $Tag is a draft" }
+        Test-ReleaseAssets $latest
+        Write-Host "GitHub latest verified $Tag ($($expected.Count) assets, SHA-256)"
+        return
+    } catch {
+        if ($attempt -eq 6) { throw }
+        Start-Sleep -Seconds 5
+    }
+}

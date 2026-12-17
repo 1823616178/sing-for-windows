@@ -24,10 +24,82 @@ pub(super) struct Session {
     routing: Option<String>,
 }
 
+#[derive(Clone)]
+pub(super) enum Change {
+    Routing(Option<String>),
+    Scope(Option<String>),
+}
+
 impl Session {
-    pub(super) fn set_routing(&mut self, routing: Option<String>) {
-        self.routing = routing;
+    fn valid(&self) -> bool {
+        !self.access_token.is_empty() && self.expires_ts > Utc::now().timestamp()
     }
+
+    async fn revoke_unused(&self) {
+        if let Ok(portal) = Portal::new(&self.origin) {
+            let _ = portal
+                .client
+                .post(portal.endpoint("logout"))
+                .bearer_auth(&self.access_token)
+                .timeout(std::time::Duration::from_secs(3))
+                .json(&serde_json::json!({}))
+                .send()
+                .await;
+        }
+    }
+
+    pub(super) fn apply_change(&mut self, change: &Change) {
+        match change {
+            Change::Routing(routing) => self.routing.clone_from(routing),
+            Change::Scope(server) => self.server.clone_from(server),
+        }
+    }
+}
+
+fn validate_server(server: Option<&str>) -> Result<(), AppError> {
+    if server.is_some_and(|id| {
+        !(1..=32).contains(&id.len())
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    }) {
+        return Err(error("服务器 ID 限 1–32 位小写字母、数字、下划线或短横线"));
+    }
+    Ok(())
+}
+
+// Older releases stored a bearer for each import. Keep the active usable
+// login, otherwise the most recently updated usable one. Preserve all configs.
+pub(super) fn restore_login(
+    store: &ProfileStore,
+    index: &StoredIndex,
+    summaries: &HashMap<String, ProfileSummary>,
+) -> Result<Option<String>, AppError> {
+    let mut profiles: Vec<_> = index
+        .profiles
+        .iter()
+        .filter(|p| p.source_kind == ProfileSourceKind::SbmPortal)
+        .collect();
+    profiles.sort_by_key(|p| {
+        (
+            Some(&p.id) == index.active_profile_id.as_ref(),
+            p.updated_at_ms,
+        )
+    });
+    let mut owner = None;
+    for profile in profiles.into_iter().rev() {
+        let Ok(mut session) = store.read_portal_session::<Session>(&profile.id) else {
+            continue;
+        };
+        if owner.is_none() && summaries.contains_key(&profile.id) && session.valid() {
+            owner = Some(profile.id.clone());
+        } else if !session.access_token.is_empty() {
+            session.access_token.clear();
+            session.expires_ts = 0;
+            store.write_portal_session(&profile.id, &session)?;
+        }
+    }
+    Ok(owner)
 }
 
 pub(super) fn normalize_routing(raw: Option<String>) -> Result<Option<String>, AppError> {
@@ -287,9 +359,50 @@ async fn read_response(
 }
 
 impl AppService {
-    pub(super) fn ensure_portal_login(&self, id: &str) -> Result<(), AppError> {
+    // Call under the publication lock. A preview alone never owns a login.
+    fn check_login_available(&self, inner: &AppInner) -> Result<(), AppError> {
+        if let Some(id) = &inner.portal_profile_id {
+            if self.store.read_portal_session::<Session>(id)?.valid() {
+                return Err(error("本机仅支持一个 SBM 账号，请先退出当前登录"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_login_candidate(
+        &self,
+        inner: &AppInner,
+        secret: &Option<SourceSecret>,
+    ) -> Result<(), AppError> {
+        if let Some(SourceSecret::Portal(session)) = secret {
+            self.check_login_available(inner)?;
+            if !session.valid() {
+                return Err(expired());
+            }
+        }
+        Ok(())
+    }
+
+    fn login_for_profile(&self, inner: &AppInner, id: &str) -> Result<Session, AppError> {
+        let signed_out = || {
+            AppError::new(
+                ErrorCode::PortalSignedOut,
+                ErrorStage::Import,
+                "已退出 SBM 登录，重新登录后可继续同步",
+            )
+        };
+        if inner.portal_profile_id.as_deref() != Some(id) {
+            return Err(signed_out());
+        }
         let session: Session = self.store.read_portal_session(id)?;
-        if session.access_token.is_empty() || session.expires_ts <= Utc::now().timestamp() {
+        if session.access_token.is_empty() {
+            return Err(signed_out());
+        }
+        Ok(session)
+    }
+
+    pub(super) fn ensure_portal_login(&self, inner: &AppInner, id: &str) -> Result<(), AppError> {
+        if !self.login_for_profile(inner, id)?.valid() {
             return Err(expired());
         }
         Ok(())
@@ -348,7 +461,9 @@ impl AppService {
             };
             let old: Session = self.store.read_portal_session(id)?;
             if old.origin != portal.origin || old.user_name != name {
-                return Err(error("请使用原中心和账号重新登录，切换账号请添加新配置"));
+                return Err(error(
+                    "更新此配置请使用原中心和账号。更换账号请先退出登录，再从添加配置登录",
+                ));
             }
             server = old.server;
             // Omitted on re-login preserves the previous choice. Empty means inherit.
@@ -363,11 +478,27 @@ impl AppService {
                 None => format!("SBM · {host}"),
             }
         };
-        if server.as_ref().is_some_and(|id| {
-            !(1..=32).contains(&id.len()) || !id.bytes().all(|b|
-               b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-        }) {
-            return Err(error("服务器 ID 限 1–32 位小写字母、数字、下划线或短横线"));
+        validate_server(server.as_deref())?;
+        let _auth = self.portal_auth.lock().await;
+        // Supersede an abandoned preview or staged login before issuing a
+        // new bearer. A concurrent commit must win or lose under this lock.
+        let abandoned = {
+            let mut inner = self.inner.lock().unwrap();
+            self.check_login_available(&inner)?;
+            let mut abandoned = None;
+            let mut keep = |secret: &Option<SourceSecret>| {
+                if let Some(SourceSecret::Portal(s)) = secret {
+                    abandoned = Some(s.clone());
+                    return false;
+                }
+                true
+            };
+            inner.previews.retain(|_, p| keep(&p.source_secret));
+            inner.staged.retain(|_, p| keep(&p.source_secret));
+            abandoned
+        };
+        if let Some(previous) = abandoned {
+            previous.revoke_unused().await;
         }
         let mut session = portal.login(name, &password).await?;
         session.server = server;
@@ -384,16 +515,38 @@ impl AppService {
             .await;
         if result.is_err() {
             // Avoid leaving an unused device session after a failed initial download.
-            let _ = portal
-                .client
-                .post(portal.endpoint("logout"))
-                .bearer_auth(&session.access_token)
-                .timeout(std::time::Duration::from_secs(3))
-                .json(&serde_json::json!({}))
-                .send()
-                .await;
+            session.revoke_unused().await;
         }
         result
+    }
+
+    pub async fn discard_portal_login(&self, candidate_id: &str) {
+        let _auth = self.portal_auth.lock().await;
+        let session = {
+            let mut inner = self.inner.lock().unwrap();
+            let secret = inner
+                .previews
+                .get(candidate_id)
+                .map(|p| &p.source_secret)
+                .or_else(|| inner.staged.get(candidate_id).map(|p| &p.source_secret));
+            let Some(Some(SourceSecret::Portal(session))) = secret else {
+                return;
+            };
+            let session = session.clone();
+            inner.previews.remove(candidate_id);
+            inner.staged.remove(candidate_id);
+            session
+        };
+        session.revoke_unused().await;
+    }
+
+    pub async fn preview_portal_scope(
+        &self,
+        id: String,
+        server: Option<String>,
+    ) -> Result<ImportPreview, AppError> {
+        validate_server(server.as_deref())?;
+        self.preview_portal_change(id, Change::Scope(server)).await
     }
 
     pub async fn preview_portal_routing(
@@ -402,14 +555,23 @@ impl AppService {
         routing: Option<String>,
     ) -> Result<ImportPreview, AppError> {
         let routing = normalize_routing(routing)?;
+        self.preview_portal_change(id, Change::Routing(routing))
+            .await
+    }
+
+    async fn preview_portal_change(
+        &self,
+        id: String,
+        change: Change,
+    ) -> Result<ImportPreview, AppError> {
         let (portal, mut session, profile) = self.portal_context(&id).await?;
-        session.routing = routing.clone();
+        session.apply_change(&change);
         self.portal_preview(
             &portal,
             session,
             profile.name,
             Some(id),
-            Some(SourceSecret::PortalRouting(routing)),
+            Some(SourceSecret::PortalChange(change)),
             true,
         )
         .await

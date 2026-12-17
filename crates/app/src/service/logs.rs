@@ -2,8 +2,8 @@ use super::*;
 use chengliu_contract::{KernelErrorKind, ProbeIssue, ReadinessStep, MAX_STARTUP_FAILURES};
 use chrono::Local;
 
-// Free-form node names, URLs, profile names and kernel output must not enter
-// diagnostics. Only literals or the following typed fields can be logged.
+// Free-form node names, URLs, profile names and unprocessed kernel output must
+// not enter diagnostics. Kernel lines are redacted by the helper before display.
 pub(super) enum Diagnostic {
     Message(&'static str),
     StartFailure(StartupFailure),
@@ -16,6 +16,9 @@ pub(super) enum Diagnostic {
     Rules(u32, u32, bool),
     /// A single complete kernel output line, already redacted by the helper.
     KernelLine(String),
+    KernelLinesDropped(u64),
+    CoreFailure(ErrorCode),
+    PortalSyncFailure(ErrorCode),
     KernelExited(Option<u32>, Vec<KernelErrorKind>),
     UpdateAvailable,
     UpdateCheckFailed(ErrorCode),
@@ -48,6 +51,11 @@ impl Diagnostic {
                 }
             ),
             Self::KernelLine(line) => line,
+            Self::KernelLinesDropped(count) => {
+                format!("内核日志产生过快，已丢弃 {count} 条较早日志")
+            }
+            Self::CoreFailure(code) => format!("内核准备失败（{code:?}）"),
+            Self::PortalSyncFailure(code) => format!("门户同步失败（{code:?}）"),
             Self::KernelExited(exit_code, kinds) => {
                 let mut msg = "内核进程意外退出，正在核查并清理网络状态".to_string();
                 if let Some(code) = exit_code {
@@ -190,6 +198,13 @@ fn describe_failure(failure: &StartupFailure) -> String {
                 r.warnings, r.errors
             );
         }
+        if r.dropped_log_lines > 0 {
+            let _ = write!(
+                msg,
+                "\n内核日志产生过快，另有 {} 条较早日志未保留。",
+                r.dropped_log_lines
+            );
+        }
     } else {
         let hint = match failure.code {
             ErrorCode::CoreMissing => "未找到所需内核，请检查内核安装状态。",
@@ -229,14 +244,46 @@ pub(super) fn restore_failures(failures: &[StartupFailure]) -> VecDeque<LogEntry
 }
 
 impl AppService {
+    pub(super) fn push_kernel_lines(&self, lines: &[String]) {
+        self.push_kernel_lines_with_levels(lines, &[]);
+    }
+
+    pub(super) fn push_kernel_lines_with_levels(&self, lines: &[String], levels: &[String]) {
+        for (index, line) in lines.iter().enumerate() {
+            let lower = line.to_ascii_lowercase();
+            let level = match levels.get(index).map(String::as_str) {
+                Some("ERROR") => LogLevel::Error,
+                Some("WARN") => LogLevel::Warn,
+                Some("INFO") => LogLevel::Info,
+                _ if line.contains("ERROR")
+                    || line.contains("FATAL")
+                    || lower.starts_with("panic:")
+                    || lower.contains("fatal error:")
+                    || lower.contains("runtime error:") =>
+                {
+                    LogLevel::Error
+                }
+                _ if line.contains("WARN") => LogLevel::Warn,
+                _ => LogLevel::Info,
+            };
+            self.push_log(level, Diagnostic::KernelLine(line.clone()));
+        }
+    }
+
     pub(super) fn record_start_failure(&self, mode: ProxyMode, err: &AppError) {
-        let failure = StartupFailure {
+        if let Some(report) = err.readiness.as_deref() {
+            self.push_kernel_lines(&report.recent_log_lines);
+        }
+        let mut failure = StartupFailure {
             timestamp_ms: Utc::now().timestamp_millis(),
             mode,
             stage: err.stage,
             code: err.code,
             report: err.readiness.as_deref().cloned(),
         };
+        if let Some(report) = &mut failure.report {
+            report.recent_log_lines.clear();
+        }
         let mut history = self.startup_failures.lock().unwrap();
         history.insert(0, failure.clone());
         history.truncate(MAX_STARTUP_FAILURES);
@@ -374,6 +421,71 @@ mod tests {
     }
 
     #[test]
+    fn failed_start_keeps_kernel_lines_in_memory_but_out_of_persistent_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = AppService::new(
+            ProfileStore::new(dir.path().into()).unwrap(),
+            Arc::new(crate::FakeKernelRuntime::new()),
+            AppConfig::default(),
+        )
+        .unwrap();
+        let mut err = AppError::new(
+            ErrorCode::ReadinessTimeout,
+            ErrorStage::Readiness,
+            "启动超时",
+        );
+        err.readiness = Some(Box::new(
+            serde_json::from_value(serde_json::json!({
+                "step": "control_port", "elapsed_ms": 20000, "attempts": 100,
+                "port_ready_ms": null, "api_ready_ms": null, "exited": false,
+                "warnings": 0, "errors": 1,
+                "recent_log_lines": [
+                    "INFO[0001] 正在启动 TUN 协议栈",
+                    "FATAL[0002] 启动失败：权限不足"
+                ]
+            }))
+            .unwrap(),
+        ));
+        svc.record_start_failure(ProxyMode::Tun, &err);
+        let snapshot = svc.get_snapshot();
+        assert!(
+            snapshot
+                .logs
+                .iter()
+                .any(|entry| entry.message == "INFO[0001] 正在启动 TUN 协议栈")
+        );
+        assert!(
+            snapshot
+                .logs
+                .iter()
+                .any(|entry| entry.message == "FATAL[0002] 启动失败：权限不足"
+                    && entry.level == LogLevel::Error)
+        );
+        let stored = std::fs::read_to_string(dir.path().join("startup-failures.json")).unwrap();
+        assert!(!stored.contains("recent_log_lines"));
+        assert!(!stored.contains("正在启动"));
+        assert!(!stored.contains("权限不足"));
+    }
+
+    #[test]
+    fn panic_lines_and_helper_levels_keep_their_severity() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = AppService::new(
+            ProfileStore::new(dir.path().into()).unwrap(),
+            Arc::new(crate::FakeKernelRuntime::new()),
+            AppConfig::default(),
+        )
+        .unwrap();
+        svc.push_kernel_lines(&["panic: runtime error: test".to_owned()]);
+        assert_eq!(svc.get_snapshot().logs[0].level, LogLevel::Error);
+        svc.push_kernel_lines_with_levels(
+            &["INFO request contains ERROR as text".to_owned()],
+            &["INFO".to_owned()],
+        );
+        assert_eq!(svc.get_snapshot().logs[0].level, LogLevel::Info);
+    }
+
+    #[test]
     fn startup_history_survives_runtime_log_rotation() {
         let dir = tempfile::tempdir().unwrap();
         let svc = AppService::new(
@@ -425,6 +537,8 @@ mod tests {
                 warnings: 0,
                 errors: 0,
                 error_kinds: Vec::new(),
+                recent_log_lines: Vec::new(),
+                dropped_log_lines: 0,
             }),
         };
         let msg = describe_failure(&failure);

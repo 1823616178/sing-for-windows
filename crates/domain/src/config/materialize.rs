@@ -1,4 +1,53 @@
 use super::*;
+use std::net::IpAddr;
+
+const DEFAULT_TUN_IPV6_ADDRESS: &str = "fd00::1/126";
+
+fn tun_has_ipv6(obj: &Map<String, Value>) -> bool {
+    ["address", "inet4_address", "inet6_address"]
+        .iter()
+        .filter_map(|key| obj.get(*key))
+        .flat_map(|value| {
+            let entries: Vec<&Value> = if let Some(array) = value.as_array() {
+                array.iter().collect()
+            } else {
+                vec![value]
+            };
+            entries
+        })
+        .filter_map(Value::as_str)
+        .filter_map(|cidr| cidr.split('/').next())
+        .filter_map(|ip| ip.parse::<IpAddr>().ok())
+        .any(|ip| ip.is_ipv6())
+}
+
+fn ensure_tun_ipv6(obj: &mut Map<String, Value>, stripped_fields: &mut Vec<String>, index: usize) {
+    if obj.get("auto_route").and_then(Value::as_bool) != Some(true) || tun_has_ipv6(obj) {
+        return;
+    }
+    if obj.contains_key("address") || !obj.contains_key("inet4_address") {
+        let address = obj
+            .entry("address".to_string())
+            .or_insert_with(|| Value::Array(Vec::new()));
+        match address {
+            Value::Array(entries) => entries.push(Value::String(DEFAULT_TUN_IPV6_ADDRESS.into())),
+            Value::String(existing) => {
+                let existing = existing.clone();
+                *address = Value::Array(vec![
+                    Value::String(existing),
+                    Value::String(DEFAULT_TUN_IPV6_ADDRESS.into()),
+                ]);
+            }
+            _ => return,
+        }
+    } else {
+        obj.insert(
+            "inet6_address".to_string(),
+            Value::String(DEFAULT_TUN_IPV6_ADDRESS.into()),
+        );
+    }
+    stripped_fields.push(format!("inbounds[{index}].address(ipv6-default)"));
+}
 
 #[derive(Debug, Clone)]
 pub struct RuntimeMaterializePlan {
@@ -60,6 +109,10 @@ pub fn materialize_runtime_config(
         .or_insert_with(|| Value::Object(Map::new()));
     if let Value::Object(log_obj) = log_entry {
         log_obj.remove("output");
+        if log_obj.get("disabled").and_then(Value::as_bool) == Some(true) {
+            stripped_fields.push("log.disabled".to_string());
+        }
+        log_obj.insert("disabled".to_string(), Value::Bool(false));
         if log_obj.get("level").and_then(Value::as_str).is_none() {
             log_obj.insert("level".to_string(), Value::String("info".to_string()));
         }
@@ -114,6 +167,7 @@ pub fn materialize_runtime_config(
                         for (i, item) in inbounds.iter_mut().enumerate() {
                             if let Value::Object(obj) = item {
                                 if obj.get("type").and_then(Value::as_str) == Some("tun") {
+                                    ensure_tun_ipv6(obj, &mut stripped_fields, i);
                                     if !obj.contains_key("stack") {
                                         obj.insert(
                                             "stack".to_string(),
@@ -147,7 +201,10 @@ pub fn materialize_runtime_config(
                         tun.insert("interface_name".to_string(), Value::String(iface));
                         tun.insert(
                             "address".to_string(),
-                            Value::Array(vec![Value::String("172.19.0.1/30".to_string())]),
+                            Value::Array(vec![
+                                Value::String("172.19.0.1/30".to_string()),
+                                Value::String(DEFAULT_TUN_IPV6_ADDRESS.to_string()),
+                            ]),
                         );
                         tun.insert(
                             "mtu".to_string(),
@@ -155,7 +212,7 @@ pub fn materialize_runtime_config(
                         );
                         tun.insert("stack".to_string(), Value::String("gvisor".to_string()));
                         tun.insert("auto_route".to_string(), Value::Bool(true));
-                        tun.insert("strict_route".to_string(), Value::Bool(false));
+                        tun.insert("strict_route".to_string(), Value::Bool(true));
                         inbounds.clear();
                         inbounds.push(Value::Object(tun));
                     }

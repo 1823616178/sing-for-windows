@@ -27,7 +27,7 @@
 
 | 模块 | 实际观察 | 对客户端的要求 |
 | --- | --- | --- |
-| log | level、timestamp | 输出重定向到受控管道，过滤原始消息 |
+| log | level、timestamp | 运行副本强制启用日志并重定向到受控管道，ANSI、URL、凭据、地址和节点标签脱敏后进入运行日志 |
 | inbounds | 1 个 tun，auto_route 开，strict_route 关，auto_redirect 关，含 iproute2 索引 | 主界面标明 TUN，保留原有严格路由选择。Windows 副本移除 Linux 专用字段并记录差异 |
 | outbounds | 1 selector、2 TUIC、2 VLESS + WebSocket、1 direct，四个节点均有 TLS 配置 | 只按 selector.outbounds 顺序列 4 项，默认首个 TUIC。direct 供路由使用 |
 | selector | interrupt_exist_connections 为 true | 切换可能中断正在传输的连接，确认后生效 |
@@ -39,7 +39,7 @@
 
 路由顺序可概括为嗅探 → 接管 DNS → 私网直连 → 拒绝匹配的 QUIC → 拒绝指定集合 → 指定代理流量 → 指定直连流量 → 其余交给选择组。不要据此禁用 TUIC 节点。入站流量被规则匹配与节点自身使用 QUIC 属于不同环节。
 
-**双模式运行副本。** 原文只接受一个 TUN 或本机回环 mixed 入站。切换时保留原入站标签。TUN 未显式指定 `stack` 时，运行副本写入 `gvisor`，避免上游默认 `mixed` 所依赖的 Windows 防火墙和系统监听初始化路径；显式选择仍保留。TUN 开启自动路由且没有指定默认网卡时，运行副本启用 `route.auto_detect_interface`，保留出站的显式网卡绑定。本地代理使用客户端指定的回环端口。规则模式保留原有路由顺序，未指定 `route.final` 时沿用第一个出站。全局模式在前置嗅探、DNS 和私网处理之后优先选择当前节点，带域名等附加条件的全局规则不替代这条兜底规则。
+**双模式运行副本。** 原文只接受一个 TUN 或本机回环 mixed 入站。切换时保留原入站标签。TUN 未显式指定 `stack` 时，运行副本写入 `gvisor`，避免上游默认 `mixed` 所依赖的 Windows 防火墙和系统监听初始化路径；显式选择仍保留。合成 TUN 使用 IPv4 `172.19.0.1/30` 与 IPv6 `fd00::1/126` 双地址并默认开启 `strict_route`；`auto_route` 的显式 IPv4-only TUN 补入相同 IPv6 /126 地址，显式 strict_route 保持不变。MTU、CIDR、stack 枚举和布尔字段在域层提前校验。TUN 开启自动路由且没有指定默认网卡时，运行副本启用 `route.auto_detect_interface`，保留出站的显式网卡绑定。本地代理使用客户端指定的回环端口。规则模式保留原有路由顺序，未指定 `route.final` 时沿用第一个出站。全局模式在前置嗅探、DNS 和私网处理之后优先选择当前节点，带域名等附加条件的全局规则不替代这条兜底规则。
 
 **兼容性结论。** [route.default_http_client](https://github.com/SagerNet/sing-box/blob/v1.14.9/docs/configuration/route/index.md) 和 [rule_set.http_client](https://github.com/SagerNet/sing-box/blob/v1.14.9/docs/configuration/rule-set/index.md) 从 1.14.0 引入。初版对该结构要求至少 1.14 系列，实际放行精确测试版本。不可为兼容旧内核直接删除 http_clients。参考 [TUN 字段说明](https://github.com/SagerNet/sing-box/blob/v1.14.9/docs/configuration/inbound/tun.md) 区分 Linux 字段，保留 auto_route、strict_route 与自动探测出口。strict_route 关闭时不承诺所有 DNS 都进入隧道。
 

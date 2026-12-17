@@ -70,6 +70,7 @@ pub struct SelectNodeInfo {
 pub struct SessionStatusInfo {
     pub alive: bool,
     pub control_api_healthy: bool,
+    pub network_healthy: bool,
     pub active_group: Option<String>,
     pub active_node: Option<String>,
     pub members: Vec<String>,
@@ -80,6 +81,7 @@ pub struct SessionStatusInfo {
     pub elapsed_secs: u64,
     pub recent_logs: Vec<String>,
     pub recent_log_lines: Vec<String>,
+    pub dropped_log_lines: u64,
     pub recent_error_kinds: Vec<KernelErrorKind>,
     pub exit_code: Option<u32>,
 }
@@ -186,6 +188,7 @@ impl WindowsKernelRuntime {
             HelperResponse::StatusReport {
                 alive,
                 control_api_healthy,
+                network_healthy,
                 active_group,
                 active_node,
                 members,
@@ -196,12 +199,14 @@ impl WindowsKernelRuntime {
                 elapsed_secs,
                 recent_logs,
                 recent_log_lines,
+                dropped_log_lines,
                 recent_error_kinds,
                 exit_code,
                 ..
             } => Ok(SessionStatusInfo {
                 alive,
                 control_api_healthy,
+                network_healthy,
                 active_group,
                 active_node,
                 members,
@@ -212,6 +217,7 @@ impl WindowsKernelRuntime {
                 elapsed_secs,
                 recent_logs,
                 recent_log_lines,
+                dropped_log_lines,
                 recent_error_kinds,
                 exit_code,
             }),
@@ -834,6 +840,7 @@ pub struct FakeKernelRuntime {
     pub fail_routing_mode: Mutex<Option<AppError>>,
     pub fail_system_proxy: Mutex<Option<AppError>>,
     pub force_api_lost: Mutex<bool>,
+    pub force_network_unhealthy: Mutex<bool>,
     pub residual_on_stop: Mutex<Vec<RecoveryItem>>,
     pub current_group: Mutex<String>,
     pub current_node: Mutex<String>,
@@ -1041,6 +1048,7 @@ impl KernelRuntime for FakeKernelRuntime {
         Ok(SessionStatusInfo {
             alive: running,
             control_api_healthy: running && !api_lost,
+            network_healthy: !*self.force_network_unhealthy.lock().unwrap(),
             active_group: Some(self.current_group.lock().unwrap().clone()),
             active_node: Some(self.current_node.lock().unwrap().clone()),
             members: self.members.lock().unwrap().clone(),
@@ -1059,6 +1067,7 @@ impl KernelRuntime for FakeKernelRuntime {
             elapsed_secs: 5,
             recent_logs: Vec::new(),
             recent_log_lines: Vec::new(),
+            dropped_log_lines: 0,
             recent_error_kinds: Vec::new(),
             exit_code: None,
         })

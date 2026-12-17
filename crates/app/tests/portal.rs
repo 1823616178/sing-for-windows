@@ -971,6 +971,7 @@ async fn scoped_routing_respects_account_denials_and_excludes_unrelated_receipts
         (HK, 304, String::new()),
         (ME, 200, quota.to_string()),
         (NODES, 200, nodes.to_string()),
+        ("POST /api/v1/portal/logout HTTP/1.1", 200, r#"{"ok":true}"#.into()),
         (CHECK, 200, STATUS.into()),
         (LOGIN, 200, login_reply()),
         (ME, 200, me.to_string()),
@@ -1005,10 +1006,11 @@ async fn scoped_routing_respects_account_denials_and_excludes_unrelated_receipts
     assert_eq!(o.routing.as_deref(), Some("global"));
     svc.sync_portal_config(&id, 1).await.unwrap();
     let err = svc
-        .preview_portal_routing(id, Some("direct".into()))
+        .preview_portal_routing(id.clone(), Some("direct".into()))
         .await
         .unwrap_err();
     assert!(err.user_message.contains("流量"));
+    assert!(svc.portal_logout(&id).await.unwrap().revoked);
     let err = svc
         .preview_login_with_routing(
             base,
@@ -1122,5 +1124,141 @@ async fn hourly_stats_activity_and_rotation_match_center() {
         .is_err());
     let err = svc.portal_activity(&id, |_| true).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::PortalSessionExpired);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn one_local_login_survives_import_paths_and_legacy_restart() {
+    const LOGOUT: &str = "POST /api/v1/portal/logout HTTP/1.1";
+    let mut script = Vec::new();
+    for _ in 0..3 {
+        script.extend([
+            (CHECK, 200, STATUS.into()),
+            (LOGIN, 200, login_reply()),
+            (ME, 200, account_reply()),
+            (NODES, 200, node_reply()),
+            (CONFIG, 200, VALID.into()),
+            (LOGOUT, 200, json!({"ok":true}).to_string()),
+        ]);
+    }
+    let (base, server) = mock(script).await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let preview = || svc.preview_portal_login(base.clone(), "alice".into(), " test ".into(), None);
+    let p = preview().await.unwrap();
+    let abandoned = svc
+        .stage_rules(p.preview_id, p.raw_sha256, false)
+        .await
+        .unwrap();
+    let p = preview().await.unwrap();
+    assert!(svc
+        .commit_profile(abandoned.staged_id, "old".into(), None, true)
+        .is_err());
+    let staged = svc
+        .stage_rules(p.preview_id, p.raw_sha256, false)
+        .await
+        .unwrap();
+    let first = svc
+        .commit_profile(staged.staged_id, "first".into(), None, true)
+        .unwrap()
+        .id;
+    let store = ProfileStore::new(dir.path().to_owned()).unwrap();
+    let mut legacy: serde_json::Value = store.read_portal_session(&first).unwrap();
+    let err = svc
+        .preview_scoped_login(
+            base.clone(),
+            "bob".into(),
+            "other".into(),
+            None,
+            Some("hk".into()),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.user_message.contains("先退出"));
+    assert!(svc.portal_logout(&first).await.unwrap().revoked);
+
+    let p = preview().await.unwrap();
+    let second = svc
+        .save_preview_only(p.preview_id, "second".into())
+        .unwrap()
+        .id;
+    assert_eq!(svc.get_snapshot().portal_profile_id.as_ref(), Some(&second));
+    assert!(preview().await.unwrap_err().user_message.contains("先退出"));
+    drop(svc);
+
+    // Simulate an older release with two different valid accounts.
+    legacy["user_name"] = json!("bob");
+    store.write_portal_session(&first, &legacy).unwrap();
+    let svc = service(&dir);
+    assert_eq!(svc.get_snapshot().profiles.len(), 2);
+    assert_eq!(svc.get_snapshot().portal_profile_id.as_ref(), Some(&first));
+    let removed: serde_json::Value = store.read_portal_session(&second).unwrap();
+    assert_eq!(removed["access_token"], "");
+    assert_eq!(
+        svc.portal_overview(&second).await.err().unwrap().code,
+        ErrorCode::PortalSignedOut
+    );
+    assert!(svc.portal_logout(&first).await.unwrap().revoked);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn changing_scope_reuses_saved_login_and_cancel_revokes_only_pending_login() {
+    const HK: &str = "GET /api/v1/portal/config?format=windows-tun&protocols=tuic,vless,hysteria2&server=hk HTTP/1.1";
+    let (base, task) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (CONFIG, 200, VALID.into()),
+        ("POST /api/v1/portal/logout HTTP/1.1", 200, "{}".into()),
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (CONFIG, 200, VALID.into()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (HK, 200, VALID.into()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let preview = || svc.preview_portal_login(base.clone(), "alice".into(), " test ".into(), None);
+    let cancelled = preview().await.unwrap();
+    svc.discard_portal_login(&cancelled.preview_id).await;
+    assert!(svc
+        .save_preview_only(cancelled.preview_id, "old".into())
+        .is_err());
+    let p = preview().await.unwrap();
+    let s = svc
+        .stage_rules(p.preview_id, p.raw_sha256, false)
+        .await
+        .unwrap();
+    let id = svc
+        .commit_profile(s.staged_id, "a".into(), None, true)
+        .unwrap()
+        .id;
+    let p = svc
+        .preview_portal_scope(id.clone(), Some("hk".into()))
+        .await
+        .unwrap();
+    assert!(svc
+        .save_preview_only(p.preview_id.clone(), "b".into())
+        .is_err());
+    let s = svc
+        .stage_rules(p.preview_id, p.raw_sha256, false)
+        .await
+        .unwrap();
+    let updated = svc
+        .commit_profile(s.staged_id, "a".into(), Some(1), false)
+        .unwrap();
+    assert_eq!(updated.id, id);
+    assert_eq!(updated.revision, 2);
+    assert_eq!(svc.get_snapshot().profiles.len(), 1);
+    let store = ProfileStore::new(dir.path().to_owned()).unwrap();
+    let saved: serde_json::Value = store.read_portal_session(&id).unwrap();
+    assert_eq!(saved["server"], "hk");
+    assert_eq!(saved["access_token"], TOKEN);
     task.await.unwrap();
 }

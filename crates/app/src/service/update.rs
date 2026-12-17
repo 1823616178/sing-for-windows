@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 use url::Url;
 
-pub const DEFAULT_UPDATE_REPO_URL: &str = "https://cnb.cool/kakusun/sing-box-windows";
+pub const DEFAULT_UPDATE_REPO_URL: &str = "https://api.github.com/repos/1823616178/sing-for-windows";
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_RELEASE_JSON_BYTES: usize = 2 * 1024 * 1024;
@@ -50,14 +50,9 @@ struct ReleaseAssetPayload {
     #[serde(default)]
     size: u64,
     #[serde(default)]
-    hash_algo: Option<String>,
-    #[serde(default)]
-    hash_value: Option<String>,
+    digest: Option<String>,
     #[serde(default)]
     browser_download_url: Option<String>,
-    /// CNB API historically returns both `browser_download_url` and typo `brower_download_url`.
-    #[serde(default)]
-    brower_download_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,7 +202,6 @@ fn resolve_asset_download_url(repo_base: &str, asset: &ReleaseAssetPayload) -> O
     if let Some(url) = asset
         .browser_download_url
         .as_deref()
-        .or(asset.brower_download_url.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
@@ -324,6 +318,18 @@ fn sanitize_release_notes(raw: &str) -> Option<String> {
     }
 }
 
+fn require_msi_channel(allowed: bool) -> Result<(), AppError> {
+    if allowed {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            ErrorCode::UpdateLaunchFailed,
+            ErrorStage::Update,
+            "当前安装方式不支持 MSI 升级，请通过原安装源更新",
+        ))
+    }
+}
+
 fn verify_file_is_msi(path: &Path) -> Result<(), AppError> {
     let mut f = File::open(path).map_err(|_| {
         AppError::new(
@@ -348,6 +354,20 @@ fn verify_file_is_msi(path: &Path) -> Result<(), AppError> {
         ));
     }
     Ok(())
+}
+
+fn require_release_sha256(info: &AppUpdateInfo) -> Result<String, AppError> {
+    info.asset_sha256
+        .as_deref()
+        .filter(|hash| is_valid_sha256_hex(hash))
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| {
+            AppError::new(
+                ErrorCode::UpdateIntegrityFailed,
+                ErrorStage::Update,
+                "发布元数据缺少有效的 SHA-256，已拒绝下载或安装更新",
+            )
+        })
 }
 
 fn compute_sha256_file(path: &Path) -> Result<String, AppError> {
@@ -394,7 +414,7 @@ impl AppService {
     }
 
     pub(super) fn default_release_page_url(&self) -> String {
-        format!("{}/-/releases", self.update_repo_base_url())
+        DEFAULT_RELEASE_PAGE_URL.to_string()
     }
 
     fn build_update_client(&self, timeout: Duration) -> Result<reqwest::Client, AppError> {
@@ -432,7 +452,7 @@ impl AppService {
         Ok(validated.normalized)
     }
 
-    /// Query CNB Releases (`/-/releases/latest`, falling back to `/-/releases` when empty)
+    /// Query GitHub Releases (`/releases/latest`, falling back to `/releases` when empty)
     /// and update `AppSnapshot.app_update`.
     pub async fn check_app_update(&self) -> Result<AppUpdateInfo, AppError> {
         let current_raw = self.current_app_version();
@@ -445,8 +465,8 @@ impl AppService {
         })?;
         let repo_base = self.update_repo_base_url();
         let releases_page = self.default_release_page_url();
-        let latest_url = self.validate_update_url(&format!("{repo_base}/-/releases/latest"))?;
-        let list_url = self.validate_update_url(&format!("{repo_base}/-/releases"))?;
+        let latest_url = self.validate_update_url(&format!("{repo_base}/releases/latest"))?;
+        let list_url = self.validate_update_url(&format!("{repo_base}/releases"))?;
 
         let client = self.build_update_client(UPDATE_CHECK_TIMEOUT)?;
         let checked_at_ms = Utc::now().timestamp_millis();
@@ -532,7 +552,7 @@ impl AppService {
         let tag_page_url = release
             .html_url
             .filter(|u| !u.trim().is_empty())
-            .unwrap_or_else(|| format!("{repo_base}/-/releases/tag/{}", release.tag_name));
+            .unwrap_or_else(|| format!("{releases_page}/tag/{}", release.tag_name));
         let release_page_url = self
             .validate_update_url(&tag_page_url)
             .unwrap_or(releases_page);
@@ -540,24 +560,21 @@ impl AppService {
         let latest_canonical = latest_ver.canonical();
         let has_update = latest_ver > current_ver;
 
-        let selected_msi = select_msi_asset(&release.assets);
+        let allow_msi = chengliu_windows_runtime::supports_msi_update();
+        let selected_msi = if allow_msi { select_msi_asset(&release.assets) } else { None };
         let asset_name = selected_msi.and_then(|a| sanitize_asset_filename(&a.name));
         let asset_download_url = selected_msi
             .and_then(|a| resolve_asset_download_url(&repo_base, a))
             .and_then(|u| self.validate_update_url(&u).ok());
         let asset_size_bytes = selected_msi.and_then(|a| (a.size > 0).then_some(a.size));
 
-        let mut asset_sha256 = selected_msi.and_then(|a| {
-            let algo = a.hash_algo.as_deref().unwrap_or("");
-            let val = a.hash_value.as_deref().unwrap_or("").trim();
-            if algo.eq_ignore_ascii_case("sha256") && is_valid_sha256_hex(val) {
-                Some(val.to_ascii_lowercase())
-            } else {
-                None
-            }
-        });
+        let mut asset_sha256 = selected_msi
+            .and_then(|asset| asset.digest.as_deref())
+            .and_then(|digest| digest.strip_prefix("sha256:"))
+            .filter(|hash| is_valid_sha256_hex(hash))
+            .map(str::to_ascii_lowercase);
 
-        // Fallback: if CNB metadata didn't include hash_value, look for SHA256SUMS.txt asset.
+        // Older GitHub releases may only provide a SHA256SUMS.txt asset.
         if has_update && asset_sha256.is_none() {
             if let (Some(target_name), Some(sum_asset)) =
                 (asset_name.as_deref(), find_checksums_asset(&release.assets))
@@ -587,7 +604,7 @@ impl AppService {
                         Some(expected) => compute_sha256_file(&candidate)
                             .map(|actual| actual.eq_ignore_ascii_case(expected))
                             .unwrap_or(false),
-                        None => true,
+                        None => false,
                     };
                     if hash_ok {
                         status = UpdateCheckStatus::Downloaded;
@@ -602,7 +619,13 @@ impl AppService {
                 Some(format!("新版本 v{latest_canonical} 安装包已下载并校验就绪"))
             }
             UpdateCheckStatus::UpdateAvailable => {
-                if asset_download_url.is_some() {
+                if !allow_msi {
+                    Some(format!("发现新版本 v{latest_canonical}。请使用原 MSIX 安装源更新，避免重复安装桌面版"))
+                } else if asset_sha256.is_none() {
+                    Some(format!(
+                        "发现新版本 v{latest_canonical}，但发布元数据缺少有效 SHA-256，已阻止自动下载和安装"
+                    ))
+                } else if asset_download_url.is_some() {
                     Some(format!("发现新版本 v{latest_canonical}，可下载 MSI 安装包升级"))
                 } else {
                     Some(format!("发现新版本 v{latest_canonical}，请前往发布页获取安装包"))
@@ -654,7 +677,7 @@ impl AppService {
                 AppError::new(
                     ErrorCode::UpdateCheckFailed,
                     ErrorStage::Update,
-                    "无法连接 CNB 更新服务器，请检查网络连接",
+                    "无法连接 GitHub 更新服务器，请检查网络连接",
                 )
                 .retryable(true)
             })?;
@@ -670,7 +693,7 @@ impl AppService {
                     AppError::new(
                         ErrorCode::UpdateCheckFailed,
                         ErrorStage::Update,
-                        "无法查询 CNB 发布列表，请稍后重试",
+                        "无法查询 GitHub 发布列表，请稍后重试",
                     )
                     .retryable(true)
                 })?;
@@ -755,6 +778,7 @@ impl AppService {
     /// Download the MSI installer for the latest checked release, verify OLE magic & SHA-256,
     /// and save it in `%LOCALAPPDATA%\Chengliu\staging\updates\`.
     pub async fn download_app_update(&self) -> Result<AppUpdateInfo, AppError> {
+        require_msi_channel(chengliu_windows_runtime::supports_msi_update())?;
         let snapshot_info = self.inner.lock().unwrap().app_update.clone();
         if !matches!(
             snapshot_info.status,
@@ -766,6 +790,7 @@ impl AppService {
                 "当前没有可下载的新版本，请先检查更新",
             ));
         }
+        let expected_sha = require_release_sha256(&snapshot_info)?;
         let download_url = snapshot_info.asset_download_url.clone().ok_or_else(|| {
             AppError::new(
                 ErrorCode::UpdateCheckFailed,
@@ -888,15 +913,13 @@ impl AppService {
         }
 
         let actual_sha = hex::encode(hasher.finalize());
-        if let Some(expected_sha) = snapshot_info.asset_sha256.as_deref() {
-            if !actual_sha.eq_ignore_ascii_case(expected_sha) {
-                let _ = fs::remove_file(&part_path);
-                return Err(AppError::new(
-                    ErrorCode::UpdateIntegrityFailed,
-                    ErrorStage::Update,
-                    "下载的安装包 SHA-256 校验不通过，已删除",
-                ));
-            }
+        if actual_sha != expected_sha {
+            let _ = fs::remove_file(&part_path);
+            return Err(AppError::new(
+                ErrorCode::UpdateIntegrityFailed,
+                ErrorStage::Update,
+                "下载的安装包 SHA-256 校验不通过，已删除",
+            ));
         }
 
         if final_path.exists() {
@@ -928,6 +951,7 @@ impl AppService {
 
     /// Re-verify the downloaded MSI inside `store.updates_dir()` and launch `msiexec.exe /i`.
     pub fn launch_app_update_installer(&self) -> Result<String, AppError> {
+        require_msi_channel(chengliu_windows_runtime::supports_msi_update())?;
         let info = self.inner.lock().unwrap().app_update.clone();
         if info.status != UpdateCheckStatus::Downloaded {
             return Err(AppError::new(
@@ -985,15 +1009,14 @@ impl AppService {
         }
 
         verify_file_is_msi(&canonical_msi)?;
-        if let Some(expected_sha) = info.asset_sha256.as_deref() {
-            let actual_sha = compute_sha256_file(&canonical_msi)?;
-            if !actual_sha.eq_ignore_ascii_case(expected_sha) {
-                return Err(AppError::new(
-                    ErrorCode::UpdateIntegrityFailed,
-                    ErrorStage::Update,
-                    "启动前复核安装包 SHA-256 失败，请重新下载",
-                ));
-            }
+        let expected_sha = require_release_sha256(&info)?;
+        let actual_sha = compute_sha256_file(&canonical_msi)?;
+        if actual_sha != expected_sha {
+            return Err(AppError::new(
+                ErrorCode::UpdateIntegrityFailed,
+                ErrorStage::Update,
+                "启动前复核安装包 SHA-256 失败，请重新下载",
+            ));
         }
 
         let msiexec = std::env::var_os("SYSTEMROOT")
@@ -1020,7 +1043,7 @@ impl AppService {
         Ok(clean_path)
     }
 
-    /// Open the verified CNB release page in the user's default browser.
+    /// Open the verified GitHub release page in the user's default browser.
     pub fn open_update_release_page(&self) -> Result<String, AppError> {
         let url = {
             let inner = self.inner.lock().unwrap();
@@ -1146,34 +1169,34 @@ mod tests {
     }
 
     #[test]
+    fn packaged_client_rejects_msi_even_if_cached() {
+        assert!(require_msi_channel(false).is_err());
+        assert!(require_msi_channel(true).is_ok());
+    }
+
+    #[test]
     fn picks_matching_arch_msi_and_parses_checksums() {
         let assets = vec![
             ReleaseAssetPayload {
                 name: "Chengliu-0.3.0-arm64.msi".into(),
                 path: None,
                 size: 1000,
-                hash_algo: None,
-                hash_value: None,
-                browser_download_url: Some("https://cnb.cool/a/b/arm64.msi".into()),
-                brower_download_url: None,
+                digest: None,
+                browser_download_url: Some("https://github.com/a/b/arm64.msi".into()),
             },
             ReleaseAssetPayload {
                 name: "Chengliu-0.3.0-x64.msi".into(),
-                path: Some("/kakusun/sing-box-windows/-/releases/download/v0.3.0/Chengliu-0.3.0-x64.msi".into()),
+                path: None,
                 size: 2000,
-                hash_algo: Some("sha256".into()),
-                hash_value: Some("a".repeat(64)),
-                browser_download_url: None,
-                brower_download_url: None,
+                digest: Some(format!("sha256:{}", "a".repeat(64))),
+                browser_download_url: Some("https://github.com/1823616178/sing-for-windows/releases/download/v0.3.0/Chengliu-0.3.0-x64.msi".into()),
             },
             ReleaseAssetPayload {
                 name: "SHA256SUMS.txt".into(),
                 path: None,
                 size: 128,
-                hash_algo: None,
-                hash_value: None,
-                browser_download_url: Some("https://cnb.cool/a/b/SHA256SUMS.txt".into()),
-                brower_download_url: None,
+                digest: None,
+                browser_download_url: Some("https://github.com/a/b/SHA256SUMS.txt".into()),
             },
         ];
 
@@ -1184,7 +1207,7 @@ mod tests {
             assert_eq!(selected.name, "Chengliu-0.3.0-x64.msi");
             assert_eq!(
                 resolve_asset_download_url(DEFAULT_UPDATE_REPO_URL, selected).as_deref(),
-                Some("https://cnb.cool/kakusun/sing-box-windows/-/releases/download/v0.3.0/Chengliu-0.3.0-x64.msi")
+                Some("https://github.com/1823616178/sing-for-windows/releases/download/v0.3.0/Chengliu-0.3.0-x64.msi")
             );
         }
 
@@ -1193,6 +1216,18 @@ mod tests {
         assert_eq!(
             parse_sha256_for_asset(&sums, "Chengliu-0.3.0-x64.msi").as_deref(),
             Some(sha.as_str())
+        );
+    }
+
+    #[test]
+    fn release_sha256_is_required_before_launch() {
+        let info = AppUpdateInfo {
+            asset_sha256: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            require_release_sha256(&info).unwrap_err().code,
+            ErrorCode::UpdateIntegrityFailed
         );
     }
 

@@ -19,7 +19,7 @@ use chengliu_domain::{
     SessionCoordinator, MAX_CONFIG_BYTES,
 };
 use chengliu_windows_runtime::{
-    ProfileRevisionRecord, ProfileStore, StoredIndex, StoredProfileRecord,
+    EphemeralHandoffFile, ProfileRevisionRecord, ProfileStore, StoredIndex, StoredProfileRecord,
 };
 use chrono::Utc;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -42,7 +42,7 @@ pub struct AppConfig {
 enum SourceSecret {
     Url(String),
     Portal(portal::Session),
-    PortalRouting(Option<String>),
+    PortalChange(portal::Change),
 }
 
 impl SourceSecret {
@@ -50,9 +50,9 @@ impl SourceSecret {
         match self {
             Self::Url(url) => store.write_source_url(id, url),
             Self::Portal(session) => store.write_portal_session(id, session),
-            Self::PortalRouting(routing) => {
+            Self::PortalChange(change) => {
                 let mut session: portal::Session = store.read_portal_session(id)?;
-                session.set_routing(routing.clone());
+                session.apply_change(change);
                 store.write_portal_session(id, &session)
             }
         }
@@ -100,6 +100,8 @@ struct AppInner {
     seq: u64,
     coordinator: SessionCoordinator,
     index: StoredIndex,
+    // The SBM session is independent of the profile used by the proxy.
+    portal_profile_id: Option<String>,
     summaries: HashMap<String, ProfileSummary>,
     running: Option<ProfileSummary>,
     preferences: UserPreferences,
@@ -214,6 +216,7 @@ impl AppService {
                 summaries.insert(rec.id.clone(), summary);
             }
         }
+        let portal_profile_id = portal::restore_login(&store, &index, &summaries)?;
         let preferences = store.load_preferences();
         let manifest = current_manifest();
         let mut core = inspect_core(manifest, &store.cores_dir());
@@ -228,13 +231,7 @@ impl AppService {
             .current_app_version_override
             .clone()
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-        let release_page_url = format!(
-            "{}/-/releases",
-            cfg.update_repo_url
-                .as_deref()
-                .unwrap_or(update::DEFAULT_UPDATE_REPO_URL)
-                .trim_end_matches('/')
-        );
+        let release_page_url = chengliu_contract::DEFAULT_RELEASE_PAGE_URL.to_string();
         let (events, _) = broadcast::channel(256);
         let failures = store.load_startup_failures();
         let startup_diagnostics = logs::restore_failures(&failures);
@@ -243,6 +240,7 @@ impl AppService {
             seq: 1 + failures.len() as u64,
             coordinator: SessionCoordinator::default(),
             index,
+            portal_profile_id,
             summaries,
             running: None,
             preferences,

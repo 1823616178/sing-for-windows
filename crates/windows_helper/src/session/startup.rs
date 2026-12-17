@@ -8,7 +8,7 @@ struct TunExpectConfig {
     expect_auto_route: bool,
     expect_ipv4: bool,
     expect_ipv6: bool,
-    expect_dns: bool,
+    custom_routes: bool,
     expected_dns_ips: Vec<String>,
 }
 
@@ -17,11 +17,15 @@ fn derive_tun_peer_ip(cidr: &str) -> Option<(IpAddr, u8, Option<String>)> {
     let ip: IpAddr = ip_str.trim().parse().ok()?;
     let prefix_len: u8 = len_str.trim().parse().ok()?;
     let peer = match ip {
-        IpAddr::V4(v4) if prefix_len <= 30 => {
+        IpAddr::V4(v4)
+            if prefix_len < 32 && v4.to_bits().trailing_ones() < u32::from(32 - prefix_len) =>
+        {
             let next = u32::from(v4).checked_add(1)?;
             Some(Ipv4Addr::from(next).to_string())
         }
-        IpAddr::V6(v6) if prefix_len <= 126 => {
+        IpAddr::V6(v6)
+            if prefix_len < 128 && v6.to_bits().trailing_ones() < u32::from(128 - prefix_len) =>
+        {
             let next = u128::from(v6).checked_add(1)?;
             Some(Ipv6Addr::from(next).to_string())
         }
@@ -34,6 +38,7 @@ fn extract_tun_expectation(materialized_json: &str) -> TunExpectConfig {
     let mut expect_auto_route = false;
     let mut expect_ipv4 = false;
     let mut expect_ipv6 = false;
+    let mut custom_routes = false;
     let mut expected_dns_ips = Vec::new();
 
     if let Ok(root) = serde_json::from_str::<serde_json::Value>(materialized_json) {
@@ -63,16 +68,67 @@ fn extract_tun_expectation(materialized_json: &str) -> TunExpectConfig {
                 }
                 for cidr in cidrs {
                     if let Some((ip, _plen, peer)) = derive_tun_peer_ip(cidr) {
-                        match ip {
-                            IpAddr::V4(_) => expect_ipv4 = true,
-                            IpAddr::V6(_) => expect_ipv6 = true,
-                        }
-                        if let Some(p) = peer {
-                            if !expected_dns_ips.contains(&p) {
-                                expected_dns_ips.push(p);
-                            }
+                        // sing-tun derives at most one DNS peer per address family.
+                        let seen = if ip.is_ipv4() {
+                            &mut expect_ipv4
+                        } else {
+                            &mut expect_ipv6
+                        };
+                        if !*seen {
+                            *seen = true;
+                            expected_dns_ips.extend(peer);
                         }
                     }
+                }
+                custom_routes = [
+                    "route_address",
+                    "route_exclude_address",
+                    "route_address_set",
+                    "route_exclude_address_set",
+                    "inet4_route_address",
+                    "inet6_route_address",
+                    "inet4_route_exclude_address",
+                    "inet6_route_exclude_address",
+                ]
+                .iter()
+                .any(|key| {
+                    tun.get(key).is_some_and(|v| {
+                        v.as_str().is_some_and(|s| !s.is_empty())
+                            || v.as_array().is_some_and(|a| !a.is_empty())
+                    })
+                });
+                if let Some(dns) = tun.get("dns_address") {
+                    let explicit: Vec<_> = dns
+                        .as_str()
+                        .into_iter()
+                        .chain(
+                            dns.as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|v| v.as_str()),
+                        )
+                        .filter_map(|s| s.parse::<IpAddr>().ok())
+                        .map(|ip| ip.to_string())
+                        .collect();
+                    if !explicit.is_empty() {
+                        expected_dns_ips = explicit
+                            .into_iter()
+                            .filter(|s| {
+                                if s.contains(':') {
+                                    expect_ipv6
+                                } else {
+                                    expect_ipv4
+                                }
+                            })
+                            .collect();
+                    }
+                }
+                let mode = tun
+                    .get("dns_mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if mode == "disabled" || (mode.is_empty() && !expect_auto_route) {
+                    expected_dns_ips.clear();
                 }
             }
         }
@@ -81,23 +137,18 @@ fn extract_tun_expectation(materialized_json: &str) -> TunExpectConfig {
     if !expect_ipv4 && !expect_ipv6 {
         expect_ipv4 = true;
     }
-    let expect_dns = expect_auto_route && !expected_dns_ips.is_empty();
 
     TunExpectConfig {
         expect_auto_route,
         expect_ipv4,
         expect_ipv6,
-        expect_dns,
+        custom_routes,
         expected_dns_ips,
     }
 }
 
 impl HelperController {
-    fn cleanup_session_dir_only(
-        &self,
-        session_dir: &Path,
-        original_err: AppError,
-    ) -> AppError {
+    fn cleanup_session_dir_only(&self, session_dir: &Path, original_err: AppError) -> AppError {
         remove_dir_forcing_writable(session_dir);
         if session_dir.try_exists().unwrap_or(true) {
             return AppError::new(
@@ -147,7 +198,7 @@ impl HelperController {
         }
 
         if let Some(proc) = process {
-            let graceful = proc.stop(GRACEFUL_STOP_TIMEOUT);
+            proc.stop(GRACEFUL_STOP_TIMEOUT);
             // Wait for background pipe reader to finish classifying trailing FATAL lines.
             proc.wait_logs_drained(LOG_DRAIN_WAIT);
             if let Some(rep) = report {
@@ -161,6 +212,10 @@ impl HelperController {
                         _ => {}
                     }
                 }
+                rep.recent_log_lines = proc.drain_log_lines();
+                rep.dropped_log_lines = rep
+                    .dropped_log_lines
+                    .saturating_add(proc.drain_dropped_log_lines());
             }
             if proc.is_alive() {
                 residuals.push(RecoveryItem {
@@ -171,15 +226,20 @@ impl HelperController {
                     modified_externally: false,
                 });
             }
-            if !graceful && proxy_mode == ProxyMode::Tun && !test_no_tun {
-                cleanup_owned_nrpt_residuals(baseline, tun_dns);
-            }
         }
 
         let _ = fs::remove_file(runtime_config_path);
 
         if proxy_mode == ProxyMode::Tun && !test_no_tun {
-            cleanup_owned_nrpt_residuals(baseline, tun_dns);
+            if process.is_none_or(|proc| !proc.is_alive()) {
+                super::recovery::repair_after_exit(
+                    &mut residuals,
+                    baseline,
+                    ledger.adapter_name.as_deref(),
+                    tun_luid,
+                    tun_dns,
+                );
+            }
             match wait_network_restored(
                 baseline,
                 ledger.adapter_name.as_deref(),
@@ -454,6 +514,11 @@ impl HelperController {
             None
         };
 
+        let mut log_terms: Vec<String> =
+            analyzed.nodes.iter().map(|node| node.tag.clone()).collect();
+        log_terms.extend(analyzed.selector_tag.iter().cloned());
+        log_terms.extend(analyzed.primary_inbound_tag.iter().cloned());
+
         // 5. Generate ephemeral Clash API port, 32-byte random secret, and materialized config.
         let mut last_err = None;
         for attempt in 0..3 {
@@ -504,7 +569,7 @@ impl HelperController {
             }
 
             // 7. Capture network baseline (for TUN) and persist recovery ledger before starting kernel.
-            let baseline = if proxy_mode == ProxyMode::Tun && !test_no_tun {
+            let mut baseline = if proxy_mode == ProxyMode::Tun && !test_no_tun {
                 match capture_network_baseline() {
                     Ok(b) => b,
                     Err(e) => return Err(self.cleanup_session_dir_only(&session_dir, e)),
@@ -540,6 +605,7 @@ impl HelperController {
                 &runtime_config_path,
                 &core_dir,
                 &temp_dir,
+                &log_terms,
             ) {
                 Ok(p) => p,
                 Err(e) => {
@@ -613,12 +679,14 @@ impl HelperController {
                 warnings: 0,
                 errors: 0,
                 error_kinds: Vec::new(),
+                recent_log_lines: Vec::new(),
+                dropped_log_lines: 0,
             };
             let mut port_verified = false;
             let mut api_snapshot = None;
             let mut tun_luid = None;
             let mut tun_ready_confirmed = false;
-            let mut observed_tun_dns = tun_cfg.expected_dns_ips.clone();
+            let observed_tun_dns = tun_cfg.expected_dns_ips.clone();
             let mut mixed_port_verified = proxy_mode != ProxyMode::LocalProxy;
             let mut confirmed_routing_mode: Option<LocalProxyRoutingMode> = None;
             let mut port_conflict = false;
@@ -674,25 +742,20 @@ impl HelperController {
                                 break;
                             }
                             let expect = TunReadinessExpectation {
-                                expected_name: ledger.adapter_name.as_deref(),
+                                expected_name: ledger.adapter_name.clone(),
+                                expected_luid: tun_luid,
                                 expect_auto_route: tun_cfg.expect_auto_route,
                                 expect_ipv4: tun_cfg.expect_ipv4,
                                 expect_ipv6: tun_cfg.expect_ipv6,
-                                expect_dns: tun_cfg.expect_dns,
+                                custom_routes: tun_cfg.custom_routes,
+                                expected_dns: tun_cfg.expected_dns_ips.clone(),
                             };
                             match check_tun_ready(&expect, &baseline) {
                                 Err(_) => report.step = ReadinessStep::NetworkQuery,
                                 Ok(tun) => {
-                                    // Record discovered adapter identity immediately so rollback
-                                    // checks the exact LUID & DNS even if later steps time out.
+                                    // Pin subsequent polls and rollback checks to this LUID.
                                     if let Some(luid) = tun.adapter_luid {
                                         tun_luid = Some(luid);
-                                    }
-                                    if let Some(name) = tun.adapter_name {
-                                        ledger.adapter_name = Some(name);
-                                    }
-                                    if !tun.dns_servers.is_empty() {
-                                        observed_tun_dns = tun.dns_servers;
                                     }
                                     if !tun.adapter_present {
                                         report.step = ReadinessStep::AdapterMissing;
@@ -703,6 +766,8 @@ impl HelperController {
                                     } else if !tun.dns_ready {
                                         report.step = ReadinessStep::DnsMissing;
                                     } else {
+                                        baseline.record_tun(&tun, &tun_cfg.expected_dns_ips);
+                                        ledger.network_baseline = Some(baseline.clone());
                                         tun_ready_confirmed = true;
                                         break;
                                     }
@@ -832,6 +897,17 @@ impl HelperController {
                     adapter_luid: tun_luid,
                     tun_dns_servers: observed_tun_dns,
                     test_no_tun,
+                    tun_readiness: TunReadinessExpectation {
+                        expected_name: final_adapter_name.clone(),
+                        expected_luid: tun_luid,
+                        expect_auto_route: tun_cfg.expect_auto_route,
+                        expect_ipv4: tun_cfg.expect_ipv4,
+                        expect_ipv6: tun_cfg.expect_ipv6,
+                        custom_routes: tun_cfg.custom_routes,
+                        expected_dns: tun_cfg.expected_dns_ips.clone(),
+                    },
+                    tun_checked: Instant::now(),
+                    tun_network_healthy: true,
                     session_dir,
                     runtime_config_path,
                     ledger,
@@ -976,6 +1052,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn respects_explicit_dns_and_only_uses_first_address_in_each_family() {
+        let mut config = serde_json::json!({"inbounds": [{"type":"tun","auto_route":true,
+            "address":["172.19.0.1/30","172.20.0.1/30"],"route_address":["10.0.0.0/8"]}]});
+        let exp = extract_tun_expectation(&config.to_string());
+        assert!(exp.custom_routes);
+        assert_eq!(exp.expected_dns_ips, ["172.19.0.2"]);
+        config["inbounds"][0]["dns_address"] = serde_json::json!(["1.1.1.1", "fd00::1"]);
+        assert_eq!(
+            extract_tun_expectation(&config.to_string()).expected_dns_ips,
+            ["1.1.1.1"]
+        );
+        config["inbounds"][0]["dns_mode"] = serde_json::json!("disabled");
+        assert!(extract_tun_expectation(&config.to_string())
+            .expected_dns_ips
+            .is_empty());
+    }
+
+    #[test]
     fn extracts_tun_route_and_dns_expectations_from_materialized_config() {
         let v4 = serde_json::json!({
             "inbounds": [{
@@ -989,7 +1083,7 @@ mod tests {
         assert!(exp.expect_auto_route);
         assert!(exp.expect_ipv4);
         assert!(!exp.expect_ipv6);
-        assert!(exp.expect_dns);
+        assert!(!exp.custom_routes);
         assert_eq!(exp.expected_dns_ips, vec!["172.19.0.2"]);
 
         let dual = serde_json::json!({
@@ -1001,7 +1095,7 @@ mod tests {
         })
         .to_string();
         let exp = extract_tun_expectation(&dual);
-        assert!(exp.expect_ipv4 && exp.expect_ipv6 && exp.expect_dns);
+        assert!(exp.expect_ipv4 && exp.expect_ipv6);
         assert_eq!(
             exp.expected_dns_ips,
             vec!["172.19.0.2", "fdfe:dcba:9876::2"]
@@ -1017,7 +1111,7 @@ mod tests {
         .to_string();
         let exp = extract_tun_expectation(&no_auto);
         assert!(!exp.expect_auto_route);
-        assert!(!exp.expect_dns);
+
         assert!(exp.expected_dns_ips.is_empty());
     }
 
@@ -1096,7 +1190,11 @@ mod tests {
             ProxyMode::LocalProxy,
             true,
             None,
-            AppError::new(ErrorCode::ReadinessTimeout, ErrorStage::Readiness, "timeout"),
+            AppError::new(
+                ErrorCode::ReadinessTimeout,
+                ErrorStage::Readiness,
+                "timeout",
+            ),
         );
         assert_eq!(err.code, ErrorCode::RecoveryPending);
         assert!(err.residual_items.iter().any(|i| i.category == "storage"));

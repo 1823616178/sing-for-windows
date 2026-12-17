@@ -260,6 +260,16 @@ impl AppService {
         id: &str,
         revision: u64,
     ) -> Result<SyncResult, AppError> {
+        self.sync_portal_config_inner(id, revision)
+            .await
+            .inspect_err(|err| self.push_log(LogLevel::Warn, Diagnostic::PortalSyncFailure(err.code)))
+    }
+
+    async fn sync_portal_config_inner(
+        &self,
+        id: &str,
+        revision: u64,
+    ) -> Result<SyncResult, AppError> {
         let (portal, session, profile) = self.portal_context(id).await?;
         if profile.revision != revision {
             return Err(error("配置版本已变化，请重新同步"));

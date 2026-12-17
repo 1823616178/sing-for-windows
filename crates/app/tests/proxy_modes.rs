@@ -131,6 +131,35 @@ async fn local_proxy_connect_live_routing_and_system_proxy_lifecycle() {
 }
 
 #[tokio::test]
+async fn tun_network_change_degrades_and_recovers_live_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = setup_service(&dir).await;
+    svc.update_preferences(UserPreferences {
+        proxy_mode: ProxyMode::Tun,
+        ..Default::default()
+    })
+    .unwrap();
+    svc.connect(id, 1).await.unwrap();
+    wait_connected(&svc).await;
+    *rt.force_network_unhealthy.lock().unwrap() = true;
+    timeout(Duration::from_secs(3), async {
+        while svc.get_snapshot().phase != ConnectionPhase::ControlApiLost {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(svc
+        .get_snapshot()
+        .logs
+        .iter()
+        .any(|entry| entry.message.contains("TUN 网卡、路由或 DNS")));
+    *rt.force_network_unhealthy.lock().unwrap() = false;
+    wait_connected(&svc).await;
+    svc.disconnect(None).await.unwrap();
+}
+
+#[tokio::test]
 async fn tun_mode_connect_and_rejects_local_proxy_live_controls() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, rt, id) = setup_service(&dir).await;
@@ -284,6 +313,8 @@ async fn failed_start_restores_only_typed_diagnostics_and_clears_history() {
         warnings: 1,
         errors: 2,
         error_kinds: vec![chengliu_contract::KernelErrorKind::TunDriverOrAdapter],
+        recent_log_lines: Vec::new(),
+        dropped_log_lines: 0,
     });
     let wire = serde_json::to_vec(&HelperResponse::Error { error }).unwrap();
     let HelperResponse::Error { error } = serde_json::from_slice(&wire).unwrap() else {

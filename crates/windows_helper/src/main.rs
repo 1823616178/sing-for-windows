@@ -1,7 +1,8 @@
 use chengliu_windows_helper::pipe_server::{run_pipe_server, PipeServerConfig};
 use chengliu_windows_helper::session::HelperController;
 use chengliu_windows_helper::win_sec::{
-    current_user_sid_string, harden_dll_search, ignore_ctrl_break_in_helper, reject_reparse_points,
+    current_user_sid_string, ensure_supported_windows10, harden_dll_search,
+    ignore_ctrl_break_in_helper, reject_reparse_points,
 };
 use chengliu_windows_helper::win_service::{configure_service_acl, run_windows_service};
 use std::fs;
@@ -11,6 +12,9 @@ use std::process::ExitCode;
 // Service mode builds its own runtime inside Windows ServiceMain; per-session UAC /
 // LocalProxy mode enters the single-client pipe server loop directly.
 fn main() -> ExitCode {
+    if ensure_supported_windows10().is_err() {
+        return ExitCode::from(12);
+    }
     harden_dll_search();
     ignore_ctrl_break_in_helper();
 

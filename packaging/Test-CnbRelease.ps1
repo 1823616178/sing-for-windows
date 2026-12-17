@@ -9,13 +9,11 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = if ($env:CNB_REPO_SLUG) { $env:CNB_REPO_SLUG.Trim('/') } else { 'kakusun/sing-box-windows' }
 $url = "https://cnb.cool/$repo/-/releases/latest"
-$msi = "Chengliu-$($Tag.Substring(1))-x64.msi"
+. "$PSScriptRoot/InstallerFormats.ps1"
 $expected = @{}
-foreach ($filename in $msi, 'SHA256SUMS.txt') {
-    $expected[$filename] = (Get-FileHash -LiteralPath (Join-Path $OutputDir $filename) -Algorithm SHA256).Hash
+foreach ($file in Get-ChengliuReleaseFiles -Directory $OutputDir -Version $Tag.Substring(1)) {
+    $expected[[IO.Path]::GetFileName($file)] = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
 }
-$line = (Get-Content -LiteralPath (Join-Path $OutputDir 'SHA256SUMS.txt') -Raw).Trim()
-if ($line -ne "$($expected[$msi])  $msi") { throw "本地 SHA256SUMS.txt 与 $msi 不一致。" }
 
 # Read the public endpoint used by the client, without publisher credentials.
 for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
@@ -31,7 +29,7 @@ for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
                 throw "CNB 附件 $filename 缺失或 SHA-256 与本地不一致。"
             }
         }
-        Write-Host "CNB latest 已核验 $Tag，MSI 和校验清单的 SHA-256 均与本地一致。" -ForegroundColor Green
+        Write-Host "CNB latest 已核验 $Tag，全部安装文件和校验清单的 SHA-256 均与本地一致。" -ForegroundColor Green
         return
     } catch {
         if ($attempt -eq $Attempts) {

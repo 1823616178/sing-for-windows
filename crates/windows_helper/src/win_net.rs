@@ -1,21 +1,28 @@
-use crate::win_sec::to_wide_null;
+use crate::win_sec::{reject_reparse_points, to_wide_null};
 use chengliu_contract::{AppError, ErrorCode, ErrorStage, RecoveryItem};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_Locate_DevNodeW, CM_Uninstall_DevNode, CM_LOCATE_DEVNODE_NORMAL, CR_NO_SUCH_DEVNODE,
+    CR_SUCCESS,
+};
 use windows::Win32::Foundation::{
     ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS,
     ERROR_SUCCESS, NO_ERROR,
 };
 use windows::Win32::NetworkManagement::IpHelper::{
-    FreeMibTable, GetAdaptersAddresses, GetExtendedTcpTable, GetIpForwardTable2,
-    GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_INCLUDE_PREFIX, IP_ADAPTER_ADDRESSES_LH,
-    MIB_IPFORWARD_TABLE2, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    ConvertInterfaceLuidToGuid, DeleteIpForwardEntry2, FreeMibTable, GetAdaptersAddresses,
+    GetExtendedTcpTable, GetIpForwardTable2, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_INCLUDE_PREFIX,
+    IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_TCPTABLE_OWNER_PID,
+    TCP_TABLE_OWNER_PID_LISTENER,
 };
-use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows::Win32::Networking::WinSock::{
     ADDRESS_FAMILY, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6,
 };
@@ -25,12 +32,17 @@ use windows::Win32::System::Registry::{
     REG_VALUE_TYPE,
 };
 
+mod repair;
+pub use repair::repair_owned_network_residuals;
+#[cfg(test)]
+pub(crate) use repair::{dns_servers_after_repair, owned_adapter_luid};
+
 const NRPT_POLICY_SUBKEY: &str =
     r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig";
 const IF_TYPE_PROP_VIRTUAL: u32 = 53;
 const IF_TYPE_TUNNEL: u32 = 131;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdapterSnapshot {
     pub friendly_name: String,
     #[serde(default)]
@@ -43,6 +55,16 @@ pub struct AdapterSnapshot {
     pub dns_servers: Vec<String>,
     #[serde(default)]
     pub unicast_prefixes: Vec<String>,
+    #[serde(default)]
+    pub dhcp_enabled: bool,
+    #[serde(default)]
+    pub guid: Option<String>,
+    // DNS source is independent of the interface's IP address assignment.
+    // None means unknown, Some([]) means automatic.
+    #[serde(default)]
+    pub static_dns_v4: Option<Vec<String>>,
+    #[serde(default)]
+    pub static_dns_v6: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +80,8 @@ pub struct DefaultRouteSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteEntry {
+    #[serde(default)]
+    pub protocol: Option<i32>,
     pub interface_luid: u64,
     pub destination: String,
     pub prefix_length: u8,
@@ -74,15 +98,26 @@ pub struct NetworkBaseline {
     pub default_routes: Vec<DefaultRouteSnapshot>,
     #[serde(default)]
     pub nrpt_subkeys: BTreeSet<String>,
+    // Observations captured at successful TUN startup, never inferred from a stale ledger.
+    #[serde(default)]
+    pub tun_guid: Option<String>,
+    #[serde(default)]
+    pub tun_routes: Vec<RouteEntry>,
+    #[serde(default)]
+    pub observed_dns: BTreeMap<u64, Vec<String>>,
+    #[serde(default)]
+    pub tun_policies: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
-pub struct TunReadinessExpectation<'a> {
-    pub expected_name: Option<&'a str>,
+pub struct TunReadinessExpectation {
+    pub expected_name: Option<String>,
+    pub expected_luid: Option<u64>,
     pub expect_auto_route: bool,
     pub expect_ipv4: bool,
     pub expect_ipv6: bool,
-    pub expect_dns: bool,
+    pub expected_dns: Vec<String>,
+    pub custom_routes: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +129,8 @@ pub struct TunReadiness {
     pub dns_servers: Vec<String>,
     pub route_present: bool,
     pub dns_ready: bool,
+    pub routes: Vec<RouteEntry>,
+    pub guid: Option<String>,
 }
 
 /// Verify via Windows IP Helper `GetExtendedTcpTable` that `127.0.0.1:<port>` is owned
@@ -161,7 +198,10 @@ pub(crate) fn loopback_listener_pid(port: u16) -> Result<Option<u32>, AppError> 
 /// Capture current Windows network adapters, IPv4/IPv6 DNS servers, default/split routes,
 /// and existing NRPT subkeys before a TUN session starts.
 pub fn capture_network_baseline() -> Result<NetworkBaseline, AppError> {
-    let adapters = list_adapters()?;
+    let mut adapters = list_adapters()?;
+    for adapter in adapters.values_mut() {
+        repair::capture_dns_sources(adapter);
+    }
     let all_routes = list_all_routes()?;
     let default_routes = all_routes
         .into_iter()
@@ -179,31 +219,24 @@ pub fn capture_network_baseline() -> Result<NetworkBaseline, AppError> {
         adapters,
         default_routes,
         nrpt_subkeys,
+        ..Default::default()
     })
 }
 
 /// Check whether the target TUN adapter is up, has effective non-on-link routes,
 /// and has interface DNS configured (when expected).
 pub fn check_tun_ready(
-    expect: &TunReadinessExpectation<'_>,
+    expect: &TunReadinessExpectation,
     baseline: &NetworkBaseline,
 ) -> Result<TunReadiness, AppError> {
     let current_adapters = list_adapters()?;
-    let mut matched: Option<&AdapterSnapshot> = None;
-
-    if let Some(name) = expect.expected_name {
-        matched = current_adapters
-            .values()
-            .find(|a| a.friendly_name.eq_ignore_ascii_case(name));
-    }
-    // Constrained fallback: only match a newly appeared virtual/tunnel/Wintun adapter,
-    // never an unrelated physical Wi-Fi/USB Ethernet adapter plugged in during startup.
-    if matched.is_none() {
-        matched = current_adapters
-            .values()
-            .find(|a| !baseline.adapters.contains_key(&a.luid) && looks_like_tun_adapter(a));
-    }
-
+    let matched = repair::owned_adapter_luid(
+        baseline,
+        &current_adapters,
+        expect.expected_name.as_deref(),
+        expect.expected_luid,
+    )
+    .and_then(|luid| current_adapters.get(&luid));
     let Some(adapter) = matched else {
         return Ok(TunReadiness {
             adapter_present: false,
@@ -213,27 +246,29 @@ pub fn check_tun_ready(
             dns_servers: Vec::new(),
             route_present: false,
             dns_ready: false,
+            routes: Vec::new(),
+            guid: None,
         });
     };
 
-    let route_present = if !expect.expect_auto_route {
-        true
-    } else {
-        let mut luid_routes = list_routes_for_luid(AF_INET, adapter.luid)?;
-        if expect.expect_ipv6 {
-            if let Ok(v6) = list_routes_for_luid(AF_INET6, adapter.luid) {
-                luid_routes.extend(v6);
-            }
+    let mut routes = Vec::new();
+    if expect.expect_auto_route {
+        if expect.expect_ipv4 {
+            routes.extend(list_routes_for_luid(AF_INET, adapter.luid)?);
         }
-        has_effective_tun_routes(
-            &luid_routes,
-            &adapter.unicast_prefixes,
+        if expect.expect_ipv6 {
+            routes.extend(list_routes_for_luid(AF_INET6, adapter.luid)?);
+        }
+        routes.retain(|r| !is_auto_generated_local_route(r, &adapter.unicast_prefixes));
+    }
+    let route_present = !expect.expect_auto_route
+        || (routes_ready(
+            &routes,
             expect.expect_ipv4,
             expect.expect_ipv6,
-        )
-    };
-
-    let dns_ready = !expect.expect_dns || !adapter.dns_servers.is_empty();
+            expect.custom_routes,
+        ) && baseline.tun_routes.iter().all(|r| routes.contains(r)));
+    let dns_ready = dns_matches(&adapter.dns_servers, &expect.expected_dns);
 
     Ok(TunReadiness {
         adapter_present: true,
@@ -243,7 +278,66 @@ pub fn check_tun_ready(
         dns_servers: adapter.dns_servers.clone(),
         route_present,
         dns_ready,
+        routes,
+        guid: adapter.guid.clone(),
     })
+}
+
+fn dns_matches(current: &[String], expected: &[String]) -> bool {
+    expected.is_empty()
+        || (current.iter().all(|s| expected.contains(s))
+            && expected.iter().all(|s| current.contains(s)))
+}
+
+impl NetworkBaseline {
+    pub(crate) fn record_tun(&mut self, tun: &TunReadiness, expected: &[String]) {
+        self.tun_guid.clone_from(&tun.guid);
+        self.tun_routes.clone_from(&tun.routes);
+        if self.tun_guid.is_none() || expected.is_empty() {
+            return;
+        }
+        if let Ok(adapters) = list_adapters() {
+            let Some(adapter) = tun
+                .adapter_luid
+                .and_then(|id| adapters.get(&id))
+                .filter(|a| a.guid == self.tun_guid)
+            else {
+                return;
+            };
+            for (id, base) in &self.adapters {
+                let Some(cur) = adapters.get(id) else {
+                    continue;
+                };
+                if base.guid.is_none() || cur.guid != base.guid {
+                    continue;
+                }
+                let injected: Vec<_> = cur
+                    .dns_servers
+                    .iter()
+                    .filter(|s| {
+                        expected.contains(s)
+                            && !base.dns_servers.contains(s)
+                            && adapter
+                                .unicast_prefixes
+                                .iter()
+                                .any(|cidr| address_in_prefix(s, cidr))
+                    })
+                    .cloned()
+                    .collect();
+                if !injected.is_empty() {
+                    self.observed_dns.insert(*id, injected);
+                }
+            }
+        }
+        self.tun_policies = list_nrpt_policies()
+            .into_iter()
+            .filter(|(name, servers)| {
+                !self.nrpt_subkeys.contains(name)
+                    && !servers.is_empty()
+                    && servers.iter().all(|s| tun.dns_servers.contains(s))
+            })
+            .collect();
+    }
 }
 
 /// Poll network restoration up to `max_wait` so Wintun interface/route/DNS teardown
@@ -293,9 +387,8 @@ pub fn verify_network_restored(
     ))
 }
 
-/// Best-effort removal of NRPT subkeys that are provably created during our session
-/// (absent from baseline AND pointing to our session's TUN DNS or branded by sing-box/chengliu).
-pub fn cleanup_owned_nrpt_residuals(baseline: &NetworkBaseline, session_tun_dns: &[String]) {
+/// Only remove branded rules first seen at startup with unchanged DNS servers.
+fn cleanup_owned_nrpt_residuals(baseline: &NetworkBaseline, session_tun_dns: &[String]) {
     let current = list_nrpt_policies();
     let owned = find_owned_nrpt_subkeys(baseline, &current, session_tun_dns);
     if owned.is_empty() {
@@ -308,7 +401,7 @@ pub fn cleanup_owned_nrpt_residuals(baseline: &NetworkBaseline, session_tun_dns:
             HKEY_LOCAL_MACHINE,
             PCWSTR(parent_w.as_ptr()),
             Some(0),
-            KEY_WRITE,
+            KEY_READ | KEY_WRITE | windows::Win32::System::Registry::REG_SAM_FLAGS(0x10000),
             &mut parent,
         )
     };
@@ -316,6 +409,13 @@ pub fn cleanup_owned_nrpt_residuals(baseline: &NetworkBaseline, session_tun_dns:
         return;
     }
     for subkey in owned {
+        if !baseline.tun_policies.contains_key(&subkey)
+            || baseline.tun_policies.get(&subkey) != current.get(&subkey)
+            || !subkey.to_ascii_lowercase().starts_with("sing-box")
+                && !subkey.to_ascii_lowercase().starts_with("chengliu")
+        {
+            continue;
+        }
         let sub_w = to_wide_null(OsStr::new(&subkey));
         unsafe {
             let _ = RegDeleteTreeW(parent, PCWSTR(sub_w.as_ptr()));
@@ -328,11 +428,9 @@ pub fn cleanup_owned_nrpt_residuals(baseline: &NetworkBaseline, session_tun_dns:
 
 fn looks_like_tun_adapter(adapter: &AdapterSnapshot) -> bool {
     let desc = adapter.description.to_ascii_lowercase();
-    let name = adapter.friendly_name.to_ascii_lowercase();
     desc.contains("wintun")
         || desc.contains("tun ")
         || desc.ends_with("tun")
-        || name.contains("chengliu")
         || matches!(adapter.if_type, IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL)
 }
 
@@ -341,15 +439,21 @@ fn is_windows_placeholder_ipv6_dns(ip: Ipv6Addr) -> bool {
     segs[0] == 0xfec0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0xffff
 }
 
+fn address_in_prefix(server: &str, prefix: &str) -> bool {
+    let Some((_, len)) = prefix.split_once('/') else {
+        return false;
+    };
+    match (server.parse::<IpAddr>(), len.parse::<u8>()) {
+        (Ok(ip), Ok(bits)) => normalize_cidr(ip, bits) == prefix,
+        _ => false,
+    }
+}
+
 fn normalize_cidr(ip: IpAddr, prefix_len: u8) -> String {
     match ip {
         IpAddr::V4(v4) => {
             let len = prefix_len.min(32);
-            let mask = if len == 0 {
-                0u32
-            } else {
-                !0u32 << (32 - len)
-            };
+            let mask = if len == 0 { 0u32 } else { !0u32 << (32 - len) };
             let net = Ipv4Addr::from(u32::from(v4) & mask);
             format!("{net}/{len}")
         }
@@ -367,6 +471,11 @@ fn normalize_cidr(ip: IpAddr, prefix_len: u8) -> String {
 }
 
 pub fn is_auto_generated_local_route(route: &RouteEntry, adapter_unicast_cidrs: &[String]) -> bool {
+    // Windows reports its own interface routes as LOCAL. A manually added
+    // /32 or /128 can be a real route and must block an unsafe uninstall.
+    if let Some(protocol) = route.protocol {
+        return protocol == windows::Win32::Networking::WinSock::MIB_IPPROTO_LOCAL.0;
+    }
     let Ok(ip) = route.destination.parse::<IpAddr>() else {
         return false;
     };
@@ -401,15 +510,25 @@ pub fn has_effective_tun_routes(
     expect_ipv4: bool,
     expect_ipv6: bool,
 ) -> bool {
-    let effective: Vec<&RouteEntry> = routes
+    let effective: Vec<RouteEntry> = routes
         .iter()
         .filter(|r| !is_auto_generated_local_route(r, adapter_unicast_cidrs))
+        .cloned()
         .collect();
 
+    routes_ready(&effective, expect_ipv4, expect_ipv6, true)
+}
+
+fn routes_ready(
+    effective: &[RouteEntry],
+    expect_ipv4: bool,
+    expect_ipv6: bool,
+    custom: bool,
+) -> bool {
     let v4_ok = if !expect_ipv4 {
         true
     } else {
-        let v4: Vec<&&RouteEntry> = effective.iter().filter(|r| !r.is_ipv6).collect();
+        let v4: Vec<&RouteEntry> = effective.iter().filter(|r| !r.is_ipv6).collect();
         let has_default = v4.iter().any(|r| r.prefix_length == 0);
         let has_split_low = v4
             .iter()
@@ -418,13 +537,13 @@ pub fn has_effective_tun_routes(
             .iter()
             .any(|r| r.prefix_length == 1 && r.destination == "128.0.0.0");
         let has_custom_routed = v4.iter().any(|r| r.prefix_length > 1);
-        has_default || (has_split_low && has_split_high) || has_custom_routed
+        has_default || (has_split_low && has_split_high) || (custom && has_custom_routed)
     };
 
     let v6_ok = if !expect_ipv6 {
         true
     } else {
-        let v6: Vec<&&RouteEntry> = effective.iter().filter(|r| r.is_ipv6).collect();
+        let v6: Vec<&RouteEntry> = effective.iter().filter(|r| r.is_ipv6).collect();
         let has_default = v6.iter().any(|r| r.prefix_length == 0);
         let has_split_low = v6.iter().any(|r| {
             r.prefix_length == 1
@@ -439,7 +558,7 @@ pub fn has_effective_tun_routes(
                     .is_ok_and(|ip| ip.segments()[0] == 0x8000 && ip.segments()[1..] == [0; 7])
         });
         let has_custom_routed = v6.iter().any(|r| r.prefix_length > 1);
-        has_default || (has_split_low && has_split_high) || has_custom_routed
+        has_default || (has_split_low && has_split_high) || (custom && has_custom_routed)
     };
 
     v4_ok && v6_ok
@@ -461,7 +580,7 @@ fn find_owned_nrpt_subkeys(
             && servers
                 .iter()
                 .any(|s| session_tun_dns.iter().any(|t| s.eq_ignore_ascii_case(t)));
-        if name_matches || dns_matches {
+        if (name_matches && dns_matches) || baseline.tun_policies.contains_key(subkey) {
             owned.push(subkey.clone());
         }
     }
@@ -483,18 +602,26 @@ pub fn evaluate_network_restoration(
 
     // 1. Check whether our session TUN adapter is still lingering.
     for adapter in current_adapters.values() {
-        let is_ours = session_adapter_luid == Some(adapter.luid)
-            || session_adapter_name
-                .map(|n| adapter.friendly_name.eq_ignore_ascii_case(n))
-                .unwrap_or(false);
+        let is_ours = session_adapter_luid.map_or_else(
+            || session_adapter_name.is_some_and(|n| adapter.friendly_name.eq_ignore_ascii_case(n)),
+            |luid| luid == adapter.luid,
+        );
         if is_ours && !baseline_luids.contains(&adapter.luid) {
             lingering_luids.insert(adapter.luid);
+            let verified = baseline.tun_guid.is_some()
+                && adapter.guid == baseline.tun_guid
+                && repair::owned_adapter_luid(
+                    baseline,
+                    current_adapters,
+                    session_adapter_name,
+                    session_adapter_luid,
+                ) == Some(adapter.luid);
             residuals.push(RecoveryItem {
                 category: "adapter".to_string(),
                 identifier: adapter.friendly_name.clone(),
                 description: format!("虚拟网卡「{}」在断开后仍然存在", adapter.friendly_name),
-                owned_by_session: true,
-                modified_externally: false,
+                owned_by_session: verified,
+                modified_externally: !verified,
             });
         }
     }
@@ -516,13 +643,18 @@ pub fn evaluate_network_restoration(
             continue;
         }
         if reported_route_keys.insert((route.interface_luid, route.is_ipv6)) {
+            let verified = baseline.tun_routes.contains(route);
             let family = if route.is_ipv6 { "IPv6" } else { "IPv4" };
             residuals.push(RecoveryItem {
                 category: "route".to_string(),
-                identifier: format!("luid:{}:{}", route.interface_luid, family.to_ascii_lowercase()),
+                identifier: format!(
+                    "luid:{}:{}",
+                    route.interface_luid,
+                    family.to_ascii_lowercase()
+                ),
                 description: format!("检测到指向已停止虚拟网卡的 {family} 路由残留"),
-                owned_by_session: true,
-                modified_externally: false,
+                owned_by_session: verified,
+                modified_externally: !verified,
             });
         }
     }
@@ -534,6 +666,9 @@ pub fn evaluate_network_restoration(
             let Some(cur_adapter) = current_adapters.get(luid) else {
                 continue;
             };
+            if base_adapter.guid.is_some() && base_adapter.guid != cur_adapter.guid {
+                continue;
+            }
             let leaked_dns = cur_adapter.dns_servers.iter().find(|cur_dns| {
                 session_tun_dns
                     .iter()
@@ -544,6 +679,10 @@ pub fn evaluate_network_restoration(
                         .any(|base_dns| cur_dns.eq_ignore_ascii_case(base_dns))
             });
             if let Some(dns) = leaked_dns {
+                let verified = baseline
+                    .observed_dns
+                    .get(luid)
+                    .is_some_and(|v| v.contains(dns));
                 residuals.push(RecoveryItem {
                     category: "dns".to_string(),
                     identifier: format!("{}:{dns}", cur_adapter.friendly_name),
@@ -551,8 +690,8 @@ pub fn evaluate_network_restoration(
                         "网卡「{}」的 DNS 仍残留本会话隧道地址（{dns}），请核查 DNS 设置",
                         cur_adapter.friendly_name
                     ),
-                    owned_by_session: true,
-                    modified_externally: false,
+                    owned_by_session: verified,
+                    modified_externally: !verified,
                 });
             }
         }
@@ -560,15 +699,22 @@ pub fn evaluate_network_restoration(
 
     // 4. Check for NRPT DNS policy rules created during our session.
     for subkey in find_owned_nrpt_subkeys(baseline, current_nrpt, session_tun_dns) {
+        let verified = baseline.tun_policies.get(&subkey) == current_nrpt.get(&subkey);
         residuals.push(RecoveryItem {
             category: "dns".to_string(),
             identifier: format!("nrpt:{subkey}"),
             description: "检测到残留的 Windows NRPT 隧道 DNS 策略规则".to_string(),
-            owned_by_session: true,
-            modified_externally: false,
+            owned_by_session: verified,
+            modified_externally: !verified,
         });
     }
 
+    if baseline.adapters.is_empty() {
+        for item in &mut residuals {
+            item.owned_by_session = false;
+            item.modified_externally = true;
+        }
+    }
     residuals
 }
 
@@ -576,9 +722,10 @@ fn list_adapters() -> Result<BTreeMap<u64, AdapterSnapshot>, AppError> {
     unsafe {
         let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_INCLUDE_PREFIX;
         let mut size = 32 * 1024u32;
-        let mut buf = vec![0u8; size as usize];
+        // IP_ADAPTER_ADDRESSES_LH contains 64-bit fields and pointers.
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
 
-        for _ in 0..3 {
+        for attempt in 0..3 {
             let ret = GetAdaptersAddresses(
                 AF_UNSPEC.0 as u32,
                 flags,
@@ -589,8 +736,8 @@ fn list_adapters() -> Result<BTreeMap<u64, AdapterSnapshot>, AppError> {
             if ret == NO_ERROR.0 {
                 break;
             }
-            if ret == ERROR_BUFFER_OVERFLOW.0 {
-                buf.resize(size as usize, 0);
+            if ret == ERROR_BUFFER_OVERFLOW.0 && attempt < 2 {
+                buf.resize((size as usize).div_ceil(8), 0);
                 continue;
             }
             return Err(AppError::new(
@@ -660,6 +807,9 @@ fn list_adapters() -> Result<BTreeMap<u64, AdapterSnapshot>, AppError> {
                     oper_up,
                     dns_servers,
                     unicast_prefixes,
+                    dhcp_enabled: a.Anonymous2.Flags & 0x4 != 0,
+                    guid: repair::interface_guid(luid),
+                    ..Default::default()
                 },
             );
             cur = a.Next;
@@ -670,20 +820,45 @@ fn list_adapters() -> Result<BTreeMap<u64, AdapterSnapshot>, AppError> {
 
 fn list_all_routes() -> Result<Vec<RouteEntry>, AppError> {
     let mut routes = list_routes_for_family(AF_INET, None)?;
-    if let Ok(v6) = list_routes_for_family(AF_INET6, None) {
-        routes.extend(v6);
-    }
+    routes.extend(list_routes_for_family(AF_INET6, None)?);
     Ok(routes)
 }
 
-fn list_routes_for_luid(family: ADDRESS_FAMILY, target_luid: u64) -> Result<Vec<RouteEntry>, AppError> {
+fn list_routes_for_luid(
+    family: ADDRESS_FAMILY,
+    target_luid: u64,
+) -> Result<Vec<RouteEntry>, AppError> {
     list_routes_for_family(family, Some(target_luid))
 }
 
-fn list_routes_for_family(
+pub(super) fn route_entry_from_row(row: &MIB_IPFORWARD_ROW2, is_ipv6: bool) -> RouteEntry {
+    let (destination, next_hop) = unsafe {
+        if is_ipv6 {
+            let dst = Ipv6Addr::from(row.DestinationPrefix.Prefix.Ipv6.sin6_addr.u.Byte);
+            let hop = Ipv6Addr::from(row.NextHop.Ipv6.sin6_addr.u.Byte);
+            (dst.to_string(), hop.to_string())
+        } else {
+            let dst = Ipv4Addr::from(u32::from_be(
+                row.DestinationPrefix.Prefix.Ipv4.sin_addr.S_un.S_addr,
+            ));
+            let hop = Ipv4Addr::from(u32::from_be(row.NextHop.Ipv4.sin_addr.S_un.S_addr));
+            (dst.to_string(), hop.to_string())
+        }
+    };
+    RouteEntry {
+        protocol: Some(row.Protocol.0),
+        interface_luid: unsafe { row.InterfaceLuid.Value },
+        destination,
+        prefix_length: row.DestinationPrefix.PrefixLength,
+        next_hop,
+        metric: row.Metric,
+        is_ipv6,
+    }
+}
+
+pub(super) fn list_raw_route_rows(
     family: ADDRESS_FAMILY,
-    filter_luid: Option<u64>,
-) -> Result<Vec<RouteEntry>, AppError> {
+) -> Result<Vec<MIB_IPFORWARD_ROW2>, AppError> {
     unsafe {
         let mut table_ptr: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
         let ret = GetIpForwardTable2(family, &mut table_ptr);
@@ -694,39 +869,24 @@ fn list_routes_for_family(
                 "无法读取系统路由表",
             ));
         }
-
         let table = &*table_ptr;
         let rows = std::slice::from_raw_parts(table.Table.as_ptr(), table.NumEntries as usize);
-        let mut out = Vec::new();
-        let is_ipv6 = family == AF_INET6;
-        for row in rows {
-            let luid = row.InterfaceLuid.Value;
-            if filter_luid.is_some_and(|target| target != luid) {
-                continue;
-            }
-            let (destination, next_hop) = if is_ipv6 {
-                let dst = Ipv6Addr::from(row.DestinationPrefix.Prefix.Ipv6.sin6_addr.u.Byte);
-                let hop = Ipv6Addr::from(row.NextHop.Ipv6.sin6_addr.u.Byte);
-                (dst.to_string(), hop.to_string())
-            } else {
-                let dst = Ipv4Addr::from(u32::from_be(
-                    row.DestinationPrefix.Prefix.Ipv4.sin_addr.S_un.S_addr,
-                ));
-                let hop = Ipv4Addr::from(u32::from_be(row.NextHop.Ipv4.sin_addr.S_un.S_addr));
-                (dst.to_string(), hop.to_string())
-            };
-            out.push(RouteEntry {
-                interface_luid: luid,
-                destination,
-                prefix_length: row.DestinationPrefix.PrefixLength,
-                next_hop,
-                metric: row.Metric,
-                is_ipv6,
-            });
-        }
+        let out = rows.to_vec();
         FreeMibTable(table_ptr.cast());
         Ok(out)
     }
+}
+
+fn list_routes_for_family(
+    family: ADDRESS_FAMILY,
+    filter_luid: Option<u64>,
+) -> Result<Vec<RouteEntry>, AppError> {
+    let is_ipv6 = family == AF_INET6;
+    Ok(list_raw_route_rows(family)?
+        .iter()
+        .filter(|row| filter_luid.is_none_or(|target| target == unsafe { row.InterfaceLuid.Value }))
+        .map(|row| route_entry_from_row(row, is_ipv6))
+        .collect())
 }
 
 fn list_nrpt_policies() -> BTreeMap<String, Vec<String>> {
@@ -783,7 +943,8 @@ fn list_nrpt_policies() -> BTreeMap<String, Vec<String>> {
 fn read_nrpt_generic_dns(parent: HKEY, subkey: &str) -> Vec<String> {
     let sub_w = to_wide_null(OsStr::new(subkey));
     let mut key = HKEY::default();
-    let status = unsafe { RegOpenKeyExW(parent, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ, &mut key) };
+    let status =
+        unsafe { RegOpenKeyExW(parent, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ, &mut key) };
     if status != ERROR_SUCCESS {
         return Vec::new();
     }
@@ -847,6 +1008,39 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn requires_all_expected_dns_and_rejects_substitution() {
+        let expected = vec!["172.19.0.2".into(), "fd00::2".into()];
+        assert!(dns_matches(&expected, &expected));
+        assert!(!dns_matches(&expected[..1], &expected));
+        assert!(!dns_matches(&["1.1.1.1".into()], &expected));
+        assert!(dns_matches(&[], &[]));
+        assert!(address_in_prefix("172.19.0.2", "172.19.0.0/30"));
+        assert!(!address_in_prefix("1.1.1.1", "172.19.0.0/30"));
+    }
+
+    #[test]
+    fn legacy_ledger_cannot_authorize_repairs() {
+        let baseline = NetworkBaseline::default();
+        assert!(repair_owned_network_residuals(&baseline, Some("Tun"), Some(3), &[]).is_err());
+        let adapter = AdapterSnapshot {
+            luid: 3,
+            friendly_name: "Tun".into(),
+            ..Default::default()
+        };
+        let items = evaluate_network_restoration(
+            &baseline,
+            &BTreeMap::from([(3, adapter)]),
+            &[],
+            &BTreeMap::new(),
+            Some("Tun"),
+            Some(3),
+            &[],
+        );
+        assert_eq!(items.len(), 1);
+        assert!(!items[0].owned_by_session);
+    }
+
+    #[test]
     fn verifies_own_loopback_tcp_port_owner() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -884,6 +1078,7 @@ mod tests {
     fn rejects_on_link_and_partial_split_routes_as_tun_ready() {
         let local = vec!["172.19.0.0/30".to_string()];
         let mk = |dst: &str, plen: u8, is_ipv6: bool| RouteEntry {
+            protocol: None,
             interface_luid: 42,
             destination: dst.into(),
             prefix_length: plen,
@@ -902,6 +1097,12 @@ mod tests {
         assert!(!has_effective_tun_routes(&auto_only, &local, true, false));
 
         // Only first half of split default route -> NOT ready yet!
+        let mut host = mk("192.0.2.4", 32, false);
+        host.protocol = Some(windows::Win32::Networking::WinSock::MIB_IPPROTO_NETMGMT.0);
+        assert!(!is_auto_generated_local_route(&host, &local));
+        host.protocol = Some(windows::Win32::Networking::WinSock::MIB_IPPROTO_LOCAL.0);
+        assert!(is_auto_generated_local_route(&host, &local));
+
         let mut half_split = auto_only.clone();
         half_split.push(mk("0.0.0.0", 1, false));
         assert!(!has_effective_tun_routes(&half_split, &local, true, false));
@@ -919,6 +1120,124 @@ mod tests {
         // Custom route_address CIDR also satisfies readiness.
         let custom = vec![mk("172.19.0.0", 30, false), mk("10.0.0.0", 8, false)];
         assert!(has_effective_tun_routes(&custom, &local, true, false));
+        assert!(!routes_ready(&custom, true, false, false));
+        assert!(routes_ready(&full_split, true, true, false));
+    }
+
+    #[test]
+    fn dns_repair_preserves_external_servers_and_removes_only_session_injection() {
+        let mut base = NetworkBaseline::default();
+        base.adapters.insert(
+            10,
+            AdapterSnapshot {
+                friendly_name: "Wi-Fi".into(),
+                description: "Intel Wi-Fi".into(),
+                if_type: 71,
+                luid: 10,
+                oper_up: true,
+                dns_servers: vec!["192.168.1.1".into()],
+                unicast_prefixes: vec![],
+                dhcp_enabled: true,
+                ..Default::default()
+            },
+        );
+        let session_dns = vec!["172.19.0.2".to_owned()];
+        let current = base.adapters[&10].clone();
+        assert_eq!(
+            dns_servers_after_repair(
+                &current,
+                &["172.19.0.2".to_owned(), "10.0.0.1".to_owned()],
+                &session_dns
+            ),
+            vec!["10.0.0.1"]
+        );
+        assert_eq!(
+            dns_servers_after_repair(&current, &session_dns, &session_dns),
+            vec!["192.168.1.1"]
+        );
+        assert_eq!(
+            dns_servers_after_repair(
+                &current,
+                &[
+                    "192.168.1.1".to_owned(),
+                    "10.0.0.1".to_owned(),
+                    "172.19.0.2".to_owned()
+                ],
+                &session_dns
+            ),
+            vec!["192.168.1.1", "10.0.0.1"]
+        );
+    }
+
+    #[test]
+    fn adapter_ownership_requires_a_new_session_adapter() {
+        let mut baseline = NetworkBaseline::default();
+        baseline.adapters.insert(
+            10,
+            AdapterSnapshot {
+                friendly_name: "Wi-Fi".into(),
+                description: "Intel Wi-Fi".into(),
+                if_type: 71,
+                luid: 10,
+                oper_up: true,
+                dns_servers: vec![],
+                unicast_prefixes: vec![],
+                dhcp_enabled: true,
+                ..Default::default()
+            },
+        );
+        let session = AdapterSnapshot {
+            friendly_name: "ChengliuTun".into(),
+            description: "Wintun".into(),
+            if_type: 53,
+            luid: 99,
+            oper_up: true,
+            dns_servers: vec![],
+            unicast_prefixes: vec![],
+            dhcp_enabled: false,
+            ..Default::default()
+        };
+        let current = BTreeMap::from([(99, session.clone())]);
+        assert_eq!(
+            owned_adapter_luid(&baseline, &current, Some("ChengliuTun"), None),
+            Some(99)
+        );
+        assert_eq!(
+            owned_adapter_luid(&baseline, &BTreeMap::new(), Some("ChengliuTun"), None),
+            None
+        );
+        assert_eq!(
+            owned_adapter_luid(&baseline, &BTreeMap::new(), Some("ChengliuTun"), Some(99)),
+            None
+        );
+        assert_eq!(
+            owned_adapter_luid(&baseline, &current, Some("OtherTun"), None),
+            None
+        );
+        let physical = AdapterSnapshot {
+            description: "Intel Ethernet".into(),
+            if_type: 6,
+            ..session.clone()
+        };
+        assert_eq!(
+            owned_adapter_luid(
+                &baseline,
+                &BTreeMap::from([(99, physical)]),
+                Some("ChengliuTun"),
+                None
+            ),
+            None
+        );
+        baseline.tun_guid = Some("different".into());
+        assert_eq!(
+            owned_adapter_luid(&baseline, &current, Some("ChengliuTun"), Some(99)),
+            None
+        );
+        baseline.adapters.insert(99, session);
+        assert_eq!(
+            owned_adapter_luid(&baseline, &current, Some("ChengliuTun"), Some(99)),
+            None
+        );
     }
 
     #[test]
@@ -934,6 +1253,8 @@ mod tests {
                 oper_up: true,
                 dns_servers: vec!["192.168.1.1".into()],
                 unicast_prefixes: vec!["192.168.1.0/24".into()],
+                dhcp_enabled: true,
+                ..Default::default()
             },
         );
         base.nrpt_subkeys.insert("corp-existing".into());
@@ -960,6 +1281,7 @@ mod tests {
         cur_dirty.get_mut(&10).unwrap().dns_servers = vec!["172.19.0.2".into()];
         let dirty_routes = vec![
             RouteEntry {
+                protocol: None,
                 interface_luid: 99,
                 destination: "0.0.0.0".into(),
                 prefix_length: 1,
@@ -968,6 +1290,7 @@ mod tests {
                 is_ipv6: false,
             },
             RouteEntry {
+                protocol: None,
                 interface_luid: 99,
                 destination: "::".into(),
                 prefix_length: 1,
@@ -989,9 +1312,17 @@ mod tests {
             &["172.19.0.2".into()],
         );
         assert_eq!(items.len(), 4, "got: {items:?}");
-        assert!(items.iter().any(|i| i.category == "route" && i.identifier == "luid:99:ipv4"));
-        assert!(items.iter().any(|i| i.category == "route" && i.identifier == "luid:99:ipv6"));
-        assert!(items.iter().any(|i| i.category == "dns" && i.identifier == "Wi-Fi:172.19.0.2"));
-        assert!(items.iter().any(|i| i.category == "dns" && i.identifier == "nrpt:sing-box-rule-1"));
+        assert!(items
+            .iter()
+            .any(|i| i.category == "route" && i.identifier == "luid:99:ipv4"));
+        assert!(items
+            .iter()
+            .any(|i| i.category == "route" && i.identifier == "luid:99:ipv6"));
+        assert!(items
+            .iter()
+            .any(|i| i.category == "dns" && i.identifier == "Wi-Fi:172.19.0.2"));
+        assert!(items
+            .iter()
+            .any(|i| i.category == "dns" && i.identifier == "nrpt:sing-box-rule-1"));
     }
 }

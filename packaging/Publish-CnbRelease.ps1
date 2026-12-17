@@ -7,7 +7,7 @@ param(
     [string]$Title = '',
     [string]$Body = '',
     [string]$TargetCommitish = '',
-    [string[]]$Files = @('dist/*.msi', 'dist/SHA256SUMS.txt'),
+    [string[]]$Files = @(),
     [switch]$Prerelease
 )
 
@@ -70,6 +70,10 @@ if ([string]::IsNullOrWhiteSpace($Title)) {
     $Title = "澄流 $Tag"
 }
 
+if (!$Files) {
+    . "$PSScriptRoot/InstallerFormats.ps1"
+    $Files = @(Get-ChengliuReleaseFiles -Directory "$PSScriptRoot/../dist" -Version $Tag.TrimStart('v','V'))
+}
 $resolvedFiles = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
 foreach ($rawPattern in $Files) {
     foreach ($pattern in ($rawPattern -split ',')) {
@@ -98,7 +102,7 @@ if ([string]::IsNullOrWhiteSpace($Body)) {
         $lines.Add("- ``$($f.Name)`` ($mb MB) — SHA-256: ``$hash``")
     }
     $lines.Add('')
-    $lines.Add('> 本版本由 CNB CI 自动构建打包。下载后客户端将自动校验 MSI 文件头与 SHA-256 摘要。')
+    $lines.Add('> 同一版本选择一种安装方式即可。桌面版通过 MSI 升级，MSIX 用户请沿用原安装源。')
     $Body = $lines -join "`n"
 }
 

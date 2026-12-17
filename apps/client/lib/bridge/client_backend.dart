@@ -59,6 +59,8 @@ abstract class ClientBackend {
     String? server,
     String? routing,
   });
+  Future<void> discardPortalLogin(String candidateId);
+  Future<ImportPreview> previewPortalScope(String profileId, String? server);
   Future<ImportPreview> previewPortalRouting(
     String profileId, {
     String? routing,
@@ -405,6 +407,19 @@ class RustClientBackend implements ClientBackend {
     ),
     ImportPreview.fromJson,
   );
+
+  @override
+  Future<void> discardPortalLogin(String candidateId) => _call<void>(
+    () => rust_api.discardPortalLogin(candidateId: candidateId),
+    (_) {},
+  );
+
+  @override
+  Future<ImportPreview> previewPortalScope(String profileId, String? server) =>
+      _call(
+        () => rust_api.previewPortalScope(profileId: profileId, server: server),
+        ImportPreview.fromJson,
+      );
 
   @override
   Future<ImportPreview> previewPortalRouting(

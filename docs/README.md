@@ -1,6 +1,6 @@
 # sing-box Windows 客户端设计
 
-**设计基线 · 2026-12-14 · Windows 11 x64 首发，Android / iOS 预留**
+**设计基线 · 2026-12-14 · Windows 10/11 x64，Android / iOS 预留**
 
 先把一份完整的 sing-box JSON 安全地变成一个可启动、能换节点、出错可恢复的桌面连接。Flutter 负责交互，Rust 负责配置和进程管理，网络协议由 SagerNet 官方内核处理。应用暂用名 **澄流**，仅用于原型识别。
 
@@ -36,7 +36,7 @@
 
 Windows x64 客户端已实现 Flutter 桌面界面、Rust 配置管理和按需启动的 Windows 助手。[Windows 检查流程](../.github/workflows/windows.yml)包含 Clippy、Rust 与 Flutter 测试、Debug 构建和原生文件摘要比对。上面的 HTML 和图片仍为设计原型。
 
-本地已用合成配置和官方 sing-box v1.14.9 验证命名管道通信、节点切换、连接中重新核查、正常断开与客户端异常退出。测试使用独立临时目录，关闭 TUN，并直接启动助手。真实节点、UAC、系统网卡、路由和 DNS 恢复仍需按[验收矩阵](./05-delivery.md)在隔离环境中测试。
+本地已用合成配置和官方 sing-box v1.14.9 验证命名管道通信、节点切换、连接中重新核查、正常断开与客户端异常退出。提权回归使用独立临时目录和真实 Wintun，覆盖 IPv4/IPv6 网卡、路由、DNS、测速请求、正常拆除和控制管道崩溃回收。真实节点和其他 Windows 10 版本仍需按[验收矩阵](./05-delivery.md)在隔离环境中测试。
 
 ## 复现检查
 
@@ -48,7 +48,7 @@ cargo test --workspace --lib --locked
 cargo test --locked --test m1_acceptance --test session_regression
 cargo build --locked -p chengliu-windows-helper -p chengliu-bridge
 cargo test --locked --test m0_real_singbox
-cargo test --locked --test real_recovery -- --ignored
+cargo test --locked --test real_recovery live_recheck_keeps_real_kernel_controllable -- --ignored --exact
 Set-Location apps/client
 flutter pub get --enforce-lockfile
 flutter analyze --no-pub
@@ -56,8 +56,15 @@ flutter test --no-pub
 flutter build windows --debug --no-pub
 ```
 
+以下真实 Wintun 测试需在管理员终端显式执行，会使用临时网卡、双栈路由和 DNS，结束后自动核查清理：
+
+```powershell
+cargo test --locked --test real_recovery real_tun_start_probe_and_cleanup -- --ignored --exact --nocapture
+cargo test --locked --test m0_real_singbox real_wintun_crash_cleans_adapter_routes_dns_and_process -- --ignored --exact --nocapture
+```
+
 ## 会话与配置
 
 - 启动、断开和恢复检查串行执行。取消期间若助手已开始启动，下一次连接会等待旧会话停止并核查清理结果。
 - 更新配置时，运行中的会话继续使用原修订和原节点列表。配置页显示已保存的版本，断开后下次连接使用新版本。回退后再次更新会分配新的修订号。
-- 快照复用内存中的摘要。启动时仍从加密文件读取原文，由助手复核摘要并独立检查。日志仅记录固定消息、计数、修订号和错误类型，内核原始输出不会写入导出摘要。
+- 快照复用内存中的摘要。启动时仍从加密文件读取原文，由助手复核摘要并独立检查。日志记录固定消息、计数、修订号、错误类型及经脱敏的内核输出；URL、凭据、地址和节点标签不会以原文进入导出摘要。

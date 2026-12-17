@@ -4,18 +4,27 @@ use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
 
-/// Encrypt bytes bound to the current Windows user via DPAPI (`CryptProtectData`).
-pub fn protect_current_user(plaintext: &[u8]) -> Result<Vec<u8>, AppError> {
+const DPAPI_ENTROPY: &[u8] = b"Chengliu.Windows10.ProfileSecrets.v1";
+
+fn entropy_blob() -> CRYPT_INTEGER_BLOB {
+    CRYPT_INTEGER_BLOB {
+        cbData: DPAPI_ENTROPY.len() as u32,
+        pbData: DPAPI_ENTROPY.as_ptr() as *mut u8,
+    }
+}
+
+fn protect_data(plaintext: &[u8], use_entropy: bool) -> Result<Vec<u8>, AppError> {
     unsafe {
         let input = CRYPT_INTEGER_BLOB {
             cbData: plaintext.len() as u32,
             pbData: plaintext.as_ptr() as *mut u8,
         };
+        let entropy = entropy_blob();
         let mut output = CRYPT_INTEGER_BLOB::default();
         CryptProtectData(
             &input,
             None,
-            None,
+            use_entropy.then_some(&entropy),
             None,
             None,
             CRYPTPROTECT_UI_FORBIDDEN,
@@ -36,18 +45,18 @@ pub fn protect_current_user(plaintext: &[u8]) -> Result<Vec<u8>, AppError> {
     }
 }
 
-/// Decrypt bytes previously protected by `protect_current_user`.
-pub fn unprotect_current_user(ciphertext: &[u8]) -> Result<Vec<u8>, AppError> {
+fn unprotect_data(ciphertext: &[u8], use_entropy: bool) -> Result<Vec<u8>, AppError> {
     unsafe {
         let input = CRYPT_INTEGER_BLOB {
             cbData: ciphertext.len() as u32,
             pbData: ciphertext.as_ptr() as *mut u8,
         };
+        let entropy = entropy_blob();
         let mut output = CRYPT_INTEGER_BLOB::default();
         CryptUnprotectData(
             &input,
             None,
-            None,
+            use_entropy.then_some(&entropy),
             None,
             None,
             CRYPTPROTECT_UI_FORBIDDEN,
@@ -68,9 +77,60 @@ pub fn unprotect_current_user(ciphertext: &[u8]) -> Result<Vec<u8>, AppError> {
     }
 }
 
+/// Encrypt bytes bound to the current Windows user and the application domain.
+pub fn protect_current_user(plaintext: &[u8]) -> Result<Vec<u8>, AppError> {
+    protect_data(plaintext, true)
+}
+
+/// Decrypt current and legacy per-user DPAPI payloads.
+pub fn unprotect_current_user(ciphertext: &[u8]) -> Result<Vec<u8>, AppError> {
+    unprotect_data(ciphertext, true).or_else(|_| unprotect_data(ciphertext, false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unprotect_without_entropy(ciphertext: &[u8]) -> windows::core::Result<Vec<u8>> {
+        unsafe {
+            let input = CRYPT_INTEGER_BLOB {
+                cbData: ciphertext.len() as u32,
+                pbData: ciphertext.as_ptr() as *mut u8,
+            };
+            let mut output = CRYPT_INTEGER_BLOB::default();
+            CryptUnprotectData(
+                &input,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )?;
+            let result = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+            let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
+            Ok(result)
+        }
+    }
+
+    #[test]
+    fn new_encryption_uses_domain_entropy() {
+        let encrypted = protect_current_user(b"domain-separated").unwrap();
+        assert!(unprotect_without_entropy(&encrypted).is_err());
+        assert_eq!(
+            unprotect_current_user(&encrypted).unwrap(),
+            b"domain-separated"
+        );
+    }
+
+    #[test]
+    fn legacy_dpapi_without_entropy_still_decrypts() {
+        let encrypted = protect_data(b"legacy-profile", false).unwrap();
+        assert_eq!(
+            unprotect_current_user(&encrypted).unwrap(),
+            b"legacy-profile"
+        );
+    }
 
     #[test]
     fn dpapi_round_trip_protects_secrets() {

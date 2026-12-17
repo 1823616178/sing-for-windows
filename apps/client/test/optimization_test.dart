@@ -226,6 +226,9 @@ void main() {
     expect(find.textContaining('中心推荐 ·'), findsOneWidget);
     await press(t, find.byTooltip('仅导入此服务器 · 香港中心'));
     expect(find.textContaining('单服务器配置 · hk'), findsOneWidget);
+    expect(b.requestedServer, 'hk');
+    expect(find.text('更新预览'), findsOneWidget);
+    expect(find.text('密码'), findsNothing);
     await press(
       t,
       find.descendant(of: find.byType(Dialog), matching: find.byTooltip('关闭')),

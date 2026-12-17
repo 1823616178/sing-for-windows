@@ -4,6 +4,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
+import 'cap_cat.dart';
 import 'import_dialogs.dart';
 import 'orbit_ui.dart';
 import 'portal_login.dart';
@@ -220,7 +221,10 @@ class _BrandColumn extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 18),
+        const Align(
+          alignment: Alignment.center,
+          child: CapCat(size: 164),
+        ),
         Container(
           width: 40,
           height: 2,
@@ -311,6 +315,7 @@ class _CompactBrandHeader extends StatelessWidget {
                 ],
               ),
             ),
+            const CapCat(size: 78),
           ],
         ),
         if (snap.capabilities.canInstallCore && !snap.core.verified) ...[

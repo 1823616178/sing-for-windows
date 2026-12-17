@@ -39,6 +39,7 @@ impl AppService {
             )
         })?;
 
+        self.check_login_candidate(&inner, &staged.source_secret)?;
         let now = Utc::now().timestamp_millis();
         let core_version = current_manifest().version.to_string();
 
@@ -76,7 +77,7 @@ impl AppService {
             if staged.source_kind == ProfileSourceKind::SbmPortal
                 && !matches!(staged.source_secret, Some(SourceSecret::Portal(_)))
             {
-                self.ensure_portal_login(tid)?;
+                self.ensure_portal_login(&inner, tid)?;
             }
             if automatic {
                 trimmed_name.clone_from(&existing.name);
@@ -173,6 +174,9 @@ impl AppService {
         let summary = summary_for(rec, &staged.analyzed);
         let keep_good = rec.last_good_revision;
         self.store.save_index(&index)?;
+        if matches!(staged.source_secret, Some(SourceSecret::Portal(_))) {
+            inner.portal_profile_id = Some(profile_id.clone());
+        }
         inner.index = index;
         inner.staged.remove(&staged_id);
         inner.summaries.insert(profile_id.clone(), summary);
@@ -218,6 +222,16 @@ impl AppService {
             )
         })?;
 
+        if preview.source_kind == ProfileSourceKind::SbmPortal
+            && preview.target_profile_id.is_some()
+        {
+            return Err(AppError::new(
+                ErrorCode::ValidationFailed,
+                ErrorStage::Import,
+                "SBM 更新无法另存为新的登录配置",
+            ));
+        }
+        self.check_login_candidate(&inner, &preview.source_secret)?;
         let now = Utc::now().timestamp_millis();
         let pid = format!("prf-{}", Uuid::new_v4().simple());
         self.store.write_raw_config(&pid, 1, &preview.raw_bytes)?;
@@ -245,6 +259,9 @@ impl AppService {
             updated_at_ms: now,
         });
         self.store.save_index(&index)?;
+        if matches!(preview.source_secret, Some(SourceSecret::Portal(_))) {
+            inner.portal_profile_id = Some(pid.clone());
+        }
         inner.summaries.insert(
             pid.clone(),
             summary_for(index.profiles.last().unwrap(), &preview.analyzed),
@@ -522,6 +539,9 @@ impl AppService {
         self.store.save_index(&index)?;
         inner.index = index;
         inner.summaries.remove(&profile_id);
+        if inner.portal_profile_id.as_ref() == Some(&profile_id) {
+            inner.portal_profile_id = None;
+        }
         self.store.delete_profile_files(&profile_id);
         recompute_prerequisites(&mut inner);
         drop(inner);

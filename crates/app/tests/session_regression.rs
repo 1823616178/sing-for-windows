@@ -36,6 +36,26 @@ async fn probe_validates_live_members_and_rejects_old_sessions() {
 }
 
 #[tokio::test]
+async fn core_and_portal_failures_are_written_to_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rt, _id) = prepare_probe(&dir).await;
+    svc.prepare_core_offline(dir.path().join("missing.zip").to_string_lossy().into_owned())
+        .await
+        .unwrap_err();
+    assert!(svc
+        .get_snapshot()
+        .logs
+        .iter()
+        .any(|entry| entry.message.contains("内核准备失败")));
+    svc.sync_portal_config("missing", 1).await.unwrap_err();
+    assert!(svc
+        .get_snapshot()
+        .logs
+        .iter()
+        .any(|entry| entry.message.contains("门户同步失败")));
+}
+
+#[tokio::test]
 async fn hysteria2_appears_in_selector_and_validates() {
     let mut config: serde_json::Value = serde_json::from_str(VALID_MINIMAL).unwrap();
     config["outbounds"][1] = serde_json::json!({

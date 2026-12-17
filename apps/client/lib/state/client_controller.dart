@@ -851,6 +851,17 @@ class ClientController extends StateNotifier<ClientUiState> {
     routing: routing,
   );
 
+  Future<void> discardPortalLogin(String candidateId) async {
+    try {
+      await _backend.discardPortalLogin(candidateId);
+    } on ClientError catch (e) {
+      if (mounted) showToast(e.userMessage);
+    }
+  }
+
+  Future<ImportPreview> previewPortalScope(String profileId, String? server) =>
+      _backend.previewPortalScope(profileId, server);
+
   Future<ImportPreview> previewPortalRouting(
     String profileId, {
     String? routing,
@@ -1057,7 +1068,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     state = state.copyWith(
       downloadingUpdate: true,
       updateProgress: () =>
-          const ProgressBannerState(label: '正在连接 CNB 下载新版本 MSI 安装包…'),
+          const ProgressBannerState(label: '正在连接 GitHub 下载新版本 MSI 安装包…'),
     );
     try {
       final info = await _backend.downloadAppUpdate();

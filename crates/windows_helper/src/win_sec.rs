@@ -4,7 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, FreeLibrary, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LUID, LocalFree,
+    CloseHandle, FreeLibrary, LocalFree, ERROR_SUCCESS, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LUID,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -13,35 +13,38 @@ use windows::Win32::Security::Authorization::{
 use windows::Win32::Security::{
     AclSizeInformation, AdjustTokenPrivileges, CreateWellKnownSid, GetAce, GetAclInformation,
     GetSecurityDescriptorDacl, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
-    IsWellKnownSid, LookupPrivilegeValueW, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES,
-    TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenIntegrityLevel, TokenUser,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid,
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
-    LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
-    SE_PRIVILEGE_ENABLED, SE_TAKE_OWNERSHIP_NAME, WELL_KNOWN_SID_TYPE,
+    IsWellKnownSid, LookupPrivilegeValueW, RevertToSelf, TokenElevation, TokenIntegrityLevel,
+    TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, LUID_AND_ATTRIBUTES,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, SE_PRIVILEGE_ENABLED, SE_TAKE_OWNERSHIP_NAME, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
+    WELL_KNOWN_SID_TYPE,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_APPEND_DATA, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE, GetFileAttributesW,
+    GetFileAttributesW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE,
     INVALID_FILE_ATTRIBUTES, PIPE_ACCESS_DUPLEX,
 };
-use windows::Win32::System::Console::{CTRL_BREAK_EVENT, SetConsoleCtrlHandler};
+use windows::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT};
 use windows::Win32::System::LibraryLoader::{
-    FindResourceW, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
-    LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadResource, LockResource,
-    SetDefaultDllDirectories, SetDllDirectoryW, SizeofResource,
+    FindResourceW, LoadLibraryExW, LoadResource, LockResource, SetDefaultDllDirectories,
+    SetDllDirectoryW, SizeofResource, LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
+    LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows::Win32::System::Pipes::{
-    CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeClientSessionId, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeClientSessionId,
+    ImpersonateNamedPipeClient, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_WAIT,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
-    PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcess, OpenProcessToken,
+    OpenThreadToken, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 const RT_RCDATA: PCWSTR = PCWSTR(10u16 as _);
@@ -58,6 +61,27 @@ pub const TUN_SERVICE_SDDL: &str =
 /// Protected DACL for the single-instance TUN Windows Service Named Pipe:
 /// allows only SYSTEM, Built-in Administrators, and local Interactive Users (IU).
 pub const TUN_SERVICE_PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn RtlGetVersion(version: *mut OSVERSIONINFOW) -> i32;
+}
+
+pub fn ensure_supported_windows10() -> Result<(), AppError> {
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    let status = unsafe { RtlGetVersion(&mut version) };
+    if status < 0 || version.dwMajorVersion < 10 {
+        return Err(AppError::new(
+            ErrorCode::ValidationFailed,
+            ErrorStage::Privilege,
+            "澄流仅支持 Windows 10 及更高版本（x64），已停止启动",
+        ));
+    }
+    Ok(())
+}
 
 pub fn to_wide_null(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
@@ -101,6 +125,55 @@ pub fn reject_reparse_points(path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+unsafe fn token_user_sid_string(token: HANDLE) -> Result<String, AppError> {
+    let mut needed = 0u32;
+    let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+    if needed == 0 {
+        return Err(AppError::new(
+            ErrorCode::IpcAuthFailed,
+            ErrorStage::Privilege,
+            "无法获取当前用户 SID 缓冲区大小",
+        ));
+    }
+
+    let mut buf = vec![0u8; needed as usize];
+    GetTokenInformation(
+        token,
+        TokenUser,
+        Some(buf.as_mut_ptr().cast()),
+        needed,
+        &mut needed,
+    )
+    .map_err(|_| {
+        AppError::new(
+            ErrorCode::IpcAuthFailed,
+            ErrorStage::Privilege,
+            "无法读取当前用户 SID",
+        )
+    })?;
+
+    let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
+    let mut sid_pwstr = PWSTR::null();
+    ConvertSidToStringSidW(token_user.User.Sid, &mut sid_pwstr).map_err(|_| {
+        AppError::new(
+            ErrorCode::IpcAuthFailed,
+            ErrorStage::Privilege,
+            "无法格式化当前用户 SID",
+        )
+    })?;
+
+    let sid_str = sid_pwstr.to_string().map_err(|_| {
+        let _ = LocalFree(Some(HLOCAL(sid_pwstr.0.cast())));
+        AppError::new(
+            ErrorCode::IpcAuthFailed,
+            ErrorStage::Privilege,
+            "用户 SID 编码无效",
+        )
+    })?;
+    let _ = LocalFree(Some(HLOCAL(sid_pwstr.0.cast())));
+    Ok(sid_str)
+}
+
 /// Return the Windows SID string (e.g. `S-1-5-21-...`) of the current process token user.
 pub fn current_user_sid_string() -> Result<String, AppError> {
     unsafe {
@@ -112,55 +185,42 @@ pub fn current_user_sid_string() -> Result<String, AppError> {
                 "无法查询当前进程用户令牌",
             )
         })?;
-
-        let mut needed = 0u32;
-        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
-        if needed == 0 {
-            let _ = CloseHandle(token);
-            return Err(AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "无法获取当前用户 SID 缓冲区大小",
-            ));
-        }
-
-        let mut buf = vec![0u8; needed as usize];
-        let res = GetTokenInformation(
-            token,
-            TokenUser,
-            Some(buf.as_mut_ptr().cast()),
-            needed,
-            &mut needed,
-        );
+        let result = token_user_sid_string(token);
         let _ = CloseHandle(token);
-        res.map_err(|_| {
-            AppError::new(
-                ErrorCode::IpcAuthFailed,
-                ErrorStage::Privilege,
-                "无法读取当前用户 SID",
-            )
-        })?;
+        result
+    }
+}
 
-        let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
-        let mut sid_pwstr = PWSTR::null();
-        ConvertSidToStringSidW(token_user.User.Sid, &mut sid_pwstr).map_err(|_| {
+pub(crate) fn named_pipe_client_user_sid(pipe_handle: HANDLE) -> Result<String, AppError> {
+    unsafe {
+        ImpersonateNamedPipeClient(pipe_handle).map_err(|_| {
             AppError::new(
                 ErrorCode::IpcAuthFailed,
                 ErrorStage::Privilege,
-                "无法格式化当前用户 SID",
+                "无法模拟管道客户端以核验用户身份",
             )
         })?;
-
-        let sid_str = sid_pwstr.to_string().map_err(|_| {
-            let _ = LocalFree(Some(HLOCAL(sid_pwstr.0.cast())));
+        let result = (|| {
+            let mut token = HANDLE::default();
+            OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token).map_err(|_| {
+                AppError::new(
+                    ErrorCode::IpcAuthFailed,
+                    ErrorStage::Privilege,
+                    "无法读取管道客户端用户令牌",
+                )
+            })?;
+            let result = token_user_sid_string(token);
+            let _ = CloseHandle(token);
+            result
+        })();
+        RevertToSelf().map_err(|_| {
             AppError::new(
                 ErrorCode::IpcAuthFailed,
                 ErrorStage::Privilege,
-                "用户 SID 编码无效",
+                "无法恢复服务进程身份",
             )
         })?;
-        let _ = LocalFree(Some(HLOCAL(sid_pwstr.0.cast())));
-        Ok(sid_str)
+        result
     }
 }
 
@@ -168,7 +228,9 @@ pub fn current_user_sid_string() -> Result<String, AppError> {
 fn validate_sid_syntax(sid: &str) -> Result<(), AppError> {
     let valid = sid.starts_with("S-1-")
         && sid.len() <= 128
-        && sid.chars().all(|c| c.is_ascii_digit() || c == 'S' || c == '-');
+        && sid
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == 'S' || c == '-');
     if !valid {
         return Err(AppError::new(
             ErrorCode::IpcAuthFailed,
@@ -186,10 +248,7 @@ pub fn build_restricted_pipe_sddl(owner_sid: &str) -> Result<String, AppError> {
 }
 
 /// Create a single-instance, local-only Named Pipe with an explicit restricted DACL.
-pub fn create_restricted_named_pipe(
-    pipe_name: &str,
-    owner_sid: &str,
-) -> Result<HANDLE, AppError> {
+pub fn create_restricted_named_pipe(pipe_name: &str, owner_sid: &str) -> Result<HANDLE, AppError> {
     let sddl = build_restricted_pipe_sddl(owner_sid)?;
     let sddl_wide = to_wide_null(OsStr::new(&sddl));
     let pipe_wide = to_wide_null(OsStr::new(pipe_name));
@@ -242,10 +301,7 @@ pub fn create_restricted_named_pipe(
 }
 
 /// Verify the connecting pipe client's PID and Windows logon session ID.
-pub fn verify_pipe_client(
-    pipe_handle: HANDLE,
-    expected_pid: Option<u32>,
-) -> Result<u32, AppError> {
+pub fn verify_pipe_client(pipe_handle: HANDLE, expected_pid: Option<u32>) -> Result<u32, AppError> {
     unsafe {
         let mut client_pid = 0u32;
         GetNamedPipeClientProcessId(pipe_handle, &mut client_pid).map_err(|_| {
@@ -396,7 +452,9 @@ impl ClientProcessHandle {
                     "无法读取对端进程镜像路径",
                 )
             })?;
-            Ok(PathBuf::from(String::from_utf16_lossy(&buf[..size as usize])))
+            Ok(PathBuf::from(String::from_utf16_lossy(
+                &buf[..size as usize],
+            )))
         }
     }
 
@@ -520,7 +578,7 @@ pub fn verify_service_pipe_client(
     allowed_client_exe: &Path,
     expected_self_sha256: Option<[u8; 32]>,
     allow_session_zero_for_tests: bool,
-) -> Result<u32, AppError> {
+) -> Result<(), AppError> {
     let (client_pid, client_session) = unsafe {
         let mut pid = 0u32;
         GetNamedPipeClientProcessId(pipe_handle, &mut pid).map_err(|_| {
@@ -590,7 +648,7 @@ pub fn verify_service_pipe_client(
         }
     }
 
-    Ok(client_pid)
+    Ok(())
 }
 
 /// Protected DACL for the elevated runtime directory under %ProgramData%:
@@ -679,8 +737,7 @@ impl OwnedWellKnownSid {
         let mut buf = [0u8; 68];
         let mut size = buf.len() as u32;
         let sid = PSID(buf.as_mut_ptr().cast());
-        CreateWellKnownSid(kind, None, Some(sid), &mut size)
-            .map_err(|_| protected_root_error())?;
+        CreateWellKnownSid(kind, None, Some(sid), &mut size).map_err(|_| protected_root_error())?;
         Ok(Self { buf })
     }
 
@@ -710,8 +767,13 @@ pub fn harden_protected_directory(path: &Path) -> Result<(), AppError> {
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut dacl_present = windows::core::BOOL::default();
         let mut dacl_defaulted = windows::core::BOOL::default();
-        GetSecurityDescriptorDacl(sd.as_raw(), &mut dacl_present, &mut dacl, &mut dacl_defaulted)
-            .map_err(|_| protected_root_error())?;
+        GetSecurityDescriptorDacl(
+            sd.as_raw(),
+            &mut dacl_present,
+            &mut dacl,
+            &mut dacl_defaulted,
+        )
+        .map_err(|_| protected_root_error())?;
 
         // Apply the protected DACL on its own. Combining it with an owner change makes
         // the whole call fail when ownership cannot be reassigned, which would leave a
@@ -834,6 +896,11 @@ mod tests {
         // A temp directory inherits a permissive ACL granting write access to
         // non-privileged principals, so verification must refuse it.
         assert!(verify_protected_directory(&path).is_err());
+    }
+
+    #[test]
+    fn windows_10_version_gate_accepts_supported_hosts() {
+        ensure_supported_windows10().unwrap();
     }
 
     #[test]

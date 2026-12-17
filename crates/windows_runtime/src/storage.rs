@@ -6,6 +6,8 @@ use chengliu_contract::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Write;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +48,69 @@ pub struct ProfileStore {
     root: PathBuf,
 }
 
+pub struct EphemeralHandoffFile {
+    path: PathBuf,
+    _file: Option<fs::File>,
+}
+
+impl EphemeralHandoffFile {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for EphemeralHandoffFile {
+    fn drop(&mut self) {
+        self._file.take();
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn handoff_storage_error() -> AppError {
+    AppError::new(
+        ErrorCode::Storage,
+        ErrorStage::Launch,
+        "无法安全清理或创建临时交接文件",
+    )
+}
+
+fn expected_handoff_name(name: &str) -> bool {
+    name.len() <= 128
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        && (name.starts_with("raw-") && name.ends_with(".json")
+            || name.starts_with("nonce-") && name.ends_with(".txt"))
+}
+
+fn cleanup_stale_handoff_files(root: &Path) -> Result<(), AppError> {
+    let dir = root.join("staging").join("handoff");
+    if !dir.exists() {
+        return Ok(());
+    }
+    chengliu_windows_helper::win_sec::reject_reparse_points(&dir)
+        .map_err(|_| handoff_storage_error())?;
+    let entries = fs::read_dir(&dir).map_err(|_| handoff_storage_error())?;
+    for entry in entries {
+        let entry = entry.map_err(|_| handoff_storage_error())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !expected_handoff_name(&name) || !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(lock) = fs::OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+        else {
+            continue;
+        };
+        drop(lock);
+        fs::remove_file(path).map_err(|_| handoff_storage_error())?;
+    }
+    Ok(())
+}
+
 fn portal_storage_error() -> AppError {
     AppError::new(
         ErrorCode::Storage,
@@ -63,6 +128,7 @@ impl ProfileStore {
                 "无法创建本地配置存储目录",
             )
         })?;
+        cleanup_stale_handoff_files(&root)?;
         Ok(Self { root })
     }
 
@@ -321,7 +387,10 @@ impl ProfileStore {
         &self,
         name: &str,
         bytes: &[u8],
-    ) -> Result<PathBuf, AppError> {
+    ) -> Result<EphemeralHandoffFile, AppError> {
+        if !expected_handoff_name(name) {
+            return Err(handoff_storage_error());
+        }
         let dir = self.staging_dir().join("handoff");
         fs::create_dir_all(&dir).map_err(|_| {
             AppError::new(
@@ -330,9 +399,25 @@ impl ProfileStore {
                 "无法创建临时交接目录",
             )
         })?;
+        chengliu_windows_helper::win_sec::reject_reparse_points(&dir)
+            .map_err(|_| handoff_storage_error())?;
         let path = dir.join(name);
-        atomic_write(&path, bytes)?;
-        Ok(path)
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(1)
+            .open(&path)
+            .map_err(|_| handoff_storage_error())?;
+        if let Err(error) = file.write_all(bytes).and_then(|_| file.flush()) {
+            drop(file);
+            let _ = fs::remove_file(path);
+            let _ = error;
+            return Err(handoff_storage_error());
+        }
+        Ok(EphemeralHandoffFile {
+            path,
+            _file: Some(file),
+        })
     }
 
     /// Remove a profile directory and prune old revisions outside `(current, last_good)`.
@@ -394,6 +479,27 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handoff_files_are_guarded_while_live_and_swept_when_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::new(dir.path().to_path_buf()).unwrap();
+        let live = store
+            .write_ephemeral_handoff_file("raw-live.json", b"secret")
+            .unwrap();
+        let live_path = dir.path().join("staging/handoff/raw-live.json");
+        let second = ProfileStore::new(dir.path().to_path_buf()).unwrap();
+        assert!(live_path.exists());
+        drop(live);
+        assert!(!live_path.exists());
+        let stale_path = dir.path().join("staging/handoff/raw-stale.json");
+        std::fs::write(&stale_path, b"secret").unwrap();
+        std::fs::write(dir.path().join("staging/handoff/nonce-stale.txt"), b"nonce").unwrap();
+        drop(ProfileStore::new(dir.path().to_path_buf()).unwrap());
+        drop(second);
+        assert!(!stale_path.exists());
+        assert!(!dir.path().join("staging/handoff/nonce-stale.txt").exists());
+    }
+
     #[test]
     fn replacement_failure_preserves_previous_index() {
         use std::os::windows::fs::OpenOptionsExt;

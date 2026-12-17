@@ -3,7 +3,7 @@ use chengliu_app::{AppConfig, AppService, WindowsKernelRuntime};
 use chengliu_contract::{AppError, ErrorCode, ErrorStage, LocalProxyRoutingMode, UserPreferences};
 use chengliu_core_dist::current_manifest;
 use chengliu_windows_runtime::elevation::locate_helper_exe;
-use chengliu_windows_runtime::{HelperLaunchMode, ProfileStore};
+use chengliu_windows_runtime::{ensure_supported_windows10, HelperLaunchMode, ProfileStore};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -54,6 +54,7 @@ fn init_service_internal(data_dir: Option<String>) -> Result<Arc<AppService>, St
     if let Some(svc) = SERVICE.get() {
         return Ok(Arc::clone(svc));
     }
+    ensure_supported_windows10().map_err(serialize_err)?;
     let root = data_dir
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
@@ -262,6 +263,22 @@ pub async fn preview_portal_login(
 ) -> Result<String, String> {
     let preview = get_service()?
         .preview_login_with_routing(base_url, user_name, password, profile_id, server, routing)
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&preview)
+}
+
+pub async fn discard_portal_login(candidate_id: String) -> Result<String, String> {
+    get_service()?.discard_portal_login(&candidate_id).await;
+    serialize_ok(&serde_json::json!({"ok": true}))
+}
+
+pub async fn preview_portal_scope(
+    profile_id: String,
+    server: Option<String>,
+) -> Result<String, String> {
+    let preview = get_service()?
+        .preview_portal_scope(profile_id, server)
         .await
         .map_err(serialize_err)?;
     serialize_ok(&preview)

@@ -4,6 +4,9 @@ param(
     [string]$OutputDir = '',
     [switch]$SkipBuild,
     [switch]$InstallWix,
+    [string]$Formats = 'Desktop',
+    [uri]$FeedRoot,
+    [switch]$InstallTools,
     [ValidatePattern('^$|^[A-Fa-f0-9]{40}$')]
     [string]$CertificateThumbprint = '',
     [string]$Culture = 'zh-CN',
@@ -36,6 +39,12 @@ if (!$PSBoundParameters.ContainsKey('CertificateThumbprint') -and (Test-Path -Li
         throw 'Failed to read local signing configuration.'
     }
 }
+. "$PSScriptRoot/InstallerFormats.ps1"
+$selected = @(Get-ChengliuFormats $Formats)
+if ('MSIX' -in $selected) {
+    Test-ChengliuMsixSigning $CertificateThumbprint $CertificateStore $FeedRoot
+}
+if ($FeedRoot -and 'MSIX' -notin $selected) { throw 'FeedRoot requires MSIX.' }
 $clientDir = Join-Path $root 'apps/client'
 $releaseDir = Join-Path $clientDir 'build/windows/x64/runner/Release'
 $installerDir = Join-Path $clientDir 'windows/installer'
@@ -64,7 +73,7 @@ if ([string]::IsNullOrWhiteSpace($OutputDir)) {
     $OutputDir = Join-Path $root 'dist'
 }
 
-Write-Host "==> Packaging Chengliu MSI v$displayVersion (MSI ProductVersion: $msiVersion)" -ForegroundColor Cyan
+Write-Host "==> Packaging Chengliu v$displayVersion ($($selected -join ', '))" -ForegroundColor Cyan
 
 if (-not $SkipBuild) {
     Write-Host '==> Building Rust release binaries (chengliu-windows-helper, chengliu-bridge)...'
@@ -117,6 +126,8 @@ New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 Get-ChildItem -LiteralPath $releaseDir | Where-Object {
     $_.Extension -notin @('.pdb', '.exp', '.lib')
 } | Copy-Item -Destination $stageDir -Recurse -Force
+
+& (Join-Path $PSScriptRoot 'Copy-VcRuntime.ps1') -Destination $stageDir
 
 $iconInStage = Join-Path $stageDir 'chengliu.ico'
 if (-not (Test-Path -LiteralPath $iconInStage)) {
@@ -214,13 +225,34 @@ if ($read -ne 8 -or ([BitConverter]::ToString($magic) -ne [BitConverter]::ToStri
 
 & (Join-Path $PSScriptRoot 'Test-MsiPayload.ps1') -MsiPath $msiPath -WixPath $wixCmd.Source -ExpectedDirectory $stageDir
 
-$sha256 = (Get-FileHash -LiteralPath $msiPath -Algorithm SHA256).Hash.ToLowerInvariant()
-$sumsPath = Join-Path $OutputDir 'SHA256SUMS.txt'
-$utf8NoBom = [Text.UTF8Encoding]::new($false)
-[IO.File]::WriteAllText($sumsPath, "$sha256  $msiName`n", $utf8NoBom)
-
-$sizeMb = [Math]::Round($msiItem.Length / 1MB, 2)
-Write-Host "==> MSI built successfully!" -ForegroundColor Green
-Write-Host "    File   : $msiPath ($sizeMb MB)"
-Write-Host "    SHA256 : $sha256"
-Write-Host "    Sums   : $sumsPath"
+$names = @($msiName)
+$launchers = @{
+    Version = $displayVersion
+    Directory = $OutputDir
+    Formats = $selected
+    CertificateThumbprint = $CertificateThumbprint
+    CertificateStore = $CertificateStore
+    InstallTools = $InstallTools
+}
+$executables = @(& "$PSScriptRoot/Build-SetupLaunchers.ps1" @launchers)
+foreach ($exe in $executables) {
+    if ($CertificateThumbprint) {
+        & $signScript -Path $exe -CertificateThumbprint $CertificateThumbprint -CertificateStore $CertificateStore
+    }
+    $stream = [IO.File]::OpenRead($exe)
+    try {
+        if ($stream.ReadByte() -ne 77 -or $stream.ReadByte() -ne 90 -or $stream.Length -lt 65536) {
+            throw "Invalid setup launcher $exe"
+        }
+    } finally { $stream.Dispose() }
+    $names += [IO.Path]::GetFileName($exe)
+}
+if ('MSIX' -in $selected) {
+    & "$PSScriptRoot/Build-AppInstaller.ps1" -StageDirectory $stageDir -ProductVersion $displayVersion -OutputDirectory $OutputDir -CertificateThumbprint $CertificateThumbprint -CertificateStore $CertificateStore -FeedRoot $FeedRoot
+    $names += "Chengliu-$displayVersion-x64.msix"
+    if ($FeedRoot) { $names += 'Chengliu.appinstaller' }
+}
+Write-ChengliuChecksums -Directory $OutputDir -Names $names
+$verified = @(Get-ChengliuReleaseFiles -Directory $OutputDir -Version $displayVersion)
+Write-Host "Verified release files:" -ForegroundColor Green
+$verified | ForEach-Object { Write-Host $_ }

@@ -10,4 +10,16 @@ pub use elevation::{
     try_connect_tun_service, HelperLaunchMode, LaunchedHelper,
 };
 pub use pipe_client::HelperPipeClient;
-pub use storage::{ProfileRevisionRecord, ProfileStore, StoredIndex, StoredProfileRecord};
+pub use chengliu_windows_helper::win_sec::ensure_supported_windows10;
+pub use storage::{
+    EphemeralHandoffFile, ProfileRevisionRecord, ProfileStore, StoredIndex, StoredProfileRecord,
+};
+
+/// Only a process with no Windows package identity can be updated by MSI.
+/// If Windows cannot identify the process, keep the installer disabled.
+pub fn supports_msi_update() -> bool {
+    use windows::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE;
+    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+    let mut length = 0;
+    unsafe { GetCurrentPackageFullName(&mut length, None) == APPMODEL_ERROR_NO_PACKAGE }
+}

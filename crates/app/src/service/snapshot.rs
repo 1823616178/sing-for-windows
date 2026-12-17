@@ -147,6 +147,7 @@ pub(super) fn build_snapshot(inner: &AppInner) -> AppSnapshot {
         reachability: ReachabilityState::Unchecked,
         core: inner.core.clone(),
         active_profile_id: inner.index.active_profile_id.clone(),
+        portal_profile_id: inner.portal_profile_id.clone(),
         profiles,
         running_profile,
         active_group: inner.active_group.clone(),

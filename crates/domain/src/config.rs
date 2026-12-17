@@ -282,6 +282,7 @@ pub fn analyze_config_bytes_with_trusted_origin(
                 }
             }
             if typ == "tun" {
+                validate_tun_parameters(obj, &fp)?;
                 if mixed_count > 0 {
                     blocking_issues.push(ValidationIssue {
                         field_path: format!("{fp}.type"),
@@ -1098,6 +1099,32 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_tun_parameters_before_starting_the_kernel() {
+        let base: Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/valid_minimal.json"))
+                .unwrap();
+        for (field, invalid) in [
+            ("mtu", Value::from(0)),
+            ("mtu", Value::from(70_000)),
+            ("stack", Value::from("invalid")),
+            ("auto_route", Value::from("true")),
+            ("strict_route", Value::from(0)),
+            ("address", serde_json::json!(["not-a-cidr"])),
+            ("address", serde_json::json!(["2001:db8::1/129"])),
+        ] {
+            let mut config = base.clone();
+            config["inbounds"][0][field] = invalid;
+            let err = analyze_config_bytes(config.to_string().as_bytes(), false).unwrap_err();
+            assert_eq!(err.code, ErrorCode::ValidationFailed, "field: {field}");
+            assert!(err
+                .field_path
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("inbounds[0]"));
+        }
+    }
+
+    #[test]
     fn materializes_windows_runtime_copy_cleanly() {
         let analyzed = analyze_config_bytes(STRUCTURE_ONLY.as_bytes(), false).unwrap();
         let mut rule_paths = BTreeMap::new();
@@ -1128,6 +1155,11 @@ mod tests {
         let parsed: Value = serde_json::from_str(&mat.json_text).unwrap();
         assert_eq!(parsed["inbounds"][0]["type"], "tun");
         assert_eq!(parsed["inbounds"][0]["stack"], "gvisor");
+        assert!(parsed["inbounds"][0]["address"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|address| address.as_str().is_some_and(|text| text.starts_with("fd"))));
         assert!(parsed["inbounds"][0].get("iproute2_table_index").is_none());
         assert!(parsed["inbounds"][0].get("auto_redirect").is_none());
         assert_eq!(parsed["route"]["rule_set"][0]["type"], "local");
@@ -1162,6 +1194,28 @@ mod tests {
         .unwrap();
         let explicit_parsed: Value = serde_json::from_str(&explicit_mat.json_text).unwrap();
         assert_eq!(explicit_parsed["inbounds"][0]["stack"], "system");
+
+        let mut logging = analyzed.clone();
+        logging.root["log"]["disabled"] = Value::Bool(true);
+        let logging_mat = materialize_runtime_config(
+            &logging,
+            &RuntimeMaterializePlan {
+                rule_local_paths: rule_paths.clone(),
+                cache_db_path: "C:\\ProgramData\\Chengliu\\cache\\p1-r1.db".to_string(),
+                clash_api_port: 19091,
+                clash_api_secret: "0123456789abcdef0123456789abcdef".to_string(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                local_proxy_port: 3067,
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let logging_parsed: Value = serde_json::from_str(&logging_mat.json_text).unwrap();
+        assert_eq!(logging_parsed["log"]["disabled"], false);
+        assert_eq!(logging.root["log"]["disabled"], true);
 
         // Local proxy mode (Global) replaces TUN with loopback mixed inbound and injects clash_mode rules.
         let local_mat = materialize_runtime_config(
@@ -1242,6 +1296,8 @@ mod tests {
         assert_eq!(parsed["inbounds"][0]["tag"], "mixed-in");
         assert_eq!(parsed["inbounds"][0]["interface_name"], "ChengliuTun");
         assert_eq!(parsed["inbounds"][0]["auto_route"], true);
+        assert_eq!(parsed["inbounds"][0]["strict_route"], true);
+        assert_eq!(parsed["inbounds"][0]["address"].as_array().unwrap().len(), 2);
         assert_eq!(parsed["route"]["auto_detect_interface"], true);
     }
 

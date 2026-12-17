@@ -1,4 +1,5 @@
 use regex::Regex;
+use std::net::Ipv6Addr;
 use std::sync::OnceLock;
 use url::Url;
 
@@ -36,6 +37,23 @@ fn ipv4_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b").unwrap())
 }
 
+fn ipv6_bracket_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\[([0-9a-f:.]+)\](?::\d{1,5})?").unwrap())
+}
+
+fn ipv6_candidate_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)(^|[^0-9a-f:.])([0-9a-f:.]*:[0-9a-f:.]*)").unwrap())
+}
+
+fn bare_host_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::\d{1,5})?\b").unwrap()
+    })
+}
+
 fn long_hex_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)\b[0-9a-f]{32,}\b").unwrap())
@@ -46,9 +64,57 @@ pub fn redact_text(input: &str) -> String {
     let s = url_regex().replace_all(input, "<redacted-url>");
     let s = secret_kv_regex().replace_all(&s, "$1<redacted-secret>");
     let s = uuid_regex().replace_all(&s, "<redacted-uuid>");
+    let s = ipv6_bracket_regex().replace_all(&s, |captures: &regex::Captures| {
+        if captures[1].parse::<Ipv6Addr>().is_ok() {
+            "<redacted-ip>".to_owned()
+        } else {
+            captures[0].to_owned()
+        }
+    });
+    let s = ipv6_candidate_regex().replace_all(&s, |captures: &regex::Captures| {
+        if captures[2].parse::<Ipv6Addr>().is_ok() {
+            format!("{}<redacted-ip>", &captures[1])
+        } else {
+            captures[0].to_owned()
+        }
+    });
     let s = ipv4_regex().replace_all(&s, "<redacted-ip>");
+    let s = bare_host_regex().replace_all(&s, |captures: &regex::Captures| {
+        const FILE_EXTENSIONS: &[&str] = &[
+            "db", "dll", "exe", "json", "lock", "log", "md", "msi", "srs", "toml", "txt",
+            "wxs", "yaml", "yml", "zip",
+        ];
+        let candidate = captures[0].to_ascii_lowercase();
+        if FILE_EXTENSIONS
+            .iter()
+            .any(|extension| candidate.ends_with(&format!(".{extension}")))
+        {
+            captures[0].to_owned()
+        } else {
+            "<redacted-host>".to_owned()
+        }
+    });
     let s = long_hex_regex().replace_all(&s, "<redacted-token>");
     s.into_owned()
+}
+
+fn kernel_tag_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\[([^\]\r\n]*)\]").unwrap())
+}
+
+/// Redact secrets and arbitrary log tags while retaining numeric timestamp prefixes.
+pub fn redact_kernel_text(input: &str) -> String {
+    let redacted = redact_text(input);
+    kernel_tag_regex()
+        .replace_all(&redacted, |captures: &regex::Captures| {
+            if captures[1].bytes().all(|byte| byte.is_ascii_digit()) {
+                captures[0].to_owned()
+            } else {
+                "[<redacted-tag>]".to_owned()
+            }
+        })
+        .into_owned()
 }
 
 /// Produce a display-safe summary of a URL (scheme + host only, stripping path/query/credentials).
@@ -83,6 +149,13 @@ mod tests {
         assert!(!clean.contains("550e8400"));
         assert!(!clean.contains("my-secret-pw"));
         assert!(!clean.contains("203.0.113.5"));
+    }
+
+    #[test]
+    fn redacts_ipv6_and_bare_hostnames_without_hiding_filenames() {
+        let clean = redact_text("dial 2001:db8::1 node.example.invalid:443 cache.db");
+        assert_eq!(clean, "dial <redacted-ip> <redacted-host> cache.db");
+        assert_eq!(redact_text("::ffff:192.0.2.1"), "<redacted-ip>");
     }
 
     #[test]

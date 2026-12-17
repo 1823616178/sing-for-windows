@@ -109,6 +109,19 @@ Future<String> previewPortalLogin({
   routing: routing,
 );
 
+Future<String> discardPortalLogin({required String candidateId}) =>
+    ChengliuRustLib.instance.api.crateApiDiscardPortalLogin(
+      candidateId: candidateId,
+    );
+
+Future<String> previewPortalScope({
+  required String profileId,
+  String? server,
+}) => ChengliuRustLib.instance.api.crateApiPreviewPortalScope(
+  profileId: profileId,
+  server: server,
+);
+
 Future<String> previewPortalRouting({
   required String profileId,
   String? routing,

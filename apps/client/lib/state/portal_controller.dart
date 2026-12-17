@@ -22,7 +22,7 @@ class PortalState {
   final String? message;
 }
 
-// Only changing accounts restarts polling. A background save also emits a revision event.
+// Keep logout available even when another profile pauses periodic sync.
 // Disposal also invalidates in-flight responses from a previous account.
 final portalProvider = StateNotifierProvider<PortalController, PortalState>((
   ref,
@@ -33,10 +33,18 @@ final portalProvider = StateNotifierProvider<PortalController, PortalState>((
   final revision = clientControllerProvider.select(
     (ui) => ui.snapshot.portalProfile?.revision,
   );
+  final poll = ref.watch(
+    clientControllerProvider.select(
+      (s) =>
+          s.snapshot.activeProfileId == null ||
+          s.snapshot.activeProfileId == id,
+    ),
+  );
   final controller = PortalController(
     ref.watch(clientBackendProvider),
     id,
     ref.read(revision),
+    poll: poll,
   );
   ref.listen(revision, (_, next) {
     if (next != null) controller.onRevision(next);
@@ -45,10 +53,11 @@ final portalProvider = StateNotifierProvider<PortalController, PortalState>((
 });
 
 class PortalController extends StateNotifier<PortalState> {
-  PortalController(this._backend, this._id, this._revision)
+  PortalController(this._backend, this._id, this._revision, {bool poll = true})
     : super(const PortalState()) {
     if (_id == null) return;
     unawaited(refresh());
+    if (!poll) return;
     _timer = Timer.periodic(const Duration(minutes: 15), (_) {
       if (!state.expired) unawaited(refresh());
     });

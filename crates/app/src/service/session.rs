@@ -470,7 +470,7 @@ impl AppService {
         let status = self.runtime.query_status(&sid).await?;
         {
             let mut inner = self.inner.lock().unwrap();
-            if status.alive && status.control_api_healthy {
+            if status.alive && status.control_api_healthy && status.network_healthy {
                 inner.coordinator.mark_control_api_recovered(&sid);
                 inner.control_api_healthy = true;
                 if let Some(node) = status.active_node {
@@ -480,6 +480,9 @@ impl AppService {
                     inner.active_routing_mode = Some(mode);
                 }
                 inner.system_proxy_active = status.system_proxy_active;
+            } else if status.alive {
+                inner.coordinator.mark_control_api_lost(&sid);
+                inner.control_api_healthy = false;
             }
         }
         self.emit_snapshot();

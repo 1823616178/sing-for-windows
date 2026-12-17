@@ -24,7 +24,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $remoteRef = $parts[2]
 
     # Only trigger auto-packaging on newly pushed version tags (`refs/tags/v*`), never on normal branch pushes or deletions.
-    if ($localSha -ne $zeroSha -and $remoteRef -match '^refs/tags/(v\d+\.\d+\.\d+.*)$') {
+    if ($localSha -ne $zeroSha -and $remoteRef -match '^refs/tags/(v\d+\.\d+\.\d+)$') {
         $pushedTags.Add(@{
             Tag       = $Matches[1]
             LocalRef  = $localRef
@@ -38,50 +38,24 @@ if ($pushedTags.Count -eq 0) {
     exit 0
 }
 
-$repoSlug = ''
-if ($RemoteUrl -match 'cnb\.cool[:/]([^/]+/[^/.]+?)(?:\.git)?/?$') {
-    $repoSlug = $Matches[1]
-}
-if ([string]::IsNullOrWhiteSpace($repoSlug)) {
-    Write-Host "[pre-push] Remote '$RemoteUrl' is not a CNB repository; skipping CNB MSI auto-release."
+if ($RemoteUrl -notmatch '^(https://github\.com/|git@github\.com:)1823616178/sing-for-windows(?:\.git)?/?$') {
     exit 0
 }
 
-$root = Split-Path -Parent $PSScriptRoot
 $env:CHENGLIU_AUTO_MSI_ACTIVE = '1'
-
 foreach ($entry in $pushedTags) {
     $tag = $entry.Tag
-    $ver = $tag.TrimStart('v', 'V')
-    Write-Host "==> [auto-msi] Detected version tag push '$tag' to CNB ($repoSlug)." -ForegroundColor Cyan
-    Write-Host "==> [auto-msi] Building Windows MSI locally before publishing..." -ForegroundColor Cyan
-
-    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'Build-MsiInstaller.ps1') -Version $tag -InstallWix
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "[auto-msi] MSI packaging failed for $tag. Push aborted. (Use SKIP_AUTO_MSI=1 or --no-verify to skip.)"
-        exit $LASTEXITCODE
+    $commit = git rev-parse --verify "$($entry.LocalSha)^{commit}"
+    if ($LASTEXITCODE -ne 0 -or $commit -ne (git rev-parse HEAD) -or (git status --porcelain)) {
+        throw "Only release a tag from a clean checkout of its commit: $tag"
     }
-
-    # Push the tag ref first (with --no-verify) so CNB has the commit/tag before Release creation.
-    Write-Host "==> [auto-msi] Pushing tag '$tag' to $RemoteName..." -ForegroundColor Cyan
+    if ($entry.LocalRef -cne $entry.RemoteRef) { throw "Tag names must match: $tag" }
+    $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages.version | Sort-Object -Unique
+    if ($LASTEXITCODE -ne 0 -or "v$version" -cne $tag) { throw "Version mismatch: $tag" }
+    & pwsh -NoProfile -File "$PSScriptRoot/Build-MsiInstaller.ps1" -Version $tag -InstallWix -InstallTools
+    if ($LASTEXITCODE -ne 0) { throw "Windows packaging failed for $tag." }
     & git push --no-verify $RemoteName "$($entry.LocalRef):$($entry.RemoteRef)"
-    if ($LASTEXITCODE -ne 0) {
-        exit $LASTEXITCODE
-    }
-
-    $msiFile = Join-Path $root "dist/Chengliu-$ver-x64.msi"
-    $sumsFile = Join-Path $root 'dist/SHA256SUMS.txt'
-    $pubParams = @{
-        Tag             = $tag
-        RepoSlug        = $repoSlug
-        TargetCommitish = $entry.LocalSha
-        Files           = @($msiFile, $sumsFile)
-    }
-    if ($tag -match '-') {
-        $pubParams['Prerelease'] = $true
-    }
-    Write-Host "==> [auto-msi] Uploading MSI and SHA256SUMS.txt to CNB Releases..." -ForegroundColor Cyan
-    & (Join-Path $PSScriptRoot 'Publish-CnbRelease.ps1') @pubParams
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & "$PSScriptRoot/Publish-GitHubRelease.ps1" -Tag $tag
 }
-
 exit 0

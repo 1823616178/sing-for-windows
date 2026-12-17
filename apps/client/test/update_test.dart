@@ -28,7 +28,7 @@ void main() {
       // Startup auto-check runs once when autoCheckUpdates is enabled.
       expect(backend.updateCheckCount, 1);
 
-      // Prepare a newer release from CNB and trigger manual check in Settings.
+      // Prepare a newer release from GitHub and trigger manual check in Settings.
       backend.nextUpdateResult = AppUpdateInfo(
         currentVersion: '0.2.0',
         status: UpdateCheckStatus.updateAvailable,
@@ -39,10 +39,10 @@ void main() {
         releaseNotes: '### 新特性\n- 自动更新检测与 MSI 升级支持',
         publishedAt: '2026-12-16T08:00:00Z',
         releasePageUrl:
-            'https://cnb.cool/kakusun/sing-box-windows/-/releases/tag/v0.3.0',
+            'https://github.com/1823616178/sing-for-windows/releases/tag/v0.3.0',
         assetName: 'Chengliu-0.3.0-x64.msi',
         assetDownloadUrl:
-            'https://cnb.cool/kakusun/sing-box-windows/-/releases/download/v0.3.0/Chengliu-0.3.0-x64.msi',
+            'https://github.com/1823616178/sing-for-windows/releases/download/v0.3.0/Chengliu-0.3.0-x64.msi',
         assetSizeBytes: 24 * 1024 * 1024,
         assetSha256: '1234567890abcdef' * 4,
         message: '发现新版本 v0.3.0，可下载 MSI 安装包升级',
@@ -110,7 +110,7 @@ void main() {
     expect(backend.updateCheckCount, 0);
   });
 
-  testWidgets('Manual update button shows CNB releases modal and opens page', (
+  testWidgets('Manual update button shows GitHub releases modal and opens page', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1080, 740);
@@ -140,7 +140,7 @@ void main() {
 
     expect(
       find.text(
-        '手动更新请自行前往 https://cnb.cool/kakusun/sing-box-windows/-/releases 下载对应的版本',
+        '手动更新请自行前往 https://github.com/1823616178/sing-for-windows/releases 下载对应的版本',
       ),
       findsOneWidget,
     );

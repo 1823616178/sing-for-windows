@@ -3,8 +3,10 @@ param(
     [string]$Version = '',
     [ValidateSet('patch', 'minor', 'major')]
     [string]$Bump = 'patch',
-    [string]$Remote = 'origin',
+    [string]$Remote = 'github',
     [string]$Notes = '',
+    [string]$Formats = 'Desktop',
+    [uri]$FeedRoot,
     [switch]$SkipTests,
     [switch]$DryRun,
     [ValidatePattern('^$|^[A-Fa-f0-9]{40}$')]
@@ -15,6 +17,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. "$PSScriptRoot/InstallerFormats.ps1"
+$selected = @(Get-ChengliuFormats $Formats)
+if ($FeedRoot -and 'MSIX' -notin $selected) { throw 'FeedRoot requires MSIX.' }
 
 function Add-PathIfExists([string]$Dir) {
     if ($Dir -and (Test-Path -LiteralPath $Dir)) {
@@ -90,11 +95,18 @@ try {
     Write-Host "==> Preparing release $tag (current: v$currentVer, pubspec build: +$nextBuild)" -ForegroundColor Cyan
     if ($DryRun) {
         Write-Host "[DryRun] $currentVer -> $nextVer (+$nextBuild) | $branch -> $Remote | $tag"
-        Write-Host "计划执行版本同步、测试、MSI 打包与助手校验、提交、推送、发布和 CNB latest 核验。"
-        Write-Host "预计产物 dist/Chengliu-$nextVer-x64.msi 和 dist/SHA256SUMS.txt。本次未修改或发布任何文件。"
+        Write-Host "计划执行版本同步、测试、所选格式打包与助手校验、提交、推送、发布和 GitHub latest 核验。"
+        Write-Host "预计生成 $($selected -join '、') 和 SHA256SUMS.txt。本次未修改或发布任何文件。"
         return
     }
 
+    if ('MSIX' -in $selected) {
+        Test-ChengliuMsixSigning $CertificateThumbprint $CertificateStore $FeedRoot
+    }
+    $remoteUrl = git remote get-url --push $Remote
+    if ($LASTEXITCODE -ne 0 -or $remoteUrl -notmatch '^(https://github\.com/|git@github\.com:)1823616178/sing-for-windows(?:\.git)?/?$') {
+        throw 'Select the GitHub remote for 1823616178/sing-for-windows with -Remote.'
+    }
     $remoteTag = git ls-remote --tags --refs $Remote "refs/tags/$tag"
     if ($LASTEXITCODE -ne 0) { throw "无法查询远端 $Remote 的版本标签。" }
     if ($remoteTag) { throw "远端已存在 $tag，请使用新版本号。" }
@@ -143,13 +155,18 @@ try {
     }
 
     # 3. Build Release & MSI installer BEFORE creating commit/tag so build failures never pollute git history.
-    Write-Host "==> Building Windows MSI for $tag..." -ForegroundColor Cyan
+    Write-Host "==> Building Windows installers for $tag..." -ForegroundColor Cyan
     $buildArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Build-MsiInstaller.ps1'), '-Version', $nextVer, '-InstallWix')
+    $buildArgs += @('-Formats', ($selected -join ','), '-InstallTools')
+    if ($FeedRoot) { $buildArgs += @('-FeedRoot', $FeedRoot.AbsoluteUri) }
+    $buildArgs += @('-CertificateStore', $CertificateStore)
     if ($CertificateThumbprint) {
-        $buildArgs += @('-CertificateThumbprint', $CertificateThumbprint, '-CertificateStore', $CertificateStore)
+        $buildArgs += @('-CertificateThumbprint', $CertificateThumbprint)
     }
     & pwsh @buildArgs
-    if ($LASTEXITCODE -ne 0) { throw 'MSI build failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed.' }
+
+    $releaseFiles = @(Get-ChengliuReleaseFiles -Directory "$root/dist" -Version $nextVer)
 
     # 4. Commit version bump & create tag.
     git add Cargo.toml Cargo.lock apps/client/pubspec.yaml
@@ -162,22 +179,14 @@ try {
 
     # 5. Push branch and tag (--no-verify avoids double MSI build by pre-push hook).
     Write-Host "==> Pushing $branch and $tag to $Remote..." -ForegroundColor Cyan
-    git push --no-verify $Remote $branch $tag
+    git push --atomic --no-verify $Remote $branch $tag
     if ($LASTEXITCODE -ne 0) { throw 'git push failed.' }
 
-    # 6. Publish MSI & SHA256SUMS.txt to CNB Releases (auto-uses stored Git credential).
-    $pubParams = @{
-        Tag   = $tag
-        Files = @("dist/Chengliu-$nextVer-x64.msi", 'dist/SHA256SUMS.txt')
-    }
-    if (-not [string]::IsNullOrWhiteSpace($Notes)) {
-        $pubParams['Body'] = $Notes
-    }
-    & (Join-Path $PSScriptRoot 'Publish-CnbRelease.ps1') @pubParams
-    & (Join-Path $PSScriptRoot 'Test-CnbRelease.ps1') -Tag $tag
+    # 6. Publish every verified installer and the checksum list.
+    & "$PSScriptRoot/Publish-GitHubRelease.ps1" -Tag $tag -Body $Notes
 
     Write-Host "==> Release $tag completed successfully!" -ForegroundColor Green
-    Write-Host "    $root\dist\Chengliu-$nextVer-x64.msi"
+    $releaseFiles | ForEach-Object { Write-Host "    $_" }
 } finally {
     Pop-Location
 }

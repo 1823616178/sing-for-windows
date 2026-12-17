@@ -19,7 +19,7 @@ impl AppService {
         }
         // Hold the permit across the spawned task, including cleanup of a late start.
         let permit = self.lifecycle.clone().lock_owned().await;
-        let (op_id, start_args) = {
+        let (op_id, start_args, handoff) = {
             let mut inner = self.inner.lock().unwrap();
             recompute_prerequisites(&mut inner);
 
@@ -49,7 +49,7 @@ impl AppService {
                         return Err(err);
                     }
                 };
-            (op_id, args)
+            (op_id, args.0, args.1)
         };
 
         let service_ready = self.runtime.tun_service_installed_async().await;
@@ -69,7 +69,7 @@ impl AppService {
         let op_clone = op_id.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            svc.execute_connect_flow(op_clone, start_args).await;
+            svc.execute_connect_flow(op_clone, start_args, handoff).await;
         });
 
         Ok(op_id)
@@ -81,7 +81,7 @@ impl AppService {
         profile_id: String,
         expected_revision: u64,
         new_sid: String,
-    ) -> Result<StartSessionArgs, AppError> {
+    ) -> Result<(StartSessionArgs, EphemeralHandoffFile), AppError> {
         let rec = inner
             .index
             .profiles
@@ -127,15 +127,15 @@ impl AppService {
 
         let raw_bytes = self.store.read_raw_config(&profile_id, expected_revision)?;
 
-        let handoff_path = self
+        let handoff = self
             .store
             .write_ephemeral_handoff_file(&format!("raw-{new_sid}.json"), &raw_bytes)?;
+        let handoff_path = handoff.path().to_path_buf();
 
         let mut staged_rules = Vec::with_capacity(rev_rec.rule_hashes.len());
         for rh in &rev_rec.rule_hashes {
             let p = self.store.staged_rule_path(&rh.sha256);
             if !p.is_file() {
-                let _ = fs::remove_file(&handoff_path);
                 return Err(AppError::new(
                     ErrorCode::RuleSetPartialFailure,
                     ErrorStage::RuleStage,
@@ -169,7 +169,7 @@ impl AppService {
         } else {
             inner.preferences.local_proxy_port
         };
-        Ok(StartSessionArgs {
+        Ok((StartSessionArgs {
             session_id: new_sid,
             profile_id,
             revision: expected_revision,
@@ -190,11 +190,15 @@ impl AppService {
             ),
             test_no_tun: self.cfg.test_no_tun,
             staged_core,
-        })
+        }, handoff))
     }
 
-    async fn execute_connect_flow(self: &Arc<Self>, op_id: String, args: StartSessionArgs) {
-        let handoff_path = args.raw_config_path.clone();
+    async fn execute_connect_flow(
+        self: &Arc<Self>,
+        op_id: String,
+        args: StartSessionArgs,
+        handoff: EphemeralHandoffFile,
+    ) {
         let sid = args.session_id.clone();
         let profile_id = args.profile_id.clone();
         let revision = args.revision;
@@ -205,7 +209,7 @@ impl AppService {
             {
                 let mut inner = self.inner.lock().unwrap();
                 if inner.coordinator.advance_to_elevation(&op_id).is_err() {
-                    let _ = fs::remove_file(&handoff_path);
+                    drop(handoff);
                     return;
                 }
             }
@@ -228,8 +232,7 @@ impl AppService {
         });
         let start_res = self.runtime.start_session(args, ready).await;
 
-        // Promptly remove temporary handoff raw config file!
-        let _ = fs::remove_file(&handoff_path);
+        drop(handoff);
 
         match start_res {
             Ok(started) => {

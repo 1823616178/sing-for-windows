@@ -37,6 +37,16 @@ try {
     }
     & (Join-Path $PSScriptRoot 'Set-HelperDigest.ps1') -BundleDirectory $work -VerifyOnly
     $decompiled = Get-Content -LiteralPath (Join-Path $work 'verify.wxs') -Raw
+    & (Join-Path $PSScriptRoot 'Test-WindowsBaseline.ps1') -Source (Join-Path $work 'verify.wxs') -MsiPath $msi
+    [xml]$authoring = $decompiled
+    foreach ($dll in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll') {
+        $entry = $authoring.SelectSingleNode("//*[local-name()='File' and @Name='$dll']")
+        if (!$entry) { throw "MSI 缺少运行库 $dll" }
+        $actual = Get-FileHash -LiteralPath (Join-Path $extracted "File/$($entry.Id)") -Algorithm SHA256
+        if ($ExpectedDirectory -and $actual.Hash -ne (Get-FileHash -LiteralPath (Join-Path $ExpectedDirectory $dll) -Algorithm SHA256).Hash) {
+            throw "MSI 运行库摘要不匹配 $dll"
+        }
+    }
     foreach ($marker in @('ChengliuTunService', '--service', '--configure-service-acl')) {
         if ($decompiled -notlike "*$marker*") {
             throw "MSI 中缺少预期的按需 TUN 服务定义标记：$marker"

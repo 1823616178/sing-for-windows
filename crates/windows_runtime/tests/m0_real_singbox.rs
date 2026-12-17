@@ -6,6 +6,7 @@ use chengliu_core_dist::{
     download_official_zip, run_kernel_check, verify_and_extract_zip, SING_BOX_1_14_9_WINDOWS_AMD64,
 };
 use chengliu_domain::{analyze_config_bytes, materialize_runtime_config, RuntimeMaterializePlan};
+use chengliu_windows_helper::win_net::{capture_network_baseline, verify_network_restored};
 use chengliu_windows_runtime::{launch_helper, HelperLaunchMode, ProfileStore};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -14,24 +15,9 @@ use std::time::Duration;
 const VALID_MINIMAL: &str = include_str!("../../../tests/fixtures/valid_minimal.json");
 const STRUCTURE_ONLY: &str = include_str!("../../../docs/examples/structure-only.json");
 
-fn helper_binary_path() -> PathBuf {
-    let ws_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    let exe = ws_root
-        .join("target")
-        .join("debug")
-        .join("chengliu-helper.exe");
-    assert!(
-        exe.is_file(),
-        "chengliu-helper.exe must be built first (cargo build -p chengliu-windows-helper): {}",
-        exe.display()
-    );
-    exe
-}
+#[path = "../../../tests/helper_binary.rs"]
+mod helper_binary;
+use helper_binary::helper_binary_path;
 
 async fn ensure_cached_official_zip() -> PathBuf {
     let cache_dir = std::env::temp_dir().join("chengliu-m0-official-cache");
@@ -489,6 +475,117 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
     drop(local_helper);
     assert!(!is_pid_running(local_pid));
     assert!(!protected_root.join("recovery.json").exists());
+}
+
+#[tokio::test]
+#[ignore = "requires elevation; forcibly disconnects a real Wintun session"]
+async fn real_wintun_crash_cleans_adapter_routes_dns_and_process() {
+    let official_zip = ensure_cached_official_zip().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ProfileStore::new(tmp.path().join("user-store")).unwrap();
+    let protected_root = tmp.path().join("protected-root");
+    let mode = HelperLaunchMode::DirectForTests {
+        helper_exe: helper_binary_path(),
+        protected_root: protected_root.clone(),
+    };
+    let mut install_helper = launch_helper(&mode, &store, "m0-tun-install").unwrap();
+    let installed = install_helper
+        .client
+        .send_request(&HelperRequest::InstallCore {
+            zip_path: official_zip.to_string_lossy().into_owned(),
+            expected_zip_sha256: SING_BOX_1_14_9_WINDOWS_AMD64.zip_sha256.to_string(),
+            expected_version: "1.14.9".to_string(),
+            expected_arch: "amd64".to_string(),
+        })
+        .unwrap();
+    assert!(matches!(installed, HelperResponse::CoreInstalled { .. }));
+    drop(install_helper);
+
+    let mut config: serde_json::Value = serde_json::from_str(VALID_MINIMAL).unwrap();
+    config["inbounds"] = serde_json::json!([{
+        "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 19097
+    }]);
+    let raw_config = serde_json::to_vec(&config).unwrap();
+    let raw_cfg_path = tmp.path().join("valid_minimal.json");
+    std::fs::write(&raw_cfg_path, &raw_config).unwrap();
+    let baseline = capture_network_baseline().unwrap();
+    let sid = "m0-real-tun-crash";
+    let mut run_helper = launch_helper(&mode, &store, sid).unwrap();
+    let started = run_helper
+        .client
+        .send_request(&HelperRequest::StartSession {
+            session_id: sid.to_string(),
+            profile_id: "prf-test".to_string(),
+            revision: 1,
+            core_version: "1.14.9".to_string(),
+            raw_config_path: raw_cfg_path.to_string_lossy().into_owned(),
+            raw_config_sha256: hex::encode(Sha256::digest(&raw_config)),
+            staged_rules: Vec::new(),
+            preferred_node: None,
+            proxy_mode: ProxyMode::Tun,
+            routing_mode: LocalProxyRoutingMode::Rule,
+            local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
+            auto_set_system_proxy: false,
+            bypass_local_addresses: true,
+            trusted_rule_origin: None,
+            test_no_tun: false,
+        })
+        .unwrap();
+    let (kernel_pid, adapter_name) = match started {
+        HelperResponse::SessionStarted {
+            kernel_pid,
+            adapter_name,
+            ..
+        } => (kernel_pid, adapter_name),
+        other => panic!("unexpected real TUN start response: {other:?}"),
+    };
+    assert_eq!(adapter_name.as_deref(), Some("ChengliuTun"));
+    match run_helper
+        .client
+        .send_request(&HelperRequest::QueryStatus {
+            session_id: sid.to_owned(),
+        })
+        .unwrap()
+    {
+        HelperResponse::StatusReport {
+            alive: true,
+            control_api_healthy: true,
+            network_healthy: true,
+            ..
+        } => {}
+        other => panic!("real TUN was not healthy: {other:?}"),
+    }
+
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(protected_root.join("recovery.json")).unwrap())
+            .unwrap();
+    let luid = ledger["adapter_luid"].as_u64().expect("TUN interface LUID");
+    let dns: Vec<String> = serde_json::from_value(ledger["tun_dns_servers"].clone()).unwrap();
+    assert!(dns
+        .iter()
+        .any(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok()));
+    assert!(dns
+        .iter()
+        .any(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok()));
+    let session_dir = protected_root.join("sessions").join(sid);
+    assert!(session_dir.is_dir());
+    drop(run_helper);
+    let mut residuals = Vec::new();
+    for _ in 0..75 {
+        residuals =
+            verify_network_restored(&baseline, adapter_name.as_deref(), Some(luid), &dns).unwrap();
+        if !is_pid_running(kernel_pid)
+            && !protected_root.join("recovery.json").exists()
+            && residuals.is_empty()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(!is_pid_running(kernel_pid));
+    assert!(!protected_root.join("recovery.json").exists());
+    assert!(!session_dir.exists());
+    assert!(residuals.is_empty(), "network residuals: {residuals:?}");
 }
 
 fn is_pid_running(pid: u32) -> bool {

@@ -1,9 +1,9 @@
 use crate::clash_api::{ClashApiClient, LiveTrafficState, SelectorSnapshot};
 use crate::win_job::ManagedKernelProcess;
 use crate::win_net::{
-    capture_network_baseline, check_tun_ready, cleanup_owned_nrpt_residuals,
-    verify_loopback_tcp_port_owner, verify_network_restored, wait_network_restored,
-    NetworkBaseline, TunReadinessExpectation,
+    capture_network_baseline, check_tun_ready, repair_owned_network_residuals,
+    verify_loopback_tcp_port_owner, wait_network_restored, NetworkBaseline,
+    TunReadinessExpectation,
 };
 use crate::win_proxy::{AppliedSystemProxy, SystemProxyManager};
 use crate::win_sec::{harden_protected_directory, reject_reparse_points};
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 const STARTUP_READINESS_TIMEOUT: Duration = Duration::from_secs(20);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
-const NETWORK_TEARDOWN_WAIT: Duration = Duration::from_secs(2);
+const NETWORK_TEARDOWN_WAIT: Duration = Duration::from_secs(5);
 const LOG_DRAIN_WAIT: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +88,9 @@ struct ActiveSession {
     adapter_luid: Option<u64>,
     tun_dns_servers: Vec<String>,
     test_no_tun: bool,
+    tun_readiness: TunReadinessExpectation,
+    tun_checked: Instant,
+    tun_network_healthy: bool,
     session_dir: PathBuf,
     runtime_config_path: PathBuf,
     ledger: RecoveryLedger,
@@ -443,6 +446,7 @@ impl HelperController {
                 }
                 let logs = sess.process.drain_logs();
                 let log_lines = sess.process.drain_log_lines();
+                let dropped_log_lines = sess.process.drain_dropped_log_lines();
                 let mut error_kinds = sess.process.drain_error_kinds();
                 if let Some(code) = exit_code {
                     if let Some(kind) = crate::win_job::classify_exit_code(code) {
@@ -479,6 +483,21 @@ impl HelperController {
                     }
                     sess.proxy_checked = Instant::now();
                 }
+                if alive
+                    && sess.proxy_mode == ProxyMode::Tun
+                    && !sess.test_no_tun
+                    && (refresh || sess.tun_checked.elapsed() >= Duration::from_secs(5))
+                {
+                    sess.tun_network_healthy = check_tun_ready(&sess.tun_readiness, &sess.baseline)
+                        .map(|tun| {
+                            tun.adapter_present
+                                && tun.adapter_up
+                                && tun.route_present
+                                && tun.dns_ready
+                        })
+                        .unwrap_or(false);
+                    sess.tun_checked = Instant::now();
+                }
                 let routing_mode = sess.routing_mode;
                 let system_proxy_active = sess.system_proxy_active;
                 let traffic_ok = api_ok && sess.traffic.healthy.load(Ordering::SeqCst);
@@ -486,6 +505,7 @@ impl HelperController {
                     session_id,
                     alive,
                     control_api_healthy: api_ok,
+                    network_healthy: alive && sess.tun_network_healthy,
                     active_group: selector.map(|s| s.group_tag.clone()),
                     active_node: selector.map(|s| s.active_node.clone()),
                     members: selector.map(|s| s.members.clone()).unwrap_or_default(),
@@ -497,6 +517,7 @@ impl HelperController {
                     elapsed_secs: sess.started_at.elapsed().as_secs(),
                     recent_logs: logs,
                     recent_log_lines: log_lines,
+                    dropped_log_lines,
                     recent_error_kinds: error_kinds,
                     exit_code,
                 })

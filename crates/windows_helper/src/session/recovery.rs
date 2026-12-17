@@ -1,5 +1,28 @@
 use super::*;
 
+// Keep failed repairs visible even if a partial netsh update removed the
+// injected address before the remaining DNS servers could be restored.
+pub(super) fn repair_after_exit(
+    items: &mut Vec<RecoveryItem>,
+    baseline: &NetworkBaseline,
+    name: Option<&str>,
+    luid: Option<u64>,
+    dns: &[String],
+) {
+    if baseline.adapters.is_empty() {
+        return;
+    }
+    if let Err(error) = repair_owned_network_residuals(baseline, name, luid, dns) {
+        items.push(RecoveryItem {
+            category: "network".into(),
+            identifier: "repair".into(),
+            description: error.user_message,
+            owned_by_session: false,
+            modified_externally: true,
+        });
+    }
+}
+
 impl HelperController {
     /// Stop the active session (or clean up on pipe disconnect) and verify network restoration.
     pub fn stop_active_session(&mut self, expected_session_id: Option<&str>) -> HelperResponse {
@@ -60,8 +83,14 @@ impl HelperController {
 
         // Poll briefly for Wintun interface, routes, and DNS teardown to finish cleanly.
         if sess.proxy_mode == ProxyMode::Tun && !sess.test_no_tun {
-            if !graceful {
-                cleanup_owned_nrpt_residuals(&sess.baseline, &sess.tun_dns_servers);
+            if !sess.process.is_alive() {
+                repair_after_exit(
+                    &mut residual_items,
+                    &sess.baseline,
+                    sess.adapter_name.as_deref(),
+                    sess.adapter_luid,
+                    &sess.tun_dns_servers,
+                );
             }
             let mut tun_res = wait_network_restored(
                 &sess.baseline,
@@ -197,12 +226,19 @@ impl HelperController {
         }
         if ledger.proxy_mode == ProxyMode::Tun {
             let baseline = ledger.network_baseline.clone().unwrap_or_default();
-            cleanup_owned_nrpt_residuals(&baseline, &ledger.tun_dns_servers);
-            match verify_network_restored(
+            repair_after_exit(
+                &mut items,
                 &baseline,
                 ledger.adapter_name.as_deref(),
                 ledger.adapter_luid,
                 &ledger.tun_dns_servers,
+            );
+            match wait_network_restored(
+                &baseline,
+                ledger.adapter_name.as_deref(),
+                ledger.adapter_luid,
+                &ledger.tun_dns_servers,
+                NETWORK_TEARDOWN_WAIT,
             ) {
                 Ok(mut net_items) => items.append(&mut net_items),
                 Err(_) => items.push(RecoveryItem {

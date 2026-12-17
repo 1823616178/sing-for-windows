@@ -10,6 +10,10 @@ pub const TUN_SERVICE_PIPE_NAME: &str = r"\\.\pipe\chengliu-tun-service-v4";
 pub const PROBE_BATCH_LIMIT: usize = 6;
 pub const DEFAULT_LOCAL_PROXY_PORT: u16 = 3067;
 pub const MIN_LOCAL_PROXY_PORT: u16 = 1024;
+
+fn default_network_healthy() -> bool {
+    true
+}
 pub const MAX_LOCAL_PROXY_PORT: u16 = 65535;
 
 /// Strict upper bound on any single IPC frame (4 MiB).
@@ -169,6 +173,10 @@ pub struct ReadinessReport {
     pub errors: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub error_kinds: Vec<KernelErrorKind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_log_lines: Vec<String>,
+    #[serde(default)]
+    pub dropped_log_lines: u64,
 }
 
 pub const MAX_STARTUP_FAILURES: usize = 20;
@@ -289,7 +297,7 @@ pub enum UpdateCheckStatus {
     Error,
 }
 
-pub const DEFAULT_RELEASE_PAGE_URL: &str = "https://cnb.cool/kakusun/sing-box-windows/-/releases";
+pub const DEFAULT_RELEASE_PAGE_URL: &str = "https://github.com/1823616178/sing-for-windows/releases";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppUpdateInfo {
@@ -626,6 +634,8 @@ pub struct AppSnapshot {
     pub reachability: ReachabilityState,
     pub core: CoreInfo,
     pub active_profile_id: Option<String>,
+    #[serde(default)]
+    pub portal_profile_id: Option<String>,
     pub profiles: Vec<ProfileSummary>,
     /// Set only if the running session uses an older revision than the saved one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -852,6 +862,8 @@ pub enum HelperResponse {
         session_id: String,
         alive: bool,
         control_api_healthy: bool,
+        #[serde(default = "default_network_healthy")]
+        network_healthy: bool,
         active_group: Option<String>,
         active_node: Option<String>,
         members: Vec<String>,
@@ -866,6 +878,8 @@ pub enum HelperResponse {
         /// Complete ANSI-stripped and redacted kernel output lines since the last poll.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recent_log_lines: Vec<String>,
+        #[serde(default)]
+        dropped_log_lines: u64,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         recent_error_kinds: Vec<KernelErrorKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,4 +1,76 @@
 use super::*;
+use std::net::IpAddr;
+
+pub(super) fn validate_tun_parameters(obj: &Map<String, Value>, fp: &str) -> Result<(), AppError> {
+    for key in ["auto_route", "strict_route"] {
+        if obj.get(key).is_some_and(|value| !value.is_boolean()) {
+            return Err(AppError::new(
+                ErrorCode::ValidationFailed,
+                ErrorStage::Validate,
+                format!("字段 `{fp}.{key}` 必须是布尔值"),
+            )
+            .with_field(format!("{fp}.{key}")));
+        }
+    }
+    if let Some(stack) = obj.get("stack") {
+        if !matches!(stack.as_str(), Some("system" | "gvisor" | "mixed")) {
+            return Err(AppError::new(
+                ErrorCode::ValidationFailed,
+                ErrorStage::Validate,
+                format!("字段 `{fp}.stack` 仅支持 system、gvisor 或 mixed"),
+            )
+            .with_field(format!("{fp}.stack")));
+        }
+    }
+    if let Some(mtu) = obj.get("mtu") {
+        if !mtu.as_u64().is_some_and(|value| (576..=65_535).contains(&value)) {
+            return Err(AppError::new(
+                ErrorCode::ValidationFailed,
+                ErrorStage::Validate,
+                format!("字段 `{fp}.mtu` 必须是 576–65535 的整数"),
+            )
+            .with_field(format!("{fp}.mtu")));
+        }
+    }
+    for key in ["address", "inet4_address", "inet6_address"] {
+        let Some(value) = obj.get(key) else {
+            continue;
+        };
+        let values: Vec<&Value> = if value.is_array() {
+            value.as_array().unwrap().iter().collect()
+        } else {
+            vec![value]
+        };
+        for (index, entry) in values.iter().enumerate() {
+            let cidr = entry.as_str().ok_or_else(|| {
+                AppError::new(
+                    ErrorCode::ValidationFailed,
+                    ErrorStage::Validate,
+                    format!("字段 `{fp}.{key}` 必须是 CIDR 字符串或字符串数组"),
+                )
+                .with_field(format!("{fp}.{key}[{index}]"))
+            })?;
+            let valid = cidr.split_once('/').is_some_and(|(ip, prefix)| {
+                ip.trim()
+                    .parse::<IpAddr>()
+                    .ok()
+                    .zip(prefix.trim().parse::<u8>().ok())
+                    .is_some_and(|(ip, length)| {
+                        length <= if ip.is_ipv4() { 32 } else { 128 }
+                    })
+            });
+            if !valid {
+                return Err(AppError::new(
+                    ErrorCode::ValidationFailed,
+                    ErrorStage::Validate,
+                    format!("字段 `{fp}.{key}[{index}]` 不是有效的 CIDR 地址"),
+                )
+                .with_field(format!("{fp}.{key}[{index}]")));
+            }
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn describe_outbound_protocol(typ: &str, obj: &Map<String, Value>) -> (String, String) {
     let proto = typ.to_ascii_uppercase();

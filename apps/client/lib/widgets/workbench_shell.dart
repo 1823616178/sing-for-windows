@@ -15,6 +15,7 @@ import '../pages/settings_page.dart';
 import '../state/client_controller.dart';
 import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
+import 'cap_cat.dart';
 import 'import_dialogs.dart';
 import 'orbit_ui.dart';
 import 'portal_account.dart';

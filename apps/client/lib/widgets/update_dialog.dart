@@ -28,7 +28,7 @@ String formatPublishedAt(String? raw) {
       '${two(parsed.hour)}:${two(parsed.minute)}';
 }
 
-/// Modal directing users to manually download a specific release from CNB Releases.
+/// Modal directing users to manually download a specific release from GitHub Releases.
 Future<void> showManualUpdateDialog(
   BuildContext context,
   ClientController controller,

@@ -150,7 +150,7 @@ impl HelperPipeClient {
         let limit = Duration::from_secs(match req {
             HelperRequest::StartSession { .. } | HelperRequest::InstallCore { .. } => 90,
             HelperRequest::SelectNode { .. } => 18,
-            HelperRequest::StopSession { .. } => 15,
+            HelperRequest::StopSession { .. } | HelperRequest::CheckRecovery => 30,
             _ => 10,
         });
         let (response, rx) = mpsc::channel();

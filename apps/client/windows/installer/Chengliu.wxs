@@ -7,6 +7,14 @@
     <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
                   DowngradeErrorMessage="此计算机上已安装更新版本的澄流。" />
     <MediaTemplate EmbedCab="yes" />
+    <!-- Windows Installer can report VersionNT=603 even on Windows 10. -->
+    <Property Id="CHENGLIU_WINDOWS_BUILD" Secure="yes">
+      <RegistrySearch Id="FindWindowsBuild" Root="HKLM" Bitness="always64"
+                      Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                      Name="CurrentBuildNumber" Type="raw" />
+    </Property>
+    <Launch Condition="Installed OR (CHENGLIU_WINDOWS_BUILD AND CHENGLIU_WINDOWS_BUILD &gt;= 10240)"
+            Message="澄流仅支持 Windows 10 及更高版本（x64）。" />
     <Icon Id="ChengliuIcon.ico" SourceFile="!(bindpath.payload)\chengliu.ico" />
     <Property Id="ARPPRODUCTICON" Value="ChengliuIcon.ico" />
 
