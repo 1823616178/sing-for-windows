@@ -367,6 +367,11 @@ class DesktopHost with WindowListener, TrayListener {
 
   @override
   void onTrayIconMouseDown() async {
+    if (_quitting || controller.stoppingForExit) {
+      await windowManager.show();
+      await windowManager.focus();
+      return;
+    }
     final visible = await windowManager.isVisible();
     if (visible) {
       await windowManager.hide();
@@ -383,7 +388,7 @@ class DesktopHost with WindowListener, TrayListener {
 
   @override
   void onTrayMenuItemClick(MenuItem menuItem) async {
-    if (_quitting) return;
+    if (_quitting || controller.stoppingForExit) return;
     final key = menuItem.key ?? '';
     if (key == 'show_window') {
       await windowManager.show();

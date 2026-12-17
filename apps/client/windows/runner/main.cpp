@@ -6,8 +6,36 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+// Share one account owner across installed and portable editions in this
+// Windows session. A second launch brings back the existing tray window.
+constexpr wchar_t kInstanceName[] = L"Local\\dev.chengliu.Chengliu.Desktop";
+constexpr wchar_t kWindowMarker[] = L"dev.chengliu.Chengliu.MainWindow";
+
+BOOL CALLBACK ActivateExistingWindow(HWND hwnd, LPARAM) {
+  if (!::GetPropW(hwnd, kWindowMarker)) {
+    return TRUE;
+  }
+  ::ShowWindowAsync(hwnd, ::IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+  ::SetForegroundWindow(hwnd);
+  return FALSE;
+}
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  // Keep the first handle alive for the lifetime of this process, including
+  // Flutter teardown. Windows releases it automatically on an abnormal exit.
+  HANDLE instance_lock = ::CreateMutexW(nullptr, FALSE, kInstanceName);
+  if (!instance_lock) {
+    return EXIT_FAILURE;
+  }
+  if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+    ::CloseHandle(instance_lock);
+    ::EnumWindows(ActivateExistingWindow, 0);
+    return EXIT_SUCCESS;
+  }
+
   // Match the MSI shortcut System.AppUserModel.ID for clean taskbar pinning/grouping.
   ::SetCurrentProcessExplicitAppUserModelID(L"dev.chengliu.Chengliu");
 
@@ -34,6 +62,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!window.Create(L"\x6F84\x6D41", origin, size)) {
     return EXIT_FAILURE;
   }
+  ::SetPropW(window.GetHandle(), kWindowMarker, window.GetHandle());
   window.SetQuitOnClose(true);
 
   ::MSG msg;

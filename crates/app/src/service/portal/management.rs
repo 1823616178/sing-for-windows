@@ -104,6 +104,15 @@ impl AppService {
         inner
             .staged
             .retain(|_, p| !same(&p.source_secret, &p.target_profile_id));
+        if inner
+            .portal_profile_id
+            .as_ref()
+            .is_some_and(|id| cleared_ids.contains(id))
+        {
+            inner.portal_profile_id = None;
+            drop(inner);
+            self.emit_snapshot();
+        }
         Ok(result)
     }
 

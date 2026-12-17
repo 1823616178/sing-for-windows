@@ -189,7 +189,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                 ),
                 OrbitButton(
                   label: '添加配置',
-                  icon: LucideIcons.plus,
+                  icon: LucideIcons.fileCode,
                   onPressed: () => showImportConfigFlow(context, controller),
                 ),
               ],

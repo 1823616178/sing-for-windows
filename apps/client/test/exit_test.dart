@@ -12,14 +12,22 @@ class ShutdownBackend extends FakeClientBackend {
   ShutdownBackend(this.kind)
     : super(
         initial: FakeClientBackend.createSampleConnectedSnapshot(
-          phase: kind == 'already stopping'
-              ? ConnectionPhase.disconnecting
-              : ConnectionPhase.connected,
+          phase: switch (kind) {
+            'already stopping' => ConnectionPhase.disconnecting,
+            'submitting' => ConnectionPhase.disconnected,
+            _ => ConnectionPhase.connected,
+          },
         ),
       );
   final String kind;
   final gate = Completer<void>();
   int count = 0;
+  @override
+  Future<String> connect(String profileId, int expectedRevision) async {
+    if (kind == 'submitting') await gate.future;
+    return super.connect(profileId, expectedRevision);
+  }
+
   @override
   Future<AppSnapshot> disconnect({String? sessionId}) async {
     count++;
@@ -31,6 +39,50 @@ class ShutdownBackend extends FakeClientBackend {
 }
 
 void main() {
+  testWidgets(
+    'quit waits for an unregistered start and stops the new session',
+    (tester) async {
+      final backend = ShutdownBackend('submitting');
+      final ctrl = ClientController(backend);
+      addTearDown(ctrl.dispose);
+      await ctrl.initialize();
+      final start = ctrl.connectActive();
+      var finished = false;
+      final quit = ctrl.prepareForExit().whenComplete(() => finished = true);
+      await tester.pump();
+      expect(finished, isFalse);
+      backend.gate.complete();
+      await start;
+      expect(await quit, isNull);
+      expect(backend.count, 1);
+      expect(ctrl.currentSnapshot.readyToExit, isTrue);
+    },
+  );
+
+  test('network residuals and active system proxy block a clean exit', () {
+    for (final flags in [
+      {'system_proxy_active': true},
+      {'cleanup_required': true},
+      {'phase': 'recovery_pending'},
+      {'operation_id': 'late'},
+      {'session_id': 'stale'},
+      {
+        'recovery_items': [
+          {'category': 'system_proxy', 'description': 'pending'},
+        ],
+      },
+    ]) {
+      expect(
+        AppSnapshot.fromJson({
+          'phase': 'disconnected',
+          'core': const <String, dynamic>{},
+          ...flags,
+        }).readyToExit,
+        isFalse,
+        reason: flags.toString(),
+      );
+    }
+  });
   for (final kind in [
     'normal',
     'already stopping',

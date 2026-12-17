@@ -7,6 +7,34 @@ use tokio::time::{sleep, timeout, Duration};
 const VALID_MINIMAL: &str = include_str!("../../../tests/fixtures/valid_minimal.json");
 
 #[tokio::test]
+async fn helper_pipe_loss_ends_the_session_and_preserves_unresolved_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = prepare_probe(&dir).await;
+    svc.connect(id, 1).await.unwrap();
+    connected(&svc).await;
+    rt.residual_on_stop.lock().unwrap().push(RecoveryItem {
+        category: "system_proxy".into(),
+        identifier: "test".into(),
+        description: "verify".into(),
+        owned_by_session: true,
+        modified_externally: false,
+    });
+    *rt.force_pipe_loss.lock().unwrap() = true;
+    timeout(Duration::from_secs(4), async {
+        while svc.get_snapshot().session_id.is_some() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let snapshot = svc.get_snapshot();
+    assert_eq!(snapshot.phase, ConnectionPhase::RecoveryPending);
+    assert_eq!(snapshot.recovery_items.len(), 1);
+    assert!(!snapshot.system_proxy_active);
+    assert!(rt.running_session.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn probe_validates_live_members_and_rejects_old_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, rt, id) = prepare_probe(&dir).await;

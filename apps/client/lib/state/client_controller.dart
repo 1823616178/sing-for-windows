@@ -224,7 +224,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   // A failure is final only after the network cleanup snapshot has arrived.
   Future<void> _startAndWait(int epoch, ProfileSummary target) async {
     try {
-      await _backend.connect(target.id, target.revision);
+      await _submitStart(target);
     } catch (_) {
       if (!mounted || epoch != _configEpoch) return;
       _acceptSnapshot(await _backend.getSnapshot());
@@ -403,6 +403,21 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
+  // Track submissions until Rust has assigned the operation ID. Otherwise a
+  // simultaneous quit could read an idle snapshot before the bridge dispatches.
+  final _submittedStarts = <Future<String>>{};
+
+  Future<void> _submitStart(ProfileSummary profile) async {
+    if (_stopping) return;
+    final request = _backend.connect(profile.id, profile.revision);
+    _submittedStarts.add(request);
+    try {
+      await request;
+    } finally {
+      _submittedStarts.remove(request);
+    }
+  }
+
   bool get stoppingForExit => _stopping;
   int _exitAttempt = 0;
 
@@ -422,6 +437,15 @@ class ClientController extends StateNotifier<ClientUiState> {
     bool current() => mounted && _stopping && attempt == _exitAttempt;
     const superseded = '退出操作已取消';
     Future<String?> verify() async {
+      if (_submittedStarts.isNotEmpty) {
+        progress?.call('正在等待启动请求返回…');
+        try {
+          await Future.wait(_submittedStarts.toList());
+        } catch (_) {
+          // A rejected start may still have left a journal. Inspect it below.
+        }
+        if (!current()) return superseded;
+      }
       progress?.call('正在检查当前连接…');
       var snap = await _backend.getSnapshot();
       if (!current()) return superseded;
@@ -1093,7 +1117,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
     try {
       _pendingSwitch = restoreOnFailure;
-      await _backend.connect(profile.id, profile.revision);
+      await _submitStart(profile);
       final snap = await _backend.getSnapshot();
       _acceptSnapshot(snap);
     } catch (e) {

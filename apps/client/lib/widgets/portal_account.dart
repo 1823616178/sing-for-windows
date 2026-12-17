@@ -45,7 +45,7 @@ Future<bool> _confirm(
     ) ??
     false;
 
-Future<bool> confirmPortalLogout(
+Future<String?> confirmPortalLogout(
   BuildContext context,
   PortalController controller,
   String profileName,
@@ -56,9 +56,8 @@ Future<bool> confirmPortalLogout(
     '将清除「$profileName」的登录令牌并请求中心撤销会话，停止账号同步。已保存的节点配置和当前连接会保留。',
     '确认退出',
   );
-  if (!ok) return false;
-  await controller.logout();
-  return true;
+  if (!ok) return null;
+  return controller.logout();
 }
 
 class PortalActions extends StatefulWidget {

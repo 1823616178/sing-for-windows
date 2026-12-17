@@ -147,19 +147,14 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
   Future<void> _handlePortalLogout(
     ProfileSummary portalProfile,
     ClientController ctrl,
-    NavPage currentPage,
   ) async {
     final portalCtrl = ref.read(portalProvider.notifier);
-    final confirmed = await confirmPortalLogout(
+    final message = await confirmPortalLogout(
       context,
       portalCtrl,
       portalProfile.name,
     );
-    if (!confirmed || !mounted) return;
-    final msg = ref.read(portalProvider).message;
-    if (msg != null && currentPage != NavPage.overview) {
-      ctrl.showToast(msg);
-    }
+    if (mounted && message != null) ctrl.showToast(message);
   }
 
   @override
@@ -180,6 +175,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
       clientControllerProvider.select(
         (s) => (
           s.snapshot.profiles,
+          s.snapshot.portalProfileId,
           s.snapshot.preferences,
           s.snapshot.phase,
           s.snapshot.sessionId,
@@ -249,12 +245,11 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                       // Title bar (desktop 36px / compact 44px)
                       _TitleBar(
                         compact: compact,
-                        snap: snap,
                         page: uiState.page,
-                        statusColor: _statusColor(t, snap.phase),
                         enableWindowChrome: widget.enableWindowChrome,
                         showPortalAccount:
-                            snap.portalProfile != null && !portalState.expired,
+                            snap.portalProfileId != null &&
+                            !portalState.expired,
                         portalUser: portalState.user,
                         portalDisplayName: portalState.displayName,
                         portalBusy: portalState.busy,
@@ -263,12 +258,9 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                             : () => _handlePortalLogout(
                                 snap.portalProfile!,
                                 ctrl,
-                                uiState.page,
                               ),
                         onOpenDrawer: () =>
                             ctrl.setMobileDrawer(!uiState.mobileDrawerOpen),
-                        onTapTab: () => ctrl.setPage(NavPage.overview),
-                        onImport: () => showImportConfigFlow(context, ctrl),
                         onCloseWindow: widget.onWindowCloseRequested,
                       ),
 

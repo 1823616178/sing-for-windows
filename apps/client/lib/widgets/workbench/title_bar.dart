@@ -3,9 +3,7 @@ part of '../workbench_shell.dart';
 class _TitleBar extends StatelessWidget {
   const _TitleBar({
     required this.compact,
-    required this.snap,
     required this.page,
-    required this.statusColor,
     required this.enableWindowChrome,
     required this.showPortalAccount,
     this.portalUser,
@@ -13,15 +11,11 @@ class _TitleBar extends StatelessWidget {
     required this.portalBusy,
     this.onPortalLogout,
     required this.onOpenDrawer,
-    required this.onTapTab,
-    required this.onImport,
     this.onCloseWindow,
   });
 
   final bool compact;
-  final AppSnapshot snap;
   final NavPage page;
-  final Color statusColor;
   final bool enableWindowChrome;
   final bool showPortalAccount;
   final String? portalUser;
@@ -29,8 +23,6 @@ class _TitleBar extends StatelessWidget {
   final bool portalBusy;
   final OrbitCallback? onPortalLogout;
   final OrbitCallback onOpenDrawer;
-  final OrbitCallback onTapTab;
-  final OrbitCallback onImport;
   final OrbitCallback? onCloseWindow;
 
   String _pageLabel(NavPage p) => switch (p) {
@@ -44,7 +36,6 @@ class _TitleBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
-    final activeProfile = snap.activeProfile;
     final height = compact ? 44.0 : 36.0;
 
     final row = Row(
@@ -91,104 +82,6 @@ class _TitleBar extends StatelessWidget {
                   ],
                 ),
               ),
-              if (!compact && snap.profiles.isNotEmpty) ...[
-                Flexible(
-                  child: OrbitInkWell(
-                    onTap: onTapTab,
-                    mouseCursor: SystemMouseCursors.click,
-                    child: Container(
-                      height: height,
-                      padding: const EdgeInsets.symmetric(horizontal: 15),
-                      decoration: BoxDecoration(
-                        color: t.surface1,
-                        border: Border(
-                          top: BorderSide(color: t.accentPrimary, width: 2),
-                          left: BorderSide(color: t.border),
-                          right: BorderSide(color: t.border),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            LucideIcons.route,
-                            size: 14,
-                            color: t.accentPrimary,
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth:
-                                    MediaQuery.sizeOf(context).width * .32,
-                              ),
-                              child: Text(
-                                activeProfile?.name ?? '未选择配置',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: t.textPrimary,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          OrbitStatusDot(color: statusColor, size: 7),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                OrbitIconButton(
-                  tooltip: '添加配置',
-                  onPressed: onImport,
-                  icon: Icon(
-                    LucideIcons.plus,
-                    size: 16,
-                    color: t.textSecondary,
-                  ),
-                  constraints: const BoxConstraints(
-                    minWidth: 34,
-                    minHeight: 34,
-                  ),
-                ),
-              ] else if (!compact) ...[
-                Flexible(
-                  child: Container(
-                    margin: const EdgeInsets.only(left: 4),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: t.surface1,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: t.borderSubtle),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        OrbitStatusDot(color: statusColor, size: 6),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            snap.core.verified
-                                ? '内核已就绪 · 请登录或导入配置'
-                                : '首次使用引导',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: t.textMuted,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
             ],
           ),
         ),

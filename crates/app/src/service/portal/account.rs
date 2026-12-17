@@ -143,7 +143,7 @@ impl AppService {
 
     // A late 401 must never erase a newer login or token rotation.
     pub(super) fn forget_token(&self, id: &str, stale: &Session) -> Result<(), AppError> {
-        let inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
         if !inner.index.profiles.iter().any(|p| p.id == id) {
             return Err(error("配置已删除"));
         }
@@ -153,7 +153,13 @@ impl AppService {
         }
         current.access_token.clear();
         current.expires_ts = 0;
-        self.store.write_portal_session(id, &current)
+        self.store.write_portal_session(id, &current)?;
+        if inner.portal_profile_id.as_deref() == Some(id) {
+            inner.portal_profile_id = None;
+            drop(inner);
+            self.emit_snapshot();
+        }
+        Ok(())
     }
 
     // A refresh immediately invalidates the old bearer. Only one reader at a time
@@ -221,8 +227,12 @@ impl AppService {
             inner
                 .staged
                 .retain(|_, p| p.target_profile_id.as_deref() != Some(id));
+            if inner.portal_profile_id.as_deref() == Some(id) {
+                inner.portal_profile_id = None;
+            }
             (session, token)
         };
+        self.emit_snapshot();
         if token.is_empty() {
             return Ok(Logout { revoked: false });
         }

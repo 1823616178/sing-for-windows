@@ -840,6 +840,7 @@ pub struct FakeKernelRuntime {
     pub fail_routing_mode: Mutex<Option<AppError>>,
     pub fail_system_proxy: Mutex<Option<AppError>>,
     pub force_api_lost: Mutex<bool>,
+    pub force_pipe_loss: Mutex<bool>,
     pub force_network_unhealthy: Mutex<bool>,
     pub residual_on_stop: Mutex<Vec<RecoveryItem>>,
     pub current_group: Mutex<String>,
@@ -1044,6 +1045,13 @@ impl KernelRuntime for FakeKernelRuntime {
 
     async fn query_status(&self, session_id: &str) -> Result<SessionStatusInfo, AppError> {
         let running = self.running_session.lock().unwrap().as_deref() == Some(session_id);
+        if *self.force_pipe_loss.lock().unwrap() {
+            return Err(AppError::new(
+                ErrorCode::IpcDisconnected,
+                ErrorStage::ControlApi,
+                "test pipe disconnected",
+            ));
+        }
         let api_lost = *self.force_api_lost.lock().unwrap();
         Ok(SessionStatusInfo {
             alive: running,

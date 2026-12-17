@@ -380,7 +380,7 @@ class _NodeSidebar extends StatelessWidget {
             ),
             child: OrbitButton(
               label: '添加配置',
-              icon: LucideIcons.plus,
+              icon: LucideIcons.fileCode,
               style: OrbitButtonStyle.tinted,
               expand: true,
               onPressed: onImport,

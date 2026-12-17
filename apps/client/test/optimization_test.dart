@@ -494,7 +494,7 @@ void main() {
     t,
   ) async {
     await start(t, FakeClientBackend());
-    await press(t, find.byTooltip('添加配置'));
+    await press(t, find.text('添加配置').first);
 
     for (final label in ['登录 SBM 获取配置', '从本地 JSON 文件导入', '从 URL 导入']) {
       final inkWell = t.widget<InkWell>(

@@ -402,6 +402,7 @@ async fn login_preview_commit_restart_refresh_and_reauthenticate() {
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::PortalSessionExpired);
+    assert!(svc.get_snapshot().portal_profile_id.is_none());
     let store = ProfileStore::new(dir.path().to_owned()).unwrap();
     let saved: serde_json::Value = store.read_portal_session(&id).unwrap();
     assert_eq!(saved["access_token"], "");
@@ -641,6 +642,7 @@ async fn scoped_sync_account_management_and_deactivation() {
         svc.portal_devices(&id).await.err().unwrap().code,
         ErrorCode::PortalSignedOut
     );
+    assert!(svc.get_snapshot().portal_profile_id.is_none());
     assert!(svc.deactivate_profile("wrong").await.is_err());
     assert!(svc
         .deactivate_profile(&id)
@@ -1176,6 +1178,8 @@ async fn one_local_login_survives_import_paths_and_legacy_restart() {
         .unwrap_err();
     assert!(err.user_message.contains("先退出"));
     assert!(svc.portal_logout(&first).await.unwrap().revoked);
+    assert!(svc.get_snapshot().portal_profile_id.is_none());
+    assert_eq!(svc.get_snapshot().profiles.len(), 1);
 
     let p = preview().await.unwrap();
     let second = svc

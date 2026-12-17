@@ -10,18 +10,22 @@ import '../theme/orbit_theme.dart';
 import 'orbit_ui.dart';
 import 'portal_login.dart';
 
+// Saved SBM profiles can remain on disk after logout. Only the session
+// owner can block a new login, including re-login from the refresh dialog.
+bool _canLogin(BuildContext context, ClientController controller) =>
+    controller.currentSnapshot.portalProfileId == null ||
+    ProviderScope.containerOf(
+      context,
+      listen: false,
+    ).read(portalProvider).expired;
+
 /// Multi-step import workflow enforcing preview, controlled kernel check,
 /// and atomic commit (docs/01-product.md & 03-core-config.md).
 Future<void> showImportConfigFlow(
   BuildContext context,
   ClientController controller,
 ) async {
-  final canLogin =
-      controller.currentSnapshot.portalProfile == null ||
-      ProviderScope.containerOf(
-        context,
-        listen: false,
-      ).read(portalProvider).expired;
+  final canLogin = _canLogin(context, controller);
   final choice = await showOrbitModal<String>(
     context: context,
     title: '添加配置',
@@ -120,13 +124,7 @@ Future<void> showPortalImportFlow(
   ClientController controller, {
   ProfileSummary? profile,
 }) async {
-  final current = controller.currentSnapshot.portalProfile;
-  if (current != null &&
-      current.id != profile?.id &&
-      !ProviderScope.containerOf(
-        context,
-        listen: false,
-      ).read(portalProvider).expired) {
+  if (!_canLogin(context, controller)) {
     controller.showToast('请先退出当前 SBM 登录');
     return;
   }

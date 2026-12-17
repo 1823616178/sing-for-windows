@@ -147,21 +147,34 @@ impl HelperController {
     /// A second GUI/helper must never collect a live session as stale.
     pub(super) fn acquire_lease(&self) -> Result<fs::File, AppError> {
         use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
         let file = self.protected_root.join("session.lock");
-        reject_reparse_points(&file)?;
-        fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(0)
-            .open(file)
-            .map_err(|_| {
-                AppError::new(
-                    ErrorCode::Busy,
-                    ErrorStage::Recovery,
-                    "另一个助手正在使用会话目录或目录不可写",
-                )
-            })
+        let started = Instant::now();
+        loop {
+            reject_reparse_points(&file)?;
+            let result = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .open(&file);
+            match result {
+                Ok(lease) => return Ok(lease),
+                Err(error) => {
+                    let code = error.raw_os_error();
+                    let occupied = code == Some(ERROR_SHARING_VIOLATION.0 as i32)
+                        || code == Some(ERROR_LOCK_VIOLATION.0 as i32);
+                    if !occupied || started.elapsed() >= Duration::from_secs(6) {
+                        return Err(AppError::new(
+                            ErrorCode::Busy,
+                            ErrorStage::Recovery,
+                            "另一个助手正在使用会话目录或目录不可写",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
     }
 
     pub(super) fn check_recovery_ledger(&self) -> HelperResponse {
@@ -348,6 +361,24 @@ mod tests {
         drop(lease);
         assert!(matches!(
             other.handle_request(HelperRequest::CheckRecovery).await,
+            HelperResponse::RecoveryReport { pending: false, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn recovery_waits_for_a_finishing_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = HelperController::new(dir.path().into()).unwrap();
+        let mut other = HelperController::new(dir.path().into()).unwrap();
+        let lease = owner.acquire_lease().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(lease);
+        });
+        let response = other.handle_request(HelperRequest::CheckRecovery).await;
+        release.join().unwrap();
+        assert!(matches!(
+            response,
             HelperResponse::RecoveryReport { pending: false, .. }
         ));
     }

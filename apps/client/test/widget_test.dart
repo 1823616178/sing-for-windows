@@ -1,4 +1,5 @@
 import 'fake_client_backend.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:chengliu/main.dart';
 import 'package:chengliu/widgets/cap_cat.dart';
 import 'package:chengliu/models/client_models.dart';
@@ -59,6 +60,34 @@ class _RecoveryBackend extends FakeClientBackend {
 }
 
 void main() {
+  testWidgets('Saved signed-out profiles show no title tab or account', (tester) async {
+    tester.view.physicalSize = const Size(1080, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final backend = FakeClientBackend(initial: AppSnapshot.fromJson({
+      'seq': 1,
+      'phase': 'disconnected',
+      'core': {'verified': true},
+      'active_profile_id': 'old',
+      'profiles': [
+        {'id': 'old', 'name': 'Saved profile', 'source_kind': 'sbm_portal'},
+      ],
+    }));
+    await tester.pumpWidget(_buildTestApp(backend));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('添加配置'), findsNothing);
+    expect(find.byIcon(LucideIcons.plus), findsNothing);
+    for (final element in find.text('Saved profile').evaluate()) {
+      expect(tester.getTopLeft(find.byWidget(element.widget)).dy, greaterThanOrEqualTo(36));
+    }
+    expect(find.text('退出登录'), findsNothing);
+    expect(find.text('重新登录'), findsOneWidget);
+    expect(backend.syncCount, 0);
+    await tester.tap(find.text('添加配置').first);
+    await tester.pumpAndSettle();
+    expect(find.text('登录 SBM 获取配置'), findsOneWidget);
+  });
+
   testWidgets('Single login remains reachable while using a local profile', (tester) async {
     tester.view.physicalSize = const Size(1080, 740);
     tester.view.devicePixelRatio = 1;
@@ -80,7 +109,7 @@ void main() {
     await tester.pumpWidget(_buildTestApp(backend));
     await tester.pumpAndSettle();
     expect(find.byType(CapCat), findsOneWidget);
-    await tester.tap(find.byTooltip('添加配置'));
+    await tester.tap(find.text('添加配置').first);
     await tester.pumpAndSettle();
     expect(find.text('登录 SBM 获取配置'), findsNothing);
     expect(find.text('从本地 JSON 文件导入'), findsOneWidget);
@@ -91,7 +120,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('确认退出'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('添加配置'));
+    await tester.tap(find.text('添加配置').first);
     await tester.pumpAndSettle();
     expect(find.text('登录 SBM 获取配置'), findsOneWidget);
   });
@@ -279,7 +308,7 @@ void main() {
     final backend = FakeClientBackend();
     await tester.pumpWidget(_buildTestApp(backend));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('添加配置'));
+    await tester.tap(find.text('添加配置').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('登录 SBM 获取配置'));
     await tester.pumpAndSettle();
@@ -308,7 +337,7 @@ void main() {
     final backend = FakeClientBackend();
     await tester.pumpWidget(_buildTestApp(backend));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('添加配置'));
+    await tester.tap(find.text('添加配置').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('登录 SBM 获取配置'));
     await tester.pumpAndSettle();
@@ -475,7 +504,7 @@ void main() {
       final backend = FakeClientBackend();
       await tester.pumpWidget(_buildTestApp(backend));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('添加配置'));
+      await tester.tap(find.text('添加配置').first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('登录 SBM 获取配置'));
       await tester.pumpAndSettle();
@@ -756,7 +785,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // 1. Add config -> URL import with http:// skips plaintext risk modal and goes directly to preview
-      await tester.tap(find.byTooltip('添加配置'));
+      await tester.tap(find.text('添加配置').first);
       await tester.pumpAndSettle();
       expect(find.textContaining('风险'), findsNothing);
       await tester.tap(find.text('从 URL 导入'));
