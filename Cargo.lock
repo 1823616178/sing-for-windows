@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-app"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "async-trait",
  "chengliu-contract",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-bridge"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "chengliu-app",
  "chengliu-contract",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-contract"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "serde",
  "serde_json",
@@ -272,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-core-dist"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "chengliu-contract",
  "chengliu-domain",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-domain"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "chengliu-contract",
  "hex",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-windows-helper"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "chengliu-contract",
  "chengliu-core-dist",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-windows-runtime"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "chengliu-contract",
  "chengliu-core-dist",
