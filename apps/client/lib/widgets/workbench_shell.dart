@@ -381,6 +381,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                         page: uiState.page,
                                         snap: snap,
                                         compact: compact,
+                                        narrow: mainBox.maxWidth < 520,
                                         statusColor: _statusColor(
                                           t,
                                           snap.phase,

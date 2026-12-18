@@ -5,6 +5,7 @@ class _PageHeader extends StatelessWidget {
     required this.page,
     required this.snap,
     required this.compact,
+    required this.narrow,
     required this.statusColor,
     required this.powerLabel,
     required this.powerDisabled,
@@ -15,6 +16,7 @@ class _PageHeader extends StatelessWidget {
   final NavPage page;
   final AppSnapshot snap;
   final bool compact;
+  final bool narrow;
   final Color statusColor;
   final String powerLabel;
   final bool powerDisabled;
@@ -49,7 +51,13 @@ class _PageHeader extends StatelessWidget {
       NavPage.settings => '代理模式、主题对比度、官方内核与桌面行为',
     };
 
-    return Row(
+    final pets = CapCat(
+      size: narrow || compact || MediaQuery.sizeOf(context).height < 800
+          ? 68
+          : 104,
+      connected: snap.phase == ConnectionPhase.connected,
+    );
+    final header = Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(
@@ -85,11 +93,7 @@ class _PageHeader extends StatelessWidget {
             ],
           ),
         ),
-        if (page == NavPage.overview)
-          CapCat(
-            size: compact || MediaQuery.sizeOf(context).height < 800 ? 68 : 104,
-            connected: snap.phase == ConnectionPhase.connected,
-          ),
+        if (page == NavPage.overview && !narrow) pets,
         const SizedBox(width: 12),
         if (page == NavPage.overview)
           OrbitButton(
@@ -109,5 +113,7 @@ class _PageHeader extends StatelessWidget {
           ),
       ],
     );
+    if (page != NavPage.overview || !narrow) return header;
+    return Column(children: [header, pets]);
   }
 }

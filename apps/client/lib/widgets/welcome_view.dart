@@ -315,9 +315,9 @@ class _CompactBrandHeader extends StatelessWidget {
                 ],
               ),
             ),
-            const CapCat(size: 78),
           ],
         ),
+        const Center(child: CapCat(size: 78)),
         if (snap.capabilities.canInstallCore && !snap.core.verified) ...[
           const SizedBox(height: 12),
           _CoreStatusPill(snap: snap, controller: controller),

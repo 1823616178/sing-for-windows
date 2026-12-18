@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../theme/orbit_theme.dart';
 
-/// A small, self-contained 3D scene. Idle poses cost no animation frames.
+/// The cap cat and friends share a clock, but only tick during a gesture.
 class CapCat extends StatefulWidget {
   const CapCat({super.key, required this.size, this.connected = false});
 
@@ -17,14 +17,36 @@ class CapCat extends StatefulWidget {
   State<CapCat> createState() => _CapCatState();
 }
 
+enum _Pet {
+  mouse('戴领结的小鼠', .42, .77),
+  cat('戴瓶盖帽的小猫', 1.16, 1),
+  dog('戴金牌的斗牛犬', 1.96, 1);
+
+  const _Pet(this.label, this.x, this.scale);
+  final String label;
+  final double x, scale;
+
+  // Pass to a neighbour first, then across the group and back.
+  List<_Pet> get rally => switch (this) {
+    mouse => const [mouse, cat, dog, mouse],
+    cat => const [cat, mouse, dog, cat],
+    dog => const [dog, cat, mouse, dog],
+  };
+
+  double get pawSide => this == mouse ? 1 : -1;
+  double get contactX => x + pawSide * scale * .24;
+}
+
+const _sceneWidth = 2.4;
+
 class _CapCatState extends State<CapCat> with SingleTickerProviderStateMixin {
-  static final _program = ui.FragmentProgram.fromAsset('shaders/cap_cat.frag');
-  ui.FragmentShader? _shader;
+  List<ui.FragmentShader>? _shaders;
   late final _motion = AnimationController(vsync: this);
   Timer? _idle;
   Offset _look = Offset.zero;
-  bool _reduced = false;
-  bool _jumping = false;
+  bool _enabled = false;
+  _Pet? _leader;
+  int _round = 0;
 
   @override
   void initState() {
@@ -34,8 +56,14 @@ class _CapCatState extends State<CapCat> with SingleTickerProviderStateMixin {
 
   Future<void> _load() async {
     try {
-      final program = await _program;
-      if (mounted) setState(() => _shader = program.fragmentShader());
+      final program = await ui.FragmentProgram.fromAsset(
+        'shaders/cap_cat.frag',
+      );
+      if (mounted) {
+        setState(() {
+          _shaders = [for (final _ in _Pet.values) program.fragmentShader()];
+        });
+      }
     } catch (error) {
       debugPrint('Unable to load cap cat shader: $error');
     }
@@ -44,123 +72,196 @@ class _CapCatState extends State<CapCat> with SingleTickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _reduced = OrbitMotion.reduced(context);
-    _idle?.cancel();
-    if (_reduced || !TickerMode.of(context)) {
+    final enabled = !OrbitMotion.reduced(context) && TickerMode.of(context);
+    if (enabled == _enabled) return;
+    _enabled = enabled;
+    if (enabled) {
+      _scheduleIdle();
+    } else {
+      _idle?.cancel();
       _motion.reset();
       _look = Offset.zero;
-      return;
     }
-    _idle = Timer.periodic(const Duration(milliseconds: 4700), (_) {
-      if (!_motion.isAnimating) _animate(jump: false);
-    });
   }
 
   @override
   void didUpdateWidget(CapCat oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!oldWidget.connected && widget.connected) _pet();
+    if (!oldWidget.connected && widget.connected) _play(_Pet.cat);
   }
 
-  void _animate({required bool jump}) {
-    _jumping = jump;
-    _motion.duration = Duration(milliseconds: jump ? 620 : 290);
+  void _scheduleIdle() {
+    _idle?.cancel();
+    _idle = Timer(const Duration(milliseconds: 4700), () {
+      _animate(null);
+      _idle = Timer(const Duration(milliseconds: 4700), () {
+        _play(_Pet.values[_round++ % _Pet.values.length]);
+      });
+    });
+  }
+
+  void _play(_Pet pet) {
+    if (!_enabled) return;
+    _animate(pet);
+    _scheduleIdle();
+  }
+
+  void _animate(_Pet? leader) {
+    _leader = leader;
+    _motion.duration = Duration(milliseconds: leader == null ? 380 : 2160);
     _motion.forward(from: 0);
-  }
-
-  void _pet() {
-    if (!_reduced) _animate(jump: true);
-  }
-
-  void _follow(Offset position) {
-    if (_reduced) return;
-    setState(() => _look = position / widget.size - const Offset(.5, .5));
   }
 
   @override
   void dispose() {
     _idle?.cancel();
     _motion.dispose();
-    _shader?.dispose();
+    for (final shader in _shaders ?? const <ui.FragmentShader>[]) {
+      shader.dispose();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final shader = _shader;
-    return SizedBox.square(
-      dimension: widget.size,
-      child: RepaintBoundary(
-        child: Semantics(
-          label: '戴瓶盖帽的小猫',
-          button: !_reduced,
-          child: MouseRegion(
-            cursor: _reduced ? MouseCursor.defer : SystemMouseCursors.click,
-            onHover: (event) => _follow(event.localPosition),
-            onExit: (_) => setState(() => _look = Offset.zero),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _reduced ? null : _pet,
-              child: shader == null
-                  ? const SizedBox.shrink()
-                  : TweenAnimationBuilder<Offset>(
-                      tween: Tween(end: _look),
-                      duration: OrbitMotion.durationOf(
-                        context,
-                        OrbitMotion.fast,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final unit = math.min(widget.size, constraints.maxWidth / _sceneWidth);
+        return SizedBox(
+          width: unit * _sceneWidth,
+          height: unit,
+          child: RepaintBoundary(
+            child: MouseRegion(
+              cursor: _enabled ? SystemMouseCursors.click : MouseCursor.defer,
+              onHover: _enabled
+                  ? (event) => setState(() {
+                      _look =
+                          event.localPosition / unit -
+                          const Offset(_sceneWidth / 2, .5);
+                    })
+                  : null,
+              onExit: (_) => setState(() => _look = Offset.zero),
+              child: TweenAnimationBuilder<Offset>(
+                tween: Tween(end: _look),
+                duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
+                curve: Curves.easeOut,
+                builder: (context, look, child) => AnimatedBuilder(
+                  animation: _motion,
+                  child: child,
+                  builder: (context, child) => CustomPaint(
+                    painter: _shaders == null
+                        ? null
+                        : _PetsPainter(_shaders!, look, _leader, _motion.value),
+                    child: child,
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final pet in _Pet.values)
+                      Expanded(
+                        child: Semantics(
+                          label: pet.label,
+                          button: _enabled,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _enabled ? () => _play(pet) : null,
+                          ),
+                        ),
                       ),
-                      curve: Curves.easeOut,
-                      builder: (context, look, _) => AnimatedBuilder(
-                        animation: _motion,
-                        builder: (context, _) {
-                          final t = _motion.value;
-                          final hop = _jumping ? 4 * t * (1 - t) : 0.0;
-                          final blink = _jumping
-                              ? 0.0
-                              : math.pow(math.sin(math.pi * t), 2).toDouble();
-                          return CustomPaint(
-                            painter: _CatPainter(
-                              shader,
-                              look,
-                              blink,
-                              hop,
-                              hop * math.cos(math.pi * t),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
 
-class _CatPainter extends CustomPainter {
-  const _CatPainter(this.shader, this.look, this.blink, this.hop, this.tilt);
-  final ui.FragmentShader shader;
+class _PetsPainter extends CustomPainter {
+  const _PetsPainter(this.shaders, this.look, this.leader, this.progress);
+  final List<ui.FragmentShader> shaders;
   final Offset look;
-  final double blink, hop, tilt;
+  final _Pet? leader;
+  final double progress;
 
   @override
   void paint(Canvas canvas, Size size) {
-    shader
-      ..setFloat(0, size.width)
-      ..setFloat(1, size.height)
-      ..setFloat(2, .06 + look.dx * 1.12)
-      ..setFloat(3, .13 + look.dy * .36)
-      ..setFloat(4, blink)
-      ..setFloat(5, hop)
-      ..setFloat(6, .035 + tilt * .32);
-    canvas.drawRect(Offset.zero & size, Paint()..shader = shader);
+    final unit = size.height;
+    final rally = leader?.rally;
+    // Three flights of 600 ms, with 180 ms to wind up and settle.
+    final time = 3.6 * progress - .3;
+    final flight = time.floor().clamp(0, 2);
+    final t = (time - flight).clamp(0.0, 1.0);
+    final weight = (math.min(progress, 1 - progress) * 12).clamp(0.0, 1.0);
+    Offset? ball;
+    if (rally != null && weight > 0) {
+      final start = rally[flight].contactX;
+      final dx = rally[flight + 1].contactX - start;
+      final height = .28 + .24 * dx.abs();
+      ball = Offset(start + dx * t, .64 - height * 4 * t * (1 - t));
+    }
+
+    for (final pet in _Pet.values) {
+      final side = pet.scale * unit;
+      var yaw = (.5 - pet.x / _sceneWidth) * .54 + look.dx * .45;
+      var pitch = .09 + look.dy * .36;
+      var hop = 0.0;
+      var tilt = .035;
+      var blink = 0.0;
+      if (ball != null) {
+        yaw += ((ball.dx - pet.x).clamp(-1.0, 1.0) * .61 - yaw) * weight;
+        pitch += ((ball.dy - .42) * .66 - pitch) * weight;
+        // Each pet springs up just before its catch and lands afterwards.
+        final beat = pet == leader && time > 1.5 ? 3 : rally!.indexOf(pet);
+        final phase = ((time - beat) / .43).clamp(-1.0, 1.0);
+        hop = (1 - phase * phase) * weight;
+        tilt += pet.pawSide * hop * .21;
+      } else if (leader == null && progress > 0 && progress < 1) {
+        final phase = (progress * 1.5 - pet.index * .25).clamp(0.0, 1.0);
+        blink = math.pow(math.sin(math.pi * phase), 2).toDouble();
+      }
+      final shader = shaders[pet.index]
+        ..setFloat(0, side)
+        ..setFloat(1, side)
+        ..setFloat(2, yaw)
+        ..setFloat(3, pitch)
+        ..setFloat(4, blink)
+        ..setFloat(5, hop)
+        ..setFloat(6, tilt)
+        ..setFloat(7, pet.index.toDouble())
+        ..setFloat(8, hop * pet.pawSide);
+      canvas.save();
+      canvas.translate(unit * pet.x - side / 2, (unit - side) * .94);
+      canvas.drawRect(
+        Rect.fromLTWH(0, 0, side, side),
+        Paint()..shader = shader,
+      );
+      canvas.restore();
+    }
+    if (ball != null) {
+      final center = ball * unit;
+      final radius = .079 * unit * weight;
+      const surface = RadialGradient(
+        center: Alignment(-.38, -.46),
+        radius: .79,
+        colors: [Color(0xfffffbd1), Color(0xffffcb38), Color(0xffd85509)],
+        stops: [0, .4, 1],
+      );
+      canvas.drawCircle(
+        center,
+        radius,
+        Paint()
+          ..shader = surface.createShader(
+            Rect.fromCircle(center: center, radius: radius),
+          ),
+      );
+    }
   }
 
   @override
-  bool shouldRepaint(_CatPainter old) =>
-      old.look != look ||
-      old.blink != blink ||
-      old.hop != hop ||
-      old.tilt != tilt;
+  bool shouldRepaint(_PetsPainter old) =>
+      old.look != look || old.leader != leader || old.progress != progress;
 }
