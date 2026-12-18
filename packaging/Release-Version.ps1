@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$Version = '',
     [ValidateSet('patch', 'minor', 'major')]
@@ -7,6 +7,7 @@ param(
     [string]$Notes = '',
     [string]$Formats = 'Desktop',
     [switch]$SkipTests,
+    [switch]$SkipCoreUpdateCheck,
     [switch]$DryRun
 )
 
@@ -88,9 +89,12 @@ try {
 
     Write-Host "==> Preparing release $tag (current: v$currentVer, pubspec build: +$nextBuild)" -ForegroundColor Cyan
     if ($DryRun) {
+        if (-not $SkipCoreUpdateCheck) {
+            & (Join-Path $PSScriptRoot 'Sync-SingBoxCore.ps1') -CheckOnly
+        }
         Write-Host "[DryRun] $currentVer -> $nextVer (+$nextBuild) | $branch -> $Remote | $tag"
-        Write-Host "计划执行版本同步、测试、打包与助手校验、提交、推送、发布和 GitHub latest 核验。"
-        Write-Host "预计生成未签名的 MSI、独立 Setup.exe、Portable.zip 和 SHA256SUMS.txt。本次未修改或发布任何文件。"
+        Write-Host "计划执行 sing-box 更新检查、版本同步、测试、打包与助手校验、提交、推送、发布和 GitHub latest 核验。"
+        Write-Host "预计生成未签名的 MSI、独立 Setup.exe、Portable.zip（均内置官方 sing-box 核心）和 SHA256SUMS.txt。本次未修改或发布任何文件。"
         return
     }
 
@@ -101,6 +105,19 @@ try {
     $remoteTag = git ls-remote --tags --refs $Remote "refs/tags/$tag"
     if ($LASTEXITCODE -ne 0) { throw "无法查询远端 $Remote 的版本标签。" }
     if ($remoteTag) { throw "远端已存在 $tag，请使用新版本号。" }
+
+    # 0. Check for upstream sing-box updates and cache the verified official ZIP before compiling.
+    $coreSyncParams = @{ PassThru = $true }
+    if ($SkipCoreUpdateCheck) {
+        $coreSyncParams.SkipUpdateCheck = $true
+    } else {
+        $coreSyncParams.UpdateManifest = $true
+    }
+    $coreMeta = & (Join-Path $PSScriptRoot 'Sync-SingBoxCore.ps1') @coreSyncParams
+    if ($LASTEXITCODE -ne 0 -or -not $coreMeta) {
+        throw 'Failed to verify or update sing-box core manifest.'
+    }
+    Write-Host "==> Bundling verified sing-box v$($coreMeta.Version) ($($coreMeta.ZipName))" -ForegroundColor Cyan
 
     # 1. Bump Cargo.toml and pubspec.yaml, and sync Cargo.lock workspace version.
     $utf8NoBom = [Text.UTF8Encoding]::new($false)
@@ -130,7 +147,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed.' }
         & cargo test --workspace --lib --locked
         if ($LASTEXITCODE -ne 0) { throw 'cargo lib tests failed.' }
-        & cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes
+        & cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes --test bundled_core
         if ($LASTEXITCODE -ne 0) { throw 'cargo integration tests failed.' }
 
         Write-Host '==> Running Flutter analyze and tests...' -ForegroundColor Cyan
@@ -147,15 +164,15 @@ try {
 
     # 3. Build Release & MSI installer BEFORE creating commit/tag so build failures never pollute git history.
     Write-Host "==> Building Windows installers for $tag..." -ForegroundColor Cyan
-    $buildArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Build-MsiInstaller.ps1'), '-Version', $nextVer, '-InstallWix')
+    $buildArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Build-MsiInstaller.ps1'), '-Version', $nextVer, '-InstallWix', '-SkipCoreUpdateCheck')
     $buildArgs += @('-Formats', ($selected -join ','), '-InstallTools')
     & pwsh @buildArgs
     if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed.' }
 
     $releaseFiles = @(Get-ChengliuReleaseFiles -Directory "$root/dist" -Version $nextVer)
 
-    # 4. Commit version bump & create tag.
-    git add Cargo.toml Cargo.lock apps/client/pubspec.yaml
+    # 4. Commit version bump (and core manifest update if sing-box upgraded) & create tag.
+    git add Cargo.toml Cargo.lock apps/client/pubspec.yaml crates/core_dist/core-manifest.json
     if ($LASTEXITCODE -ne 0) { throw 'git add failed.' }
     git commit -m "chore(release): $tag"
     if ($LASTEXITCODE -ne 0) { throw 'git commit failed.' }
@@ -169,7 +186,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'git push failed.' }
 
     # 6. Publish every verified installer and the checksum list.
-    & "$PSScriptRoot/Publish-GitHubRelease.ps1" -Tag $tag -Body $Notes
+    $coreNote = "- 内置官方代理核心：SagerNet/sing-box v$($coreMeta.Version)（GPLv3，源码：https://github.com/SagerNet/sing-box/tree/v$($coreMeta.Version)），开箱即用无需单独下载。"
+    $releaseBody = if ([string]::IsNullOrWhiteSpace($Notes)) {
+        $coreNote
+    } elseif ($Notes -notlike "*sing-box v$($coreMeta.Version)*") {
+        "$Notes`n$coreNote"
+    } else {
+        $Notes
+    }
+    & "$PSScriptRoot/Publish-GitHubRelease.ps1" -Tag $tag -Body $releaseBody
 
     Write-Host "==> Release $tag completed successfully!" -ForegroundColor Green
     $releaseFiles | ForEach-Object { Write-Host "    $_" }

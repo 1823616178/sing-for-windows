@@ -68,8 +68,8 @@ try {
     [void][IO.Directory]::CreateDirectory($cache)
     $env:TEMP = $work
     $env:TMP = $work
-    $core = 'sing-box-1.14.9-windows-amd64.zip'
-    if ($hashes.PSObject.Properties.Name -contains $core) {
+    $core = $hashes.PSObject.Properties.Name | Where-Object { $_ -like 'sing-box-*-windows-amd64.zip' } | Select-Object -First 1
+    if ($core) {
         if ((Get-FileHash -LiteralPath "$PSScriptRoot/$core" -Algorithm SHA256).Hash -ne $hashes.$core) {
             throw 'Corrupted core archive'
         }

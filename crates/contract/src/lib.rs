@@ -374,6 +374,8 @@ pub struct CoreInfo {
     pub target_arch: String,
     pub installed: bool,
     pub verified: bool,
+    #[serde(default)]
+    pub bundled: bool,
     pub installed_version: Option<String>,
     pub installed_arch: Option<String>,
     pub exe_sha256: String,

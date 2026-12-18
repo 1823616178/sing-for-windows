@@ -433,11 +433,13 @@ impl HelperController {
         let cache_dir = if trusted_rule_origin.is_some() {
             session_dir.join("cache")
         } else {
-            self.caches_dir().join(format!(
-                "{}-r{}",
-                sanitize_path_component(&profile_id)?,
-                revision
-            ))
+            self.caches_dir()
+                .join(format!(
+                    "{}-r{}",
+                    sanitize_path_component(&profile_id)?,
+                    revision
+                ))
+                .join(format!("v{}", sanitize_path_component(&core_version)?))
         };
         fs::create_dir_all(&rules_dir).map_err(|_| {
             AppError::new(
@@ -1135,7 +1137,7 @@ mod tests {
                 session_id: "s-1".into(),
                 profile_id: "p-1".into(),
                 revision: 1,
-                core_version: "1.14.9".into(),
+                core_version: chengliu_core_dist::current_manifest().version.into(),
                 raw_config_path: "unused".into(),
                 raw_config_sha256: "0".into(),
                 staged_rules: Vec::new(),

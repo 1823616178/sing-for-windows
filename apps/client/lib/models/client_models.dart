@@ -365,6 +365,7 @@ class CoreInfo {
     required this.targetArch,
     required this.installed,
     required this.verified,
+    this.bundled = false,
     this.installedVersion,
     this.installedArch,
     required this.exeSha256,
@@ -378,6 +379,7 @@ class CoreInfo {
   final String targetArch;
   final bool installed;
   final bool verified;
+  final bool bundled;
   final String? installedVersion;
   final String? installedArch;
   final String exeSha256;
@@ -387,10 +389,11 @@ class CoreInfo {
   final List<String> buildTags;
 
   factory CoreInfo.fromJson(Map<String, dynamic> j) => CoreInfo(
-    targetVersion: (j['target_version'] as String?) ?? '1.14.9',
+    targetVersion: (j['target_version'] as String?) ?? '1.14.10',
     targetArch: (j['target_arch'] as String?) ?? 'windows/amd64',
     installed: (j['installed'] as bool?) ?? false,
     verified: (j['verified'] as bool?) ?? false,
+    bundled: (j['bundled'] as bool?) ?? false,
     installedVersion: j['installed_version'] as String?,
     installedArch: j['installed_arch'] as String?,
     exeSha256: (j['exe_sha256'] as String?) ?? '',
@@ -1182,16 +1185,17 @@ class AppSnapshot {
     phase: ConnectionPhase.missingCore,
     reachability: ReachabilityState.unchecked,
     core: CoreInfo(
-      targetVersion: '1.14.9',
+      targetVersion: '1.14.10',
       targetArch: 'windows/amd64',
       installed: false,
       verified: false,
+      bundled: false,
       exeSha256: '',
       zipSha256:
-          '51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1',
+          'd7511909646e200c4e37ca518755d9c111d890eb41db7314e88c92c5f8005a77',
       sourceUrl:
-          'https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-windows-amd64.zip',
-      downloadSizeBytes: 33253213,
+          'https://github.com/SagerNet/sing-box/releases/download/v1.14.10/sing-box-1.14.10-windows-amd64.zip',
+      downloadSizeBytes: 31424990,
       buildTags: [],
     ),
     profiles: [],

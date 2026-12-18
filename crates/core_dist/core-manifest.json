@@ -1,0 +1,34 @@
+{
+  "version": "1.14.10",
+  "source_repo": "https://github.com/SagerNet/sing-box",
+  "license": "GPL-3.0-or-later",
+  "allowed_files": [
+    "sing-box.exe",
+    "libcronet.dll",
+    "LICENSE"
+  ],
+  "required_files": [
+    "sing-box.exe",
+    "LICENSE"
+  ],
+  "required_build_tags": [
+    "with_quic",
+    "with_clash_api"
+  ],
+  "amd64": {
+    "arch": "amd64",
+    "zip_name": "sing-box-1.14.10-windows-amd64.zip",
+    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.10/sing-box-1.14.10-windows-amd64.zip",
+    "zip_size_bytes": 31424990,
+    "zip_sha256": "d7511909646e200c4e37ca518755d9c111d890eb41db7314e88c92c5f8005a77",
+    "exe_sha256": "60b7336156e510111d69ebe58a82d3cef4f96450ee1c4aa65927bd2c4bf4f663"
+  },
+  "arm64": {
+    "arch": "arm64",
+    "zip_name": "sing-box-1.14.10-windows-arm64.zip",
+    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.10/sing-box-1.14.10-windows-arm64.zip",
+    "zip_size_bytes": 28082355,
+    "zip_sha256": "d222b986517aaf285e3ded7caa957dadf6f2a5b589ccad853b02fcf33025e2b4",
+    "exe_sha256": null
+  }
+}

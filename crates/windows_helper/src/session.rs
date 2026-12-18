@@ -12,8 +12,8 @@ use chengliu_contract::{
     ProxyMode, RecoveryItem, StagedRuleFile, MIN_LOCAL_PROXY_PORT,
 };
 use chengliu_core_dist::{
-    manifest_for, run_kernel_check, sha256_file, verify_and_extract_zip, verify_installed_binary,
-    version_install_dir,
+    cleanup_other_core_versions, manifest_for, run_kernel_check, sha256_file,
+    verify_and_extract_zip, verify_installed_binary, version_install_dir,
 };
 use chengliu_domain::{
     analyze_config_bytes_with_trusted_origin, materialize_runtime_config, RuntimeMaterializePlan,
@@ -226,6 +226,9 @@ impl HelperController {
                 let res = verify_and_extract_zip(manifest, &tmp_zip, &self.cores_dir());
                 let _ = fs::remove_file(&tmp_zip);
                 let installed = res?;
+                if self.active.is_none() {
+                    cleanup_other_core_versions(&self.cores_dir(), manifest);
+                }
                 Ok(HelperResponse::CoreInstalled {
                     version: installed.version,
                     arch: installed.arch,

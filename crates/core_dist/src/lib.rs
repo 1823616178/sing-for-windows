@@ -34,56 +34,134 @@ pub struct TrustedCoreRelease {
     pub required_build_tags: &'static [&'static str],
 }
 
-/// Official v1.14.9 Windows amd64 release verified against docs/03-core-config.md.
-pub const SING_BOX_1_14_9_WINDOWS_AMD64: TrustedCoreRelease = TrustedCoreRelease {
-    version: "1.14.9",
-    arch: "amd64",
-    zip_name: "sing-box-1.14.9-windows-amd64.zip",
-    download_url: "https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-windows-amd64.zip",
-    zip_size_bytes: 33_253_213,
-    zip_sha256: "51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1",
-    exe_sha256: Some("3b05bed4dcbfcaf2cea3de786486d8bcc0354582b104a31db67c3a7c27ff9b2c"),
-    allowed_files: &["sing-box.exe", "libcronet.dll", "LICENSE"],
-    required_files: &["sing-box.exe", "LICENSE"],
-    required_build_tags: &["with_quic", "with_clash_api"],
-};
+/// Subdirectory next to the packaged desktop executable containing the verified official core ZIP.
+pub const BUNDLED_CORE_DIR_NAME: &str = "bundled";
 
-/// Official v1.14.9 Windows arm64 candidate manifest (metadata recorded in docs/03-core-config.md).
-pub const SING_BOX_1_14_9_WINDOWS_ARM64: TrustedCoreRelease = TrustedCoreRelease {
-    version: "1.14.9",
-    arch: "arm64",
-    zip_name: "sing-box-1.14.9-windows-arm64.zip",
-    download_url: "https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-windows-arm64.zip",
-    zip_size_bytes: 0,
-    zip_sha256: "6b7e7f617d02b80d62ea6c8feac940cfa476fd6c3006d75365caa38014a07d2d",
-    exe_sha256: None,
-    allowed_files: &["sing-box.exe", "libcronet.dll", "LICENSE"],
-    required_files: &["sing-box.exe", "LICENSE"],
-    required_build_tags: &["with_quic", "with_clash_api"],
-};
+include!(concat!(env!("OUT_DIR"), "/core_manifest.rs"));
 
 pub fn current_manifest() -> &'static TrustedCoreRelease {
     if cfg!(target_arch = "aarch64") {
-        &SING_BOX_1_14_9_WINDOWS_ARM64
+        &CURRENT_WINDOWS_ARM64
     } else {
-        &SING_BOX_1_14_9_WINDOWS_AMD64
+        &CURRENT_WINDOWS_AMD64
     }
 }
 
 pub fn manifest_for(version: &str, arch: &str) -> Result<&'static TrustedCoreRelease, AppError> {
-    match (version, arch) {
-        ("1.14.9", "amd64") => Ok(&SING_BOX_1_14_9_WINDOWS_AMD64),
-        ("1.14.9", "arm64") => Ok(&SING_BOX_1_14_9_WINDOWS_ARM64),
-        (_, a) if a != "amd64" && a != "arm64" => Err(AppError::new(
+    match arch {
+        "amd64" if version == CURRENT_WINDOWS_AMD64.version => Ok(&CURRENT_WINDOWS_AMD64),
+        "arm64" if version == CURRENT_WINDOWS_ARM64.version => Ok(&CURRENT_WINDOWS_ARM64),
+        "amd64" | "arm64" => Err(AppError::new(
+            ErrorCode::CoreVersionMismatch,
+            ErrorStage::Core,
+            format!(
+                "版本 {version} 不在受信清单中，当前版本仅允许 v{}",
+                current_manifest().version
+            ),
+        )),
+        a => Err(AppError::new(
             ErrorCode::CoreArchMismatch,
             ErrorStage::Core,
             format!("不支持的内核架构：{a}"),
         )),
-        (v, _) => Err(AppError::new(
-            ErrorCode::CoreVersionMismatch,
-            ErrorStage::Core,
-            format!("版本 {v} 不在受信清单中，首版仅允许 v1.14.9"),
-        )),
+    }
+}
+
+#[cfg(windows)]
+fn is_reparse_point(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    fs::symlink_metadata(path)
+        .map(|m| (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+/// Default bundled core directory next to the running executable (`<exe_dir>/bundled`).
+pub fn default_bundled_core_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(BUNDLED_CORE_DIR_NAME)))
+}
+
+/// Locate the unmodified official core ZIP bundled alongside the application,
+/// rejecting symlinks/reparse points and unexpected file sizes.
+pub fn find_bundled_core_zip(manifest: &TrustedCoreRelease, bundled_dir: &Path) -> Option<PathBuf> {
+    if bundled_dir.as_os_str().is_empty() || is_reparse_point(bundled_dir) {
+        return None;
+    }
+    let zip_path = bundled_dir.join(manifest.zip_name);
+    if is_reparse_point(&zip_path) {
+        return None;
+    }
+    let meta = fs::metadata(&zip_path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    if manifest.zip_size_bytes > 0 && meta.len() != manifest.zip_size_bytes {
+        return None;
+    }
+    Some(zip_path)
+}
+
+/// Best-effort removal of superseded `sing-box-*-windows-*` directories under `base_dir`.
+pub fn cleanup_other_core_versions(base_dir: &Path, keep: &TrustedCoreRelease) {
+    let keep_name = format!("sing-box-{}-windows-{}", keep.version, keep.arch);
+    let Ok(entries) = fs::read_dir(base_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str == keep_name
+            || !(name_str.starts_with("sing-box-") && name_str.contains("-windows-"))
+        {
+            continue;
+        }
+        let path = entry.path();
+        if is_reparse_point(&path) {
+            continue;
+        }
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// Best-effort removal of superseded `sing-box-*-windows-*.zip` staging files.
+pub fn cleanup_other_staged_zips(staging_dir: &Path, keep: &TrustedCoreRelease) {
+    let Ok(entries) = fs::read_dir(staging_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str == keep.zip_name {
+            continue;
+        }
+        let is_core_archive = name_str.starts_with("sing-box-")
+            && name_str.contains("-windows-")
+            && (name_str.ends_with(".zip") || name_str.ends_with(".zip.part"));
+        if !is_core_archive {
+            continue;
+        }
+        let path = entry.path();
+        if is_reparse_point(&path) {
+            continue;
+        }
+        if path.is_file() {
+            let _ = fs::remove_file(&path);
+        }
     }
 }
 
@@ -100,9 +178,21 @@ pub struct VerifiedCoreInstall {
 
 /// Inspect an existing installation directory and build `CoreInfo`.
 pub fn inspect_core(manifest: &TrustedCoreRelease, base_dir: &Path) -> CoreInfo {
+    inspect_core_with_bundled(manifest, base_dir, None)
+}
+
+/// Inspect an existing installation directory together with optional bundled archive availability.
+pub fn inspect_core_with_bundled(
+    manifest: &TrustedCoreRelease,
+    base_dir: &Path,
+    bundled_dir: Option<&Path>,
+) -> CoreInfo {
     let install_dir = version_install_dir(base_dir, manifest);
     let exe_path = install_dir.join("sing-box.exe");
     let installed = exe_path.is_file();
+    let bundled = bundled_dir
+        .and_then(|dir| find_bundled_core_zip(manifest, dir))
+        .is_some();
 
     let verified_info = if installed {
         verify_installed_binary(manifest, &install_dir).ok()
@@ -115,6 +205,7 @@ pub fn inspect_core(manifest: &TrustedCoreRelease, base_dir: &Path) -> CoreInfo 
         target_arch: format!("windows/{}", manifest.arch),
         installed,
         verified: verified_info.is_some(),
+        bundled,
         installed_version: verified_info.as_ref().map(|v| v.version.clone()),
         installed_arch: verified_info
             .as_ref()
@@ -810,60 +901,105 @@ mod tests {
     #[test]
     fn k01_rejects_wrong_hash_traversal_and_unlisted_files() {
         let dir = tempfile::tempdir().unwrap();
+        let manifest = &CURRENT_WINDOWS_AMD64;
+        let prefix = format!("sing-box-{}-windows-{}", manifest.version, manifest.arch);
 
         // 1. Wrong hash rejected by verify_and_extract_zip
         let fake_zip = dir.path().join("fake.zip");
         make_zip(&fake_zip, &[("sing-box.exe", b"not real")]).unwrap();
-        let err = verify_and_extract_zip(&SING_BOX_1_14_9_WINDOWS_AMD64, &fake_zip, dir.path())
-            .unwrap_err();
+        let err = verify_and_extract_zip(manifest, &fake_zip, dir.path()).unwrap_err();
         assert_eq!(err.code, ErrorCode::CoreIntegrityFailed);
 
         // 2. Zip-slip traversal rejected even with matching zip hash
         let slip_zip = dir.path().join("slip.zip");
         make_zip(&slip_zip, &[("../evil.exe", b"boom")]).unwrap();
         let (sha, _) = sha256_file(&slip_zip).unwrap();
-        let err = extract_whitelisted_entries(
-            &SING_BOX_1_14_9_WINDOWS_AMD64,
-            &slip_zip,
-            dir.path(),
-            &sha,
-        )
-        .unwrap_err();
+        let err = extract_whitelisted_entries(manifest, &slip_zip, dir.path(), &sha).unwrap_err();
         assert_eq!(err.code, ErrorCode::CoreIntegrityFailed);
 
         // 3. Unlisted DLL rejected
         let extra_zip = dir.path().join("extra.zip");
+        let exe_entry = format!("{prefix}/sing-box.exe");
+        let evil_entry = format!("{prefix}/evil.dll");
+        let lic_entry = format!("{prefix}/LICENSE");
         make_zip(
             &extra_zip,
             &[
-                ("sing-box-1.14.9-windows-amd64/sing-box.exe", b"a"),
-                ("sing-box-1.14.9-windows-amd64/evil.dll", b"b"),
-                ("sing-box-1.14.9-windows-amd64/LICENSE", b"c"),
+                (&exe_entry, b"a"),
+                (&evil_entry, b"b"),
+                (&lic_entry, b"c"),
             ],
         )
         .unwrap();
         let (sha, _) = sha256_file(&extra_zip).unwrap();
-        let err = extract_whitelisted_entries(
-            &SING_BOX_1_14_9_WINDOWS_AMD64,
-            &extra_zip,
-            dir.path(),
-            &sha,
-        )
-        .unwrap_err();
+        let err = extract_whitelisted_entries(manifest, &extra_zip, dir.path(), &sha).unwrap_err();
         assert_eq!(err.code, ErrorCode::CoreIntegrityFailed);
     }
 
     #[test]
     fn parses_official_version_output() {
-        let sample = "sing-box version 1.14.9\n\nEnvironment: go1.24.0 windows/amd64\nTags: with_gvisor,with_quic,with_clash_api,with_utls\n";
-        let info = parse_and_verify_version_output(
-            &SING_BOX_1_14_9_WINDOWS_AMD64,
-            sample,
-            "abc".to_string(),
-        )
-        .unwrap();
-        assert_eq!(info.version, "1.14.9");
+        let manifest = &CURRENT_WINDOWS_AMD64;
+        let sample = format!(
+            "sing-box version {}\n\nEnvironment: go1.24.0 windows/amd64\nTags: with_gvisor,with_quic,with_clash_api,with_utls\n",
+            manifest.version
+        );
+        let info = parse_and_verify_version_output(manifest, &sample, "abc".to_string()).unwrap();
+        assert_eq!(info.version, manifest.version);
         assert_eq!(info.arch, "amd64");
         assert!(info.build_tags.iter().any(|t| t == "with_clash_api"));
+    }
+
+    #[test]
+    fn bundled_core_discovery_and_cleanup_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = TrustedCoreRelease {
+            version: "1.14.99",
+            arch: "amd64",
+            zip_name: "sing-box-1.14.99-windows-amd64.zip",
+            download_url: "https://example.invalid/sing-box-1.14.99-windows-amd64.zip",
+            zip_size_bytes: 5,
+            zip_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+            exe_sha256: None,
+            allowed_files: &["sing-box.exe", "LICENSE"],
+            required_files: &["sing-box.exe", "LICENSE"],
+            required_build_tags: &[],
+        };
+
+        let bundled = dir.path().join("bundled");
+        fs::create_dir_all(&bundled).unwrap();
+        let zip_path = bundled.join(manifest.zip_name);
+        fs::write(&zip_path, b"1234").unwrap(); // wrong size
+        assert!(find_bundled_core_zip(&manifest, &bundled).is_none());
+
+        fs::write(&zip_path, b"12345").unwrap(); // exact size
+        assert_eq!(
+            find_bundled_core_zip(&manifest, &bundled).as_deref(),
+            Some(zip_path.as_path())
+        );
+
+        let cores = dir.path().join("cores");
+        let old_dir = cores.join("sing-box-1.14.9-windows-amd64");
+        let keep_dir = version_install_dir(&cores, &manifest);
+        let unrelated = cores.join("custom-dir");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&keep_dir).unwrap();
+        fs::create_dir_all(&unrelated).unwrap();
+        cleanup_other_core_versions(&cores, &manifest);
+        assert!(!old_dir.exists());
+        assert!(keep_dir.exists());
+        assert!(unrelated.exists());
+
+        let staging = dir.path().join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        let old_zip = staging.join("sing-box-1.14.9-windows-amd64.zip");
+        let keep_zip = staging.join(manifest.zip_name);
+        let other_file = staging.join("keep.txt");
+        fs::write(&old_zip, b"old").unwrap();
+        fs::write(&keep_zip, b"new").unwrap();
+        fs::write(&other_file, b"keep").unwrap();
+        cleanup_other_staged_zips(&staging, &manifest);
+        assert!(!old_zip.exists());
+        assert!(keep_zip.exists());
+        assert!(other_file.exists());
     }
 }

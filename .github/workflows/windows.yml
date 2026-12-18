@@ -60,7 +60,7 @@ jobs:
           cache: true
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo test --workspace --lib --locked
-      - run: cargo test --locked --test m1_acceptance --test session_regression --test portal --test proxy_modes --test update
+      - run: cargo test --locked --test m1_acceptance --test session_regression --test portal --test proxy_modes --test update --test bundled_core
       - working-directory: apps/client
         run: flutter pub get --enforce-lockfile
       - working-directory: apps/client
@@ -94,7 +94,8 @@ jobs:
         env:
           VERSION: ${{ steps.release.outputs.version }}
         run: |
-          ./packaging/Build-MsiInstaller.ps1 -Version $env:VERSION -InstallWix -InstallTools
+          ./packaging/Sync-SingBoxCore.ps1 -CheckOnly
+          ./packaging/Build-MsiInstaller.ps1 -Version $env:VERSION -InstallWix -InstallTools -SkipCoreUpdateCheck
           . ./packaging/InstallerFormats.ps1
           $files = @(Get-ChengliuReleaseFiles -Directory dist -Version $env:VERSION)
           if ($files.Count -ne 4) { throw 'Expected MSI, standalone Setup, portable ZIP and checksums' }

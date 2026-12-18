@@ -474,7 +474,9 @@ class _CoreStatusPill extends StatelessWidget {
                 ),
                 if (!verified)
                   Text(
-                    '可先登录预览配置，连接前再去设置页一键安装即可',
+                    snap.core.bundled
+                        ? '安装包已内置核心，前往设置页即可离线一键恢复'
+                        : '可先登录预览配置，连接前再去设置页一键安装即可',
                     style: TextStyle(fontSize: 11.5, color: t.textSecondary),
                   ),
               ],
@@ -483,7 +485,7 @@ class _CoreStatusPill extends StatelessWidget {
           if (!verified) ...[
             const SizedBox(width: 8),
             OrbitButton(
-              label: '前往安装',
+              label: snap.core.bundled ? '前往恢复' : '前往安装',
               compact: true,
               style: OrbitButtonStyle.secondary,
               onPressed: () => controller.setPage(NavPage.settings),

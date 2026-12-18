@@ -47,12 +47,29 @@ try {
             throw "MSI 运行库摘要不匹配 $dll"
         }
     }
+    $coreManifest = Get-Content -LiteralPath (Join-Path $root 'crates/core_dist/core-manifest.json') -Raw | ConvertFrom-Json
+    $coreZipName = [string]$coreManifest.amd64.zip_name
+    $coreZipSha = ([string]$coreManifest.amd64.zip_sha256).ToLowerInvariant()
+    $coreEntry = $authoring.SelectSingleNode("//*[local-name()='File' and @Name='$coreZipName']")
+    if (!$coreEntry) { throw "MSI 缺少内置代理核心压缩包 $coreZipName" }
+    $actualCoreHash = (Get-FileHash -LiteralPath (Join-Path $extracted "File/$($coreEntry.Id)") -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualCoreHash -cne $coreZipSha) {
+        throw "MSI 内置代理核心摘要与清单不一致：$coreZipName"
+    }
+    if ($ExpectedDirectory) {
+        $expectedCore = Get-FileHash -LiteralPath (Join-Path $ExpectedDirectory "bundled/$coreZipName") -Algorithm SHA256
+        if ($actualCoreHash -cne $expectedCore.Hash.ToLowerInvariant()) {
+            throw "MSI 内置代理核心与打包目录不一致：$coreZipName"
+        }
+    }
+    $licenseEntry = $authoring.SelectSingleNode("//*[local-name()='File' and @Name='THIRD_PARTY_SING_BOX_LICENSE.txt']")
+    if (!$licenseEntry) { throw 'MSI 缺少 sing-box GPLv3 第三方声明文件 THIRD_PARTY_SING_BOX_LICENSE.txt' }
     foreach ($marker in @('ChengliuTunService', '--service', '--configure-service-acl')) {
         if ($decompiled -notlike "*$marker*") {
             throw "MSI 中缺少预期的按需 TUN 服务定义标记：$marker"
         }
     }
-    Write-Host "MSI 内的客户端、助手与按需 TUN 服务校验通过。 $msi" -ForegroundColor Green
+    Write-Host "MSI 内的客户端、助手、内置核心（v$($coreManifest.version)）与按需 TUN 服务校验通过。 $msi" -ForegroundColor Green
 } finally {
     $resolved = (Resolve-Path -LiteralPath $work).Path
     if ($resolved -eq (Join-Path $target $name) -and !(Get-Item -LiteralPath $resolved).LinkType) {

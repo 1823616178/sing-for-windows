@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+$')][string]$Tag,
@@ -52,15 +52,18 @@ if (!$VerifyOnly) {
     $releases = Invoke-RestMethod "$api/releases?per_page=100" -Headers $auth -TimeoutSec 30
     $release = $releases | Where-Object { $_.tag_name -ceq $Tag } | Select-Object -First 1
     if (!$release) {
-        if (!$Body) { $Body = "澄流 $Tag · Windows x64" }
+        $coreManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../crates/core_dist/core-manifest.json') -Raw | ConvertFrom-Json
+        if (!$Body) {
+            $Body = "澄流 $Tag · Windows x64`n`n- 内置官方代理核心：SagerNet/sing-box v$($coreManifest.version)（GPLv3，源码：$($coreManifest.source_repo)/tree/v$($coreManifest.version)），开箱即用无需单独下载。"
+        }
         $Body += @"
 
 
 请选择一种 Windows x64 版本。升级时请沿用原格式。
 
-- Setup.exe 为独立安装版。
-- Portable.zip 为免安装版。完整解压到可写目录，运行 Chengliu 文件夹中的 chengliu.exe。升级前请退出程序并保留 ChengliuData 文件夹。
-- MSI 提供按需 TUN 服务和应用内 MSI 升级。旧版通过 Burn、Inno 或 NSIS 引导安装的用户请继续使用 MSI。
+- Setup.exe 为独立安装版（已内置官方 sing-box v$($coreManifest.version) 代理核心）。
+- Portable.zip 为免安装版（已内置官方 sing-box v$($coreManifest.version) 代理核心）。完整解压到可写目录，运行 Chengliu 文件夹中的 chengliu.exe。升级前请退出程序并保留 ChengliuData 文件夹。
+- MSI 提供按需 TUN 服务和应用内 MSI 升级（已内置官方 sing-box v$($coreManifest.version) 代理核心）。旧版通过 Burn、Inno 或 NSIS 引导安装的用户请继续使用 MSI。
 
 本版未进行代码签名，Windows 可能提示未知发布者。请使用 SHA256SUMS.txt 核对下载文件。
 "@

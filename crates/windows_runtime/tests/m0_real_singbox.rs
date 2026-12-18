@@ -3,7 +3,7 @@ use chengliu_contract::{
     DEFAULT_LOCAL_PROXY_PORT,
 };
 use chengliu_core_dist::{
-    download_official_zip, run_kernel_check, verify_and_extract_zip, SING_BOX_1_14_9_WINDOWS_AMD64,
+    download_official_zip, run_kernel_check, verify_and_extract_zip, CURRENT_WINDOWS_AMD64,
 };
 use chengliu_domain::{analyze_config_bytes, materialize_runtime_config, RuntimeMaterializePlan};
 use chengliu_windows_helper::win_net::{capture_network_baseline, verify_network_restored};
@@ -20,13 +20,25 @@ mod helper_binary;
 use helper_binary::helper_binary_path;
 
 async fn ensure_cached_official_zip() -> PathBuf {
+    let manifest = &CURRENT_WINDOWS_AMD64;
+    let repo_cache = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/core-cache")
+        .join(manifest.zip_name);
+    if repo_cache.is_file() {
+        return repo_cache;
+    }
     let cache_dir = std::env::temp_dir().join("chengliu-m0-official-cache");
     std::fs::create_dir_all(&cache_dir).unwrap();
-    let zip_path = cache_dir.join(SING_BOX_1_14_9_WINDOWS_AMD64.zip_name);
+    let zip_path = cache_dir.join(manifest.zip_name);
     if !zip_path.is_file() {
-        download_official_zip(&SING_BOX_1_14_9_WINDOWS_AMD64, &zip_path, |_, _| {})
+        download_official_zip(manifest, &zip_path, |_, _| {})
             .await
-            .expect("failed to download official sing-box v1.14.9 x64 ZIP");
+            .unwrap_or_else(|e| {
+                panic!(
+                    "failed to download official sing-box v{} x64 ZIP: {e}",
+                    manifest.version
+                )
+            });
     }
     zip_path
 }
@@ -37,7 +49,7 @@ async fn ip_routing_passes_real_kernel_check_without_starting_network() {
     let official_zip = ensure_cached_official_zip().await;
     let tmp = tempfile::tempdir().unwrap();
     let verified = verify_and_extract_zip(
-        &SING_BOX_1_14_9_WINDOWS_AMD64,
+        &CURRENT_WINDOWS_AMD64,
         &official_zip,
         &tmp.path().join("cores"),
     )
@@ -98,10 +110,9 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
     let official_zip = ensure_cached_official_zip().await;
     let tmp = tempfile::tempdir().unwrap();
     let local_cores = tmp.path().join("local-cores");
-    let verified =
-        verify_and_extract_zip(&SING_BOX_1_14_9_WINDOWS_AMD64, &official_zip, &local_cores)
-            .expect("official v1.14.9 ZIP verification failed");
-    assert_eq!(verified.version, "1.14.9");
+    let verified = verify_and_extract_zip(&CURRENT_WINDOWS_AMD64, &official_zip, &local_cores)
+        .expect("official sing-box ZIP verification failed");
+    assert_eq!(verified.version, CURRENT_WINDOWS_AMD64.version);
     assert_eq!(verified.arch, "amd64");
     assert!(verified.build_tags.iter().any(|t| t == "with_quic"));
     assert!(verified.build_tags.iter().any(|t| t == "with_clash_api"));
@@ -172,8 +183,8 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
         .client
         .send_request(&HelperRequest::InstallCore {
             zip_path: official_zip.to_string_lossy().into_owned(),
-            expected_zip_sha256: SING_BOX_1_14_9_WINDOWS_AMD64.zip_sha256.to_string(),
-            expected_version: "1.14.9".to_string(),
+            expected_zip_sha256: CURRENT_WINDOWS_AMD64.zip_sha256.to_string(),
+            expected_version: CURRENT_WINDOWS_AMD64.version.to_string(),
             expected_arch: "amd64".to_string(),
         })
         .unwrap();
@@ -184,11 +195,11 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             exe_sha256,
             ..
         } => {
-            assert_eq!(version, "1.14.9");
+            assert_eq!(version, CURRENT_WINDOWS_AMD64.version);
             assert_eq!(arch, "amd64");
             assert_eq!(
                 exe_sha256,
-                SING_BOX_1_14_9_WINDOWS_AMD64.exe_sha256.unwrap()
+                CURRENT_WINDOWS_AMD64.exe_sha256.unwrap()
             );
         }
         other => panic!("unexpected InstallCore response: {other:?}"),
@@ -208,7 +219,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             session_id: "m0-tamper-01".to_string(),
             profile_id: "prf-test".to_string(),
             revision: 1,
-            core_version: "1.14.9".to_string(),
+            core_version: CURRENT_WINDOWS_AMD64.version.to_string(),
             raw_config_path: raw_cfg_path.to_string_lossy().into_owned(),
             raw_config_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
                 .to_string(),
@@ -239,7 +250,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             session_id: sid.to_string(),
             profile_id: "prf-test".to_string(),
             revision: 1,
-            core_version: "1.14.9".to_string(),
+            core_version: CURRENT_WINDOWS_AMD64.version.to_string(),
             raw_config_path: raw_cfg_path.to_string_lossy().into_owned(),
             raw_config_sha256: raw_sha.clone(),
             staged_rules: Vec::new(),
@@ -348,7 +359,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             session_id: sid_crash.to_string(),
             profile_id: "prf-test".to_string(),
             revision: 1,
-            core_version: "1.14.9".to_string(),
+            core_version: CURRENT_WINDOWS_AMD64.version.to_string(),
             raw_config_path: raw_cfg_path.to_string_lossy().into_owned(),
             raw_config_sha256: raw_sha,
             staged_rules: Vec::new(),
@@ -399,7 +410,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             session_id: sid_local.to_string(),
             profile_id: "prf-test".to_string(),
             revision: 1,
-            core_version: "1.14.9".to_string(),
+            core_version: CURRENT_WINDOWS_AMD64.version.to_string(),
             raw_config_path: raw_cfg_path.to_string_lossy().into_owned(),
             raw_config_sha256: hex::encode(Sha256::digest(VALID_MINIMAL.as_bytes())),
             staged_rules: Vec::new(),
@@ -559,8 +570,8 @@ async fn real_wintun_crash_cleans_adapter_routes_dns_and_process() {
         .client
         .send_request(&HelperRequest::InstallCore {
             zip_path: official_zip.to_string_lossy().into_owned(),
-            expected_zip_sha256: SING_BOX_1_14_9_WINDOWS_AMD64.zip_sha256.to_string(),
-            expected_version: "1.14.9".to_string(),
+            expected_zip_sha256: CURRENT_WINDOWS_AMD64.zip_sha256.to_string(),
+            expected_version: CURRENT_WINDOWS_AMD64.version.to_string(),
             expected_arch: "amd64".to_string(),
         })
         .unwrap();
@@ -583,7 +594,7 @@ async fn real_wintun_crash_cleans_adapter_routes_dns_and_process() {
             session_id: sid.to_string(),
             profile_id: "prf-test".to_string(),
             revision: 1,
-            core_version: "1.14.9".to_string(),
+            core_version: CURRENT_WINDOWS_AMD64.version.to_string(),
             raw_config_path: raw_cfg_path.to_string_lossy().into_owned(),
             raw_config_sha256: hex::encode(Sha256::digest(&raw_config)),
             staged_rules: Vec::new(),

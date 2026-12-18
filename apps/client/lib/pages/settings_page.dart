@@ -296,13 +296,16 @@ class SettingsPage extends StatelessWidget {
                   children: [
                     OrbitRowLine(
                       title: '代理核心组件（sing-box）',
-                      subtitle:
-                          'v${core.targetVersion} · ${core.targetArch} · 约 ${(core.downloadSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB（自动进行安全校验）',
+                      subtitle: core.bundled
+                          ? 'v${core.targetVersion} · ${core.targetArch} · 已内置于安装包（离线自动安全校验）'
+                          : 'v${core.targetVersion} · ${core.targetArch} · 约 ${(core.downloadSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB（自动进行安全校验）',
                       trailing: OrbitTag(
                         icon: core.verified
                             ? LucideIcons.shieldCheck
                             : LucideIcons.circleAlert,
-                        label: core.verified ? '已就绪' : '未安装',
+                        label: core.verified
+                            ? (core.bundled ? '内置 · 已就绪' : '已就绪')
+                            : '未安装',
                         warning: !core.verified,
                       ),
                     ),
@@ -363,8 +366,12 @@ class SettingsPage extends StatelessWidget {
                         runSpacing: 8,
                         children: [
                           OrbitButton(
-                            label: core.verified ? '重新下载安装' : '一键下载安装',
-                            icon: LucideIcons.download,
+                            label: core.bundled
+                                ? (core.verified ? '重新校验内置核心' : '从内置包恢复安装')
+                                : (core.verified ? '重新下载安装' : '一键下载安装'),
+                            icon: core.bundled
+                                ? LucideIcons.shieldCheck
+                                : LucideIcons.download,
                             style: core.verified
                                 ? OrbitButtonStyle.secondary
                                 : OrbitButtonStyle.primary,
@@ -526,6 +533,11 @@ class SettingsPage extends StatelessWidget {
                 ),
               ],
             ),
+            const SizedBox(height: 6),
+            Text(
+              '代理核心：SagerNet/sing-box v${core.targetVersion}（GPLv3 协议，源码见 github.com/SagerNet/sing-box/tree/v${core.targetVersion}；本软件与 sing-box 官方无隶属关系）',
+              style: TextStyle(fontSize: 11, color: t.textDisabled),
+            ),
           ],
         ),
       ),
@@ -607,7 +619,9 @@ Future<void> _confirmClearAllData(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '同时删除已下载的代理核心（sing-box）',
+                            snap.core.bundled
+                                ? '同时删除已安装的代理核心（sing-box）'
+                                : '同时删除已下载的代理核心（sing-box）',
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
@@ -616,7 +630,9 @@ Future<void> _confirmClearAllData(
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '默认保留代理核心以便下次直接使用；开启后会一并删除（下次需重新下载 ${(snap.core.downloadSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB）',
+                            snap.core.bundled
+                                ? '默认保留代理核心以便下次直接使用；开启后会清理已解压核心（下次可从内置包离线恢复，无需重新下载）'
+                                : '默认保留代理核心以便下次直接使用；开启后会一并删除（下次需重新下载 ${(snap.core.downloadSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB）',
                             style: TextStyle(
                               fontSize: 11.5,
                               color: t.textSecondary,

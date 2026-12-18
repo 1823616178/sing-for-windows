@@ -23,9 +23,12 @@ foreach ($file in Get-ChildItem -LiteralPath $stage -Recurse -Force) {
     }
     if (!$file.PSIsContainer) { $entries.Add("Chengliu/$relative", $file.FullName) }
 }
+$coreManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../crates/core_dist/core-manifest.json') -Raw | ConvertFrom-Json
+$coreZipRel = "bundled/$($coreManifest.amd64.zip_name)"
 foreach ($required in 'chengliu.exe','chengliu-helper.exe','chengliu_bridge.dll','flutter_windows.dll',
         'data/app.so','data/icudtl.dat','data/flutter_assets/AssetManifest.bin',
-        'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
+        'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll',
+        $coreZipRel,'bundled/THIRD_PARTY_SING_BOX_LICENSE.txt') {
     if (!$entries.ContainsKey("Chengliu/$required")) { throw "Missing payload: $required" }
 }
 & "$PSScriptRoot/Set-HelperDigest.ps1" -BundleDirectory $stage -VerifyOnly

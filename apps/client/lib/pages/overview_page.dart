@@ -144,10 +144,11 @@ class OverviewPage extends StatelessWidget {
           OrbitBanner(
             tone: OrbitBannerTone.warning,
             title: '尚未安装代理核心（sing-box）',
-            message:
-                '连接前需先安装代理核心 v${snap.core.targetVersion}；安装前你仍可先登录账号或导入配置。',
+            message: snap.core.bundled
+                ? '安装包已内置代理核心 v${snap.core.targetVersion}，前往设置页即可离线一键恢复，无需联网下载。'
+                : '连接前需先安装代理核心 v${snap.core.targetVersion}；安装前你仍可先登录账号或导入配置。',
             trailing: OrbitButton(
-              label: '前往设置安装',
+              label: snap.core.bundled ? '前往设置恢复' : '前往设置安装',
               compact: true,
               style: OrbitButtonStyle.primary,
               onPressed: () => controller.setPage(NavPage.settings),

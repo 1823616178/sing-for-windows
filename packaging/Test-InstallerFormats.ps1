@@ -39,8 +39,12 @@ try {
     Copy-Item -LiteralPath "$stage/chengliu.exe" -Destination "$stage/chengliu-helper.exe"
     & "$PSScriptRoot/Set-HelperDigest.ps1" -BundleDirectory $stage
     [void][IO.Directory]::CreateDirectory("$stage/data/flutter_assets")
+    [void][IO.Directory]::CreateDirectory("$stage/bundled")
+    $coreManifest = Get-Content -LiteralPath "$PSScriptRoot/../crates/core_dist/core-manifest.json" -Raw | ConvertFrom-Json
+    $coreZipRel = "bundled/$($coreManifest.amd64.zip_name)"
     foreach ($name in 'chengliu_bridge.dll','flutter_windows.dll','msvcp140.dll','vcruntime140.dll',
-                      'vcruntime140_1.dll','data/app.so','data/icudtl.dat','data/flutter_assets/AssetManifest.bin') {
+                      'vcruntime140_1.dll','data/app.so','data/icudtl.dat','data/flutter_assets/AssetManifest.bin',
+                      $coreZipRel,'bundled/THIRD_PARTY_SING_BOX_LICENSE.txt') {
         Set-Content -LiteralPath "$stage/$name" -Value "Test fixture $name"
     }
     $options = @{Version = '1.0.0'; StageDirectory = $stage; Directory = $dir; InstallTools = $InstallTools}

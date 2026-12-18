@@ -153,14 +153,17 @@ impl AppService {
 
         let manifest = current_manifest();
         let staged_zip = self.store.core_zip_staging_path(manifest.zip_name);
-        let staged_core = staged_zip
-            .is_file()
-            .then(|| crate::runtime_trait::StagedCore {
-                zip_path: staged_zip,
-                sha256: manifest.zip_sha256.to_string(),
-                version: manifest.version.to_string(),
-                arch: manifest.arch.to_string(),
-            });
+        let core_zip_source = if staged_zip.is_file() {
+            Some(staged_zip)
+        } else {
+            self.find_bundled_core_zip(manifest)
+        };
+        let staged_core = core_zip_source.map(|zip_path| crate::runtime_trait::StagedCore {
+            zip_path,
+            sha256: manifest.zip_sha256.to_string(),
+            version: manifest.version.to_string(),
+            arch: manifest.arch.to_string(),
+        });
 
         inner.running = saved_summary(inner, &rec);
         inner.running_servers = geo::servers(&raw_bytes);
@@ -174,7 +177,7 @@ impl AppService {
             session_id: new_sid,
             profile_id,
             revision: expected_revision,
-            core_version: rev_rec.core_version.clone(),
+            core_version: manifest.version.to_string(),
             raw_config_path: handoff_path,
             raw_config_sha256: rev_rec.raw_sha256.clone(),
             staged_rules,

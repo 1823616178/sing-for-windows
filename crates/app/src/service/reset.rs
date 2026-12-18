@@ -103,7 +103,12 @@ impl AppService {
                     inner.recovery_checked_at_ms = None;
                 }
                 if clear_core {
-                    inner.core = inspect_core(current_manifest(), &self.store.cores_dir());
+                    let bundled_dir = self.bundled_core_dir();
+                    inner.core = inspect_core_with_bundled(
+                        current_manifest(),
+                        &self.store.cores_dir(),
+                        bundled_dir.as_deref(),
+                    );
                 }
                 recompute_prerequisites(&mut inner);
                 disk_res

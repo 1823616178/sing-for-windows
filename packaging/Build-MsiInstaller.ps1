@@ -6,6 +6,7 @@ param(
     [switch]$InstallWix,
     [string]$Formats = 'Desktop',
     [switch]$InstallTools,
+    [switch]$SkipCoreUpdateCheck,
     [string]$Culture = 'zh-CN'
 )
 
@@ -57,6 +58,15 @@ if ([string]::IsNullOrWhiteSpace($OutputDir)) {
 
 Write-Host "==> Packaging Chengliu v$displayVersion ($($selected -join ', '))" -ForegroundColor Cyan
 
+if (-not $SkipCoreUpdateCheck) {
+    if ($SkipBuild) {
+        & (Join-Path $PSScriptRoot 'Sync-SingBoxCore.ps1')
+    } else {
+        & (Join-Path $PSScriptRoot 'Sync-SingBoxCore.ps1') -UpdateManifest
+    }
+    if ($LASTEXITCODE -ne 0) { throw 'sing-box core sync failed.' }
+}
+
 if (-not $SkipBuild) {
     Write-Host '==> Building Rust release binaries (chengliu-windows-helper, chengliu-bridge)...'
     Push-Location $root
@@ -104,7 +114,7 @@ foreach ($native in @('chengliu-helper.exe', 'chengliu_bridge.dll')) {
 }
 
 # Never package an extracted user's data or a marker from a previous distribution.
-foreach ($name in 'ChengliuData','chengliu.portable','chengliu.setup') {
+foreach ($name in 'ChengliuData','chengliu.portable','chengliu.setup','bundled') {
     if (Test-Path -LiteralPath "$releaseDir/$name") { throw "Unexpected $name in the Flutter build directory." }
 }
 # Stage clean payload directory for WiX harvesting.
@@ -124,6 +134,8 @@ Get-ChildItem -LiteralPath $releaseDir | Where-Object {
 } | Copy-Item -Destination $stageDir -Recurse -Force
 
 & (Join-Path $PSScriptRoot 'Copy-VcRuntime.ps1') -Destination $stageDir
+& (Join-Path $PSScriptRoot 'Sync-SingBoxCore.ps1') -SkipUpdateCheck -StageDirectory $stageDir
+if ($LASTEXITCODE -ne 0) { throw 'Failed to stage bundled sing-box core archive.' }
 
 $iconInStage = Join-Path $stageDir 'chengliu.ico'
 if (-not (Test-Path -LiteralPath $iconInStage)) {

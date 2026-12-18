@@ -1136,16 +1136,21 @@ class ClientController extends StateNotifier<ClientUiState> {
 
   Future<void> downloadOfficialCore() async {
     if (state.busyAction) return;
+    final ver = state.snapshot.core.targetVersion;
+    final bundled = state.snapshot.core.bundled;
     state = state.copyWith(
       busyAction: true,
-      coreProgress: () =>
-          const ProgressBannerState(label: '正在下载代理核心（sing-box v1.14.9）…'),
+      coreProgress: () => ProgressBannerState(
+        label: bundled
+            ? '正在从内置包校验并安装代理核心（sing-box v$ver）…'
+            : '正在下载代理核心（sing-box v$ver）…',
+      ),
     );
     try {
       await _backend.prepareCoreOnline();
       final snap = await _backend.getSnapshot();
       _acceptSnapshot(snap);
-      showToast('代理核心（sing-box v1.14.9）安装成功');
+      showToast('代理核心（sing-box v${snap.core.targetVersion}）安装成功');
     } catch (e) {
       showToast(e.toString());
     } finally {

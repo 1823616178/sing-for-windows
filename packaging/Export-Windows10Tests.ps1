@@ -26,17 +26,22 @@ try {
     Copy-Item -LiteralPath "$dest/vcruntime140.dll" -Destination "$dest/deps" -Force
     $files = @('chengliu-helper.exe','deps/real_recovery.exe','deps/m0_real_singbox.exe',
                'vcruntime140.dll','deps/vcruntime140.dll')
-    $core = 'sing-box-1.14.9-windows-amd64.zip'
-    $source = Join-Path $env:TEMP "chengliu-m0-official-cache/$core"
-    if (Test-Path -LiteralPath $source) {
-        $hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
-        if ($hash -ne '51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1') {
+    $coreManifest = Get-Content -LiteralPath (Join-Path $PWD 'crates/core_dist/core-manifest.json') -Raw | ConvertFrom-Json
+    $core = [string]$coreManifest.amd64.zip_name
+    $coreSha = ([string]$coreManifest.amd64.zip_sha256).ToLowerInvariant()
+    $source = @(
+        (Join-Path $PWD "target/core-cache/$core"),
+        (Join-Path $env:TEMP "chengliu-m0-official-cache/$core")
+    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($source) {
+        $hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($hash -cne $coreSha) {
             throw 'Unexpected cached core digest'
         }
         Copy-Item -LiteralPath $source -Destination $dest -Force
         $files += $core
     } elseif ($Offline) {
-        throw "Missing verified core in $source"
+        throw "Missing verified core $core in target/core-cache or TEMP cache"
     }
     $hashes = [ordered]@{}
     foreach ($file in $files) {

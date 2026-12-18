@@ -10,8 +10,9 @@ use chengliu_contract::{
     DEFAULT_LOCAL_PROXY_PORT, MAX_LOG_ENTRIES, MAX_TRAFFIC_POINTS, MIN_LOCAL_PROXY_PORT,
 };
 use chengliu_core_dist::{
-    current_manifest, download_official_zip, inspect_core, verify_and_extract_zip,
-    version_install_dir,
+    cleanup_other_core_versions, cleanup_other_staged_zips, current_manifest,
+    default_bundled_core_dir, download_official_zip, find_bundled_core_zip,
+    inspect_core_with_bundled, verify_and_extract_zip, version_install_dir, TrustedCoreRelease,
 };
 use chengliu_domain::{
     analyze_config_bytes_with_trusted_origin, diff_profile_summaries, materialize_runtime_config,
@@ -34,6 +35,7 @@ pub struct AppConfig {
     pub allow_loopback_urls_for_tests: bool,
     pub test_no_tun: bool,
     pub assume_core_ready_for_tests: bool,
+    pub bundled_core_dir: Option<PathBuf>,
     pub update_repo_url: Option<String>,
     pub current_app_version_override: Option<String>,
 }
@@ -229,7 +231,39 @@ impl AppService {
         let portal_profile_id = portal::restore_login(&store, &index, &summaries)?;
         let preferences = store.load_preferences();
         let manifest = current_manifest();
-        let mut core = inspect_core(manifest, &store.cores_dir());
+        let bundled_dir = cfg
+            .bundled_core_dir
+            .clone()
+            .or_else(default_bundled_core_dir);
+        let mut core =
+            inspect_core_with_bundled(manifest, &store.cores_dir(), bundled_dir.as_deref());
+        let mut bundled_provision_outcome: Option<Result<(), ErrorCode>> = None;
+        if !core.verified && !cfg.assume_core_ready_for_tests {
+            if let Some(zip_path) = bundled_dir
+                .as_deref()
+                .and_then(|dir| find_bundled_core_zip(manifest, dir))
+            {
+                match verify_and_extract_zip(manifest, &zip_path, &store.cores_dir()) {
+                    Ok(_) => {
+                        cleanup_other_core_versions(&store.cores_dir(), manifest);
+                        if let Some(staging_parent) =
+                            store.core_zip_staging_path(manifest.zip_name).parent()
+                        {
+                            cleanup_other_staged_zips(staging_parent, manifest);
+                        }
+                        core = inspect_core_with_bundled(
+                            manifest,
+                            &store.cores_dir(),
+                            bundled_dir.as_deref(),
+                        );
+                        bundled_provision_outcome = Some(Ok(()));
+                    }
+                    Err(err) => {
+                        bundled_provision_outcome = Some(Err(err.code));
+                    }
+                }
+            }
+        }
         if cfg.assume_core_ready_for_tests {
             core.installed = true;
             core.verified = true;
@@ -296,7 +330,28 @@ impl AppService {
             startup_failures: Mutex::new(failures),
         });
         svc.push_log(LogLevel::Info, "澄流已启动，本地配置与状态已加载");
+        match bundled_provision_outcome {
+            Some(Ok(())) => svc.push_log(
+                LogLevel::Info,
+                "已从内置发行包自动校验并就绪代理核心（sing-box）",
+            ),
+            Some(Err(code)) => svc.push_log(LogLevel::Warn, Diagnostic::CoreFailure(code)),
+            None => {}
+        }
         Ok(svc)
+    }
+
+    pub(super) fn bundled_core_dir(&self) -> Option<PathBuf> {
+        self.cfg
+            .bundled_core_dir
+            .clone()
+            .or_else(default_bundled_core_dir)
+    }
+
+    pub(super) fn find_bundled_core_zip(&self, manifest: &TrustedCoreRelease) -> Option<PathBuf> {
+        self.bundled_core_dir()
+            .as_deref()
+            .and_then(|dir| find_bundled_core_zip(manifest, dir))
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<AppEvent> {

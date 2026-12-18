@@ -52,7 +52,8 @@ foreach ($entry in $pushedTags) {
     if ($entry.LocalRef -cne $entry.RemoteRef) { throw "Tag names must match: $tag" }
     $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages.version | Sort-Object -Unique
     if ($LASTEXITCODE -ne 0 -or "v$version" -cne $tag) { throw "Version mismatch: $tag" }
-    & pwsh -NoProfile -File "$PSScriptRoot/Build-MsiInstaller.ps1" -Version $tag -InstallWix -InstallTools
+    & pwsh -NoProfile -File "$PSScriptRoot/Sync-SingBoxCore.ps1" -CheckOnly
+    & pwsh -NoProfile -File "$PSScriptRoot/Build-MsiInstaller.ps1" -Version $tag -InstallWix -InstallTools -SkipCoreUpdateCheck
     if ($LASTEXITCODE -ne 0) { throw "Windows packaging failed for $tag." }
     & git push --no-verify $RemoteName "$($entry.LocalRef):$($entry.RemoteRef)"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

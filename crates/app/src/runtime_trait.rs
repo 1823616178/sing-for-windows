@@ -891,6 +891,8 @@ pub struct FakeKernelRuntime {
     pub running_session: Mutex<Option<String>>,
     pub start_delay_ms: Mutex<u64>,
     pub probe_results: Mutex<std::collections::HashMap<String, u32>>,
+    pub last_start_core_version: Mutex<Option<String>>,
+    pub last_staged_core_zip: Mutex<Option<PathBuf>>,
 }
 
 impl FakeKernelRuntime {
@@ -976,6 +978,9 @@ impl KernelRuntime for FakeKernelRuntime {
         *self.current_local_proxy_port.lock().unwrap() = local_port;
         *self.current_system_proxy_active.lock().unwrap() = sys_proxy;
         *self.running_session.lock().unwrap() = Some(args.session_id.clone());
+        *self.last_start_core_version.lock().unwrap() = Some(args.core_version.clone());
+        *self.last_staged_core_zip.lock().unwrap() =
+            args.staged_core.as_ref().map(|c| c.zip_path.clone());
 
         Ok(StartedSessionInfo {
             session_id: args.session_id,
