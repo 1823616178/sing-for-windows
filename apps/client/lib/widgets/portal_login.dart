@@ -53,6 +53,11 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
   String? _error;
   bool _busy = false;
   bool _probing = false;
+  bool _fetchingInvite = false;
+  String? _inviteError;
+  bool _savingGateway = false;
+
+  bool get _locked => _busy || _fetchingInvite || _savingGateway;
 
   String get _baseUrl {
     final host = widget.profile?.sourceHost?.trim();
@@ -60,7 +65,41 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
       final scheme = widget.profile!.sourceIsHttp ? 'http' : 'https';
       return '$scheme://$host';
     }
-    return defaultPortalBaseUrl;
+    return widget.controller.currentSnapshot.preferences.portalBaseUrl;
+  }
+
+  Future<void> _switchGateway() async {
+    if (_locked || widget.profile != null) return;
+    final next = await showOrbitModal<String>(
+      context: context,
+      title: '切换网关',
+      icon: LucideIcons.server,
+      body: _GatewayEditor(initialUrl: _baseUrl),
+      actions: const [],
+    );
+    if (!mounted || next == null || next == _baseUrl) return;
+    setState(() {
+      _savingGateway = true;
+      _notice = null;
+      _error = null;
+    });
+    final saved = await widget.controller.setPortalBaseUrl(next);
+    if (!mounted) return;
+    if (saved) {
+      _password.clear();
+      _confirm.clear();
+      _invite.clear();
+      _scope.clear();
+    }
+    setState(() {
+      _savingGateway = false;
+      if (saved) {
+        _inviteError = null;
+        _singleServer = false;
+      } else {
+        _error = '网关地址未保存，请检查地址后重试';
+      }
+    });
   }
 
   @override
@@ -75,24 +114,50 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
   }
 
   void _switchMode(bool register) {
-    if (_busy || _register == register) return;
+    if (_locked || _register == register) return;
     _password.clear();
     _confirm.clear();
     _invite.clear();
     setState(() {
       _notice = null;
       _error = null;
+      _inviteError = null;
       _register = register;
     });
   }
 
+  Future<void> _fetchInvite() async {
+    if (!_register || _locked) return;
+    setState(() {
+      _fetchingInvite = true;
+      _inviteError = null;
+      _notice = null;
+      _error = null;
+    });
+    try {
+      final code = await widget.controller.portalInvitation(_baseUrl);
+      if (mounted) {
+        _invite.text = code;
+        setState(() => _notice = '已随机获取并填入邀请码，注册成功后才会消耗。');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _inviteError = e is ClientError ? e.userMessage : '获取邀请码失败，请稍后重试';
+      });
+    } finally {
+      if (mounted) setState(() => _fetchingInvite = false);
+    }
+  }
+
   Future<void> _probeServer() async {
-    if (_busy) return;
+    if (_locked) return;
     setState(() {
       _busy = true;
       _probing = true;
       _notice = null;
       _error = null;
+      _inviteError = null;
     });
     try {
       final s = await widget.controller.portalHealth(_baseUrl);
@@ -100,7 +165,8 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
     } catch (e) {
       if (mounted) {
         setState(
-          () => _error = e is ClientError ? e.userMessage : '暂时无法连接服务器，请检查网络是否正常',
+          () =>
+              _error = e is ClientError ? e.userMessage : '暂时无法连接服务器，请检查网络是否正常',
         );
       }
     } finally {
@@ -114,35 +180,52 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
   }
 
   Future<void> _submit() async {
-    if (_busy) return;
+    if (_locked) return;
     final baseUrl = _baseUrl;
     final userName = _name.text.trim();
+    final invite = _invite.text.trim();
+    void failForm(String message) {
+      setState(() {
+        _notice = null;
+        _inviteError = null;
+        _error = message;
+      });
+    }
+
+    if (_register && (invite.isEmpty || invite.runes.length > 128)) {
+      setState(() {
+        _notice = null;
+        _error = null;
+        _inviteError = invite.isEmpty ? '请输入或随机获取邀请码' : '邀请码最多 128 个字符';
+      });
+      return;
+    }
     if (userName.isEmpty || _password.text.isEmpty) {
-      setState(() => _error = '请输入用户名和密码');
+      failForm('请输入用户名和密码');
       return;
     }
     if (!_register &&
         _singleServer &&
         !RegExp(r'^[a-z0-9_-]{1,32}$').hasMatch(_scope.text.trim())) {
-      setState(() => _error = '地区编号只能包含 1–32 位小写字母、数字、下划线或短横线');
+      failForm('地区编号只能包含 1–32 位小写字母、数字、下划线或短横线');
       return;
     }
     if (_register) {
       if (_display.text.trim().runes.length > 64) {
-        setState(() => _error = '昵称最多 64 个字');
+        failForm('昵称最多 64 个字');
         return;
       }
       if (!RegExp(r'^[a-z0-9][a-z0-9_-]{0,31}$').hasMatch(userName)) {
-        setState(() => _error = '用户名需以小写字母或数字开头，可含下划线或短横线，最多 32 位');
+        failForm('用户名需以小写字母或数字开头，可含下划线或短横线，最多 32 位');
         return;
       }
       if (_password.text.runes.length < 9 ||
           utf8.encode(_password.text).length > 72) {
-        setState(() => _error = '密码至少 9 位，且不能超过 72 字节（中文约 24 个字）');
+        failForm('密码至少 9 位，且不能超过 72 字节（中文约 24 个字）');
         return;
       }
       if (_password.text != _confirm.text) {
-        setState(() => _error = '两次输入的密码不一致，请重新确认');
+        failForm('两次输入的密码不一致，请重新确认');
         return;
       }
     }
@@ -150,6 +233,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
       _notice = null;
       _busy = true;
       _error = null;
+      _inviteError = null;
     });
     try {
       if (_register) {
@@ -158,7 +242,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
           userName: userName,
           password: _password.text,
           displayName: _display.text.trim(),
-          invite: _invite.text.trim(),
+          invite: invite,
         );
         if (!mounted) return;
         _password.clear();
@@ -167,7 +251,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
         setState(() {
           _notice = pending
               ? '注册申请已提交，请等待管理员审核通过并分配节点后再登录。'
-              : '注册成功！待管理员分配节点后，即可直接登录使用。';
+              : '注册成功，请登录获取已授权的节点。';
           _busy = false;
           _register = false;
         });
@@ -198,11 +282,23 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
       }
     } catch (e) {
       if (!mounted) return;
+      if (_register && e is ClientError && e.fieldPath == 'invite') {
+        _invite.clear();
+        setState(() {
+          _busy = false;
+          _inviteError = e.userMessage;
+        });
+        return;
+      }
       _password.clear();
       _confirm.clear();
       setState(() {
         _busy = false;
-        _error = e is ClientError ? e.userMessage : '登录或获取配置失败，请稍后重试';
+        _error = e is ClientError
+            ? e.userMessage
+            : _register
+            ? '注册失败，请稍后重试'
+            : '登录或获取配置失败，请稍后重试';
       });
     }
   }
@@ -229,7 +325,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
         if (canSwitchMode) ...[
           OrbitSegmentedControl<bool>(
             expand: true,
-            enabled: !_busy,
+            enabled: !_locked,
             value: _register,
             onChanged: _switchMode,
             options: const [
@@ -250,7 +346,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
         if (!widget.compactHeader || _register || refresh) ...[
           Text(
             _register
-                ? '注册新账号。若管理员开启了邀请制，请填写邀请码。'
+                ? '注册需要一次性邀请码。随机领取后不会预留，注册成功或进入待审核队列后即失效。'
                 : refresh
                 ? '登录状态已过期，请使用原账号重新登录，确认后即可更新节点配置。'
                 : '登录后会自动同步账号流量与最新节点；登录状态在本机加密保存，不会保存明文密码。',
@@ -258,13 +354,39 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
           ),
           const SizedBox(height: 14),
         ],
+        Row(
+          children: [
+            Icon(LucideIcons.server, size: 14, color: t.textMuted),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Tooltip(
+                message: _baseUrl,
+                child: Text(
+                  _baseUrl,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: t.textSecondary),
+                ),
+              ),
+            ),
+            if (!refresh)
+              OrbitButton(
+                compact: true,
+                label: _savingGateway ? '保存中…' : '切换网关',
+                icon: LucideIcons.arrowRightLeft,
+                style: OrbitButtonStyle.link,
+                onPressed: _locked ? null : _switchGateway,
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
         Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: OrbitTextField(
             label: '用户名',
             labelTrailing: OrbitInkWell(
-              onTap: _busy ? null : _probeServer,
-              mouseCursor: _busy
+              onTap: _locked ? null : _probeServer,
+              mouseCursor: _locked
                   ? SystemMouseCursors.basic
                   : SystemMouseCursors.click,
               borderRadius: BorderRadius.circular(4),
@@ -314,14 +436,29 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: OrbitTextField(
-              label: '邀请码（按需填写）',
+              label: '邀请码（必填）',
+              labelTrailing: OrbitButton(
+                compact: true,
+                icon: LucideIcons.shuffle,
+                label: _fetchingInvite ? '正在获取…' : '随机获取邀请码',
+                style: OrbitButtonStyle.link,
+                loading: _fetchingInvite,
+                onPressed: _locked ? null : _fetchInvite,
+              ),
               controller: _invite,
-              hintText: '管理员开启邀请注册时填写',
+              hintText: '输入邀请码或点击上方随机获取',
               prefixIcon: LucideIcons.ticket,
-              enabled: !_busy,
+              enabled: !_locked,
+              onChanged: (_) {
+                if (_inviteError != null) setState(() => _inviteError = null);
+              },
               textInputAction: TextInputAction.next,
             ),
           ),
+          if (_inviteError != null) ...[
+            OrbitBanner(tone: OrbitBannerTone.error, message: _inviteError!),
+            const SizedBox(height: 12),
+          ],
         ],
         Padding(
           padding: const EdgeInsets.only(bottom: 12),
@@ -439,9 +576,102 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
               ? (_busy && !_probing ? '正在提交注册…' : '提交注册')
               : (_busy && !_probing ? '正在登录…' : '登录并获取配置'),
           loading: _busy && !_probing,
-          onPressed: _busy ? null : _submit,
+          onPressed: _locked ? null : _submit,
         ),
       ],
     );
   }
+}
+
+class _GatewayEditor extends StatefulWidget {
+  const _GatewayEditor({required this.initialUrl});
+
+  final String initialUrl;
+
+  @override
+  State<_GatewayEditor> createState() => _GatewayEditorState();
+}
+
+class _GatewayEditorState extends State<_GatewayEditor> {
+  late final _address = TextEditingController(text: widget.initialUrl);
+  bool _invalid = false;
+
+  @override
+  void dispose() {
+    _address.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final raw = _address.text.trim();
+    final uri = Uri.tryParse(raw);
+    if (uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        !RegExp(r'^[^:]+://[^/@\\?#%\s]+(?<!:)(?:/portal)?/?$').hasMatch(raw)) {
+      setState(() => _invalid = true);
+      return;
+    }
+    Navigator.of(context).pop(uri.origin);
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      OrbitTextField(
+        controller: _address,
+        label: '网关地址',
+        labelTrailing: OrbitButton(
+          compact: true,
+          label: '恢复默认',
+          style: OrbitButtonStyle.link,
+          onPressed: () {
+            _address.text = defaultPortalBaseUrl;
+            setState(() => _invalid = false);
+          },
+        ),
+        hintText: 'https://example.com:8443',
+        keyboardType: TextInputType.url,
+        autofocus: true,
+        onChanged: (_) {
+          if (_invalid) setState(() => _invalid = false);
+        },
+        onSubmitted: (_) => _save(),
+      ),
+      const SizedBox(height: 8),
+      if (_invalid)
+        const OrbitBanner(
+          tone: OrbitBannerTone.error,
+          message: '请输入完整的 HTTP 或 HTTPS 地址，例如 https://example.com:8443',
+        )
+      else
+        Text(
+          '登录、注册和获取邀请码将使用此网关。请仅填写可信地址，建议使用 HTTPS，HTTP 会明文传输密码。',
+          style: TextStyle(
+            fontSize: 12,
+            height: 1.5,
+            color: context.orbit.textSecondary,
+          ),
+        ),
+      const SizedBox(height: 16),
+      Wrap(
+        alignment: WrapAlignment.end,
+        spacing: 8,
+        children: [
+          OrbitButton(
+            label: '取消',
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          OrbitButton(
+            label: '保存',
+            style: OrbitButtonStyle.primary,
+            onPressed: _save,
+          ),
+        ],
+      ),
+    ],
+  );
 }

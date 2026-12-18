@@ -37,6 +37,9 @@ Future<String> previewImportFile({
   suggestedName: suggestedName,
 );
 
+Future<String> portalInvitation({required String baseUrl}) =>
+    ChengliuRustLib.instance.api.crateApiPortalInvitation(baseUrl: baseUrl);
+
 Future<String> portalRegister({
   required String baseUrl,
   required String userName,

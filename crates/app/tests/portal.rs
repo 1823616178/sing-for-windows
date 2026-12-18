@@ -71,6 +71,7 @@ async fn mock(script: Vec<(&'static str, u16, String)>) -> (String, JoinHandle<(
             let mut size = 0;
             let mut auth = None;
             let mut etag = None;
+            let mut cache_control = None;
             loop {
                 line.clear();
                 assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
@@ -82,6 +83,7 @@ async fn mock(script: Vec<(&'static str, u16, String)>) -> (String, JoinHandle<(
                     "content-length" => size = value.trim().parse().unwrap(),
                     "if-none-match" => etag = Some(value.trim().to_owned()),
                     "authorization" => auth = Some(value.trim().to_owned()),
+                    "cache-control" => cache_control = Some(value.trim().to_owned()),
                     "origin" | "cookie" => panic!("unexpected browser credentials"),
                     _ => (),
                 }
@@ -119,20 +121,17 @@ async fn mock(script: Vec<(&'static str, u16, String)>) -> (String, JoinHandle<(
                 assert_eq!(posted["password"], " test ");
                 assert_eq!(posted["auth_mode"], "bearer");
                 assert!(!posted["device_name"].as_str().unwrap().is_empty());
+            } else if expected.contains("/invitation ") {
+                assert!(auth.is_none());
+                assert!(bytes.is_empty());
+                assert_eq!(cache_control.as_deref(), Some("no-store"));
             } else if expected.contains("/register ") {
                 assert!(auth.is_none());
                 let posted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                if status == 429 {
-                    assert_eq!(
-                        posted,
-                        json!({"name":"alice","password":" example9! ","display_name":"Alice"})
-                    );
-                } else {
-                    assert_eq!(
-                        posted,
-                        json!({"name":"alice","password":" example9! ","display_name":"Alice","invite":"join-me"})
-                    );
-                }
+                assert_eq!(
+                    posted,
+                    json!({"name":"alice","password":" example9! ","display_name":"Alice","invite":"join-me"})
+                );
             } else if expected.contains("/status ") {
                 assert!(auth.is_none());
             } else {
@@ -234,6 +233,30 @@ async fn sync_keeps_secrets_in_rust_and_only_saves_validated_outbounds_after_con
 }
 
 #[tokio::test]
+async fn invitations_are_public_uncached_and_handle_empty_inventory_and_limits() {
+    const GET: &str = "GET /api/v1/portal/invitation HTTP/1.1";
+    let (base, task) = mock(vec![
+        (GET, 200, json!({"invite":"first-code"}).to_string()),
+        (GET, 200, json!({"invite":"x".repeat(128)}).to_string()),
+        (GET, 403, "{}".into()),
+        (GET, 404, "{}".into()),
+        (GET, 429, "{}".into()),
+        (GET, 200, json!({"invite":"  "}).to_string()),
+        (GET, 200, json!({"invite":"x".repeat(129)}).to_string()),
+        (GET, 200, "{}".into()),
+    ]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    assert_eq!(svc.portal_invitation(&base).await.unwrap().invite, "first-code");
+    assert_eq!(svc.portal_invitation(&base).await.unwrap().invite.len(), 128);
+    for expected in ["尚未开启", "暂无可用邀请码", "300 秒", "格式异常", "格式异常", "格式异常"] {
+        let err = svc.portal_invitation(&base).await.err().unwrap();
+        assert!(err.user_message.contains(expected), "{}", err.user_message);
+    }
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn invited_registration_and_pending_review() {
     const REGISTER: &str = "POST /api/v1/portal/register HTTP/1.1";
     let (base, task) = mock(vec![
@@ -248,12 +271,9 @@ async fn invited_registration_and_pending_review() {
     let dir = tempfile::tempdir().unwrap();
     let svc = service(&dir);
     let register = || svc.portal_register(&base, "alice", " example9! ", "Alice", " join-me ");
-    assert!(register()
-        .await
-        .err()
-        .unwrap()
-        .user_message
-        .contains("邀请码"));
+    let err = register().await.err().unwrap();
+    assert_eq!(err.field_path.as_deref(), Some("invite"));
+    assert!(err.user_message.contains("重新获取"));
     assert!(register().await.unwrap().pending);
     assert!(!register().await.unwrap().pending);
     task.await.unwrap();
@@ -596,7 +616,7 @@ async fn reject_unsafe_urls_redirects_failed_login_and_unavailable_nodes() {
 }
 
 #[tokio::test]
-async fn registration_omits_empty_invite_and_respects_retry_after() {
+async fn registration_requires_an_invite_before_network_and_respects_retry_after() {
     let (base, task) = mock(vec![
         (CHECK, 200, r#"{"enabled":false}"#.into()),
         (CHECK, 200, STATUS.into()),
@@ -605,9 +625,17 @@ async fn registration_omits_empty_invite_and_respects_retry_after() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let svc = service(&dir);
+    for invite in ["", "   ", &"a".repeat(129)] {
+        let err = svc
+            .portal_register(&base, "alice", " example9! ", "Alice", invite)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.field_path.as_deref(), Some("invite"));
+    }
     for msg in ["尚未开启", "300 秒"] {
         let err = svc
-            .portal_register(&base, "alice", " example9! ", "Alice", " ")
+            .portal_register(&base, "alice", " example9! ", "Alice", " join-me ")
             .await
             .err()
             .unwrap();

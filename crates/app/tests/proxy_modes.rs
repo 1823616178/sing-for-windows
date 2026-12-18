@@ -212,6 +212,34 @@ async fn tun_mode_connect_and_rejects_local_proxy_live_controls() {
 }
 
 #[tokio::test]
+async fn portal_gateway_preferences_preserve_only_valid_origins() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _rt, _id) = setup_service(&dir).await;
+    let store = ProfileStore::new(dir.path().to_path_buf()).unwrap();
+    let save = |base: &str| {
+        svc.update_preferences(UserPreferences {
+            portal_base_url: Some(base.into()),
+            ..Default::default()
+        })
+    };
+    save("https://Panel.example.test:8443/portal/").unwrap();
+    for invalid in [
+        "https://user:pass@example.test",
+        "https://example.test/?token=secret",
+        "http://example.test:0",
+        "file:///portal",
+    ] {
+        assert!(save(invalid).is_err());
+    }
+    assert_eq!(
+        store.load_preferences().portal_base_url.as_deref(),
+        Some("https://panel.example.test:8443")
+    );
+    svc.update_preferences(UserPreferences::default()).unwrap();
+    assert_eq!(store.load_preferences().portal_base_url, None);
+}
+
+#[tokio::test]
 async fn preferences_port_validation_and_persistence() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, _rt, _id) = setup_service(&dir).await;

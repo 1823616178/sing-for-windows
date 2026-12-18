@@ -712,6 +712,7 @@ class UserPreferences {
     this.closeToTray = true,
     this.closeNoticeShown = false,
     this.portalAutoSave = false,
+    this.portalBaseUrl = defaultPortalBaseUrl,
     this.autoReconnect = false,
     this.autoApplyConfig = true,
     this.proxyMode = ProxyMode.localProxy,
@@ -728,6 +729,7 @@ class UserPreferences {
   final bool closeToTray;
   final bool closeNoticeShown;
   final bool portalAutoSave;
+  final String portalBaseUrl;
   final bool autoReconnect;
   final bool autoApplyConfig;
   final ProxyMode proxyMode;
@@ -744,6 +746,7 @@ class UserPreferences {
     bool? closeToTray,
     bool? closeNoticeShown,
     bool? portalAutoSave,
+    String? portalBaseUrl,
     bool? autoReconnect,
     bool? autoApplyConfig,
     ProxyMode? proxyMode,
@@ -759,6 +762,7 @@ class UserPreferences {
     closeToTray: closeToTray ?? this.closeToTray,
     closeNoticeShown: closeNoticeShown ?? this.closeNoticeShown,
     portalAutoSave: portalAutoSave ?? this.portalAutoSave,
+    portalBaseUrl: portalBaseUrl ?? this.portalBaseUrl,
     autoReconnect: autoReconnect ?? this.autoReconnect,
     autoApplyConfig: autoApplyConfig ?? this.autoApplyConfig,
     proxyMode: proxyMode ?? this.proxyMode,
@@ -776,6 +780,9 @@ class UserPreferences {
     'close_to_tray': closeToTray,
     'close_notice_shown': closeNoticeShown,
     'portal_auto_save': portalAutoSave,
+    'portal_base_url': portalBaseUrl == defaultPortalBaseUrl
+        ? null
+        : portalBaseUrl,
     'auto_reconnect': autoReconnect,
     'auto_apply_config': autoApplyConfig,
     'proxy_mode': proxyMode.wire,
@@ -793,6 +800,7 @@ class UserPreferences {
     closeToTray: (j['close_to_tray'] as bool?) ?? true,
     closeNoticeShown: (j['close_notice_shown'] as bool?) ?? false,
     portalAutoSave: (j['portal_auto_save'] as bool?) ?? false,
+    portalBaseUrl: (j['portal_base_url'] as String?) ?? defaultPortalBaseUrl,
     autoReconnect: (j['auto_reconnect'] as bool?) ?? false,
     autoApplyConfig: (j['auto_apply_config'] as bool?) ?? true,
     proxyMode: ProxyMode.fromWire(

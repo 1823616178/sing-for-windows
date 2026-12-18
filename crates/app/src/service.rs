@@ -314,6 +314,11 @@ impl AppService {
             prefs.local_proxy_port
         };
         let clamped = UserPreferences {
+            portal_base_url: prefs
+                .portal_base_url
+                .as_deref()
+                .map(portal::portal_origin)
+                .transpose()?,
             sidebar_width: prefs.sidebar_width.clamp(180.0, 480.0),
             local_proxy_port,
             ..prefs

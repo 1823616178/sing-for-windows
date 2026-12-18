@@ -5,6 +5,11 @@ const DAY: i64 = 86_400;
 const RENEW_BEFORE: i64 = 7 * DAY;
 
 #[derive(Deserialize, Serialize)]
+pub struct Invitation {
+    pub invite: String,
+}
+
+#[derive(Deserialize, Serialize)]
 pub struct Registration {
     pub ok: bool,
     #[serde(default)]
@@ -98,6 +103,32 @@ impl Portal<'_> {
 }
 
 impl AppService {
+    pub async fn portal_invitation(&self, base: &str) -> Result<Invitation, AppError> {
+        let portal = Portal::new(base)?;
+        let response = portal
+            .client
+            .get(portal.endpoint("invitation"))
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-store")
+            .send()
+            .await
+            .map_err(network)?;
+        match response.status() {
+            StatusCode::FORBIDDEN => return Err(error("账号服务尚未开启，请联系管理员")),
+            StatusCode::NOT_FOUND => {
+                return Err(error("暂无可用邀请码，请稍后再试或联系管理员"))
+            }
+            _ => (),
+        }
+        let mut result: Invitation = serde_json::from_slice(&read_response(response, false).await?)
+            .map_err(|_| invalid_response())?;
+        result.invite = result.invite.trim().to_owned();
+        if result.invite.is_empty() || result.invite.chars().count() > 128 {
+            return Err(invalid_response());
+        }
+        Ok(result)
+    }
+
     pub async fn portal_register(
         &self,
         base: &str,
@@ -106,6 +137,10 @@ impl AppService {
         display_name: &str,
         invite: &str,
     ) -> Result<Registration, AppError> {
+        let invite = invite.trim();
+        if invite.is_empty() || invite.chars().count() > 128 {
+            return Err(error("请输入 1–128 个字符的邀请码").with_field("invite"));
+        }
         let portal = Portal::new(base)?;
         if password.chars().count() < 9
             || password.len() > 72
@@ -114,21 +149,24 @@ impl AppService {
             return Err(error("密码至少 9 位，且不能超过 72 字节（中文约 24 个字）"));
         }
         portal.check_status().await?;
-        let mut params =
-            json!({"name":name.trim(), "password":password, "display_name":display_name.trim()});
-        if !invite.trim().is_empty() {
-            params["invite"] = json!(invite.trim());
-        }
         let response = portal
             .client
             .post(portal.endpoint("register"))
-            .json(&params)
+            .json(&json!({
+                "name": name.trim(), "password": password,
+                "display_name": display_name.trim(), "invite": invite,
+            }))
             .send()
             .await
             .map_err(network)?;
         match response.status() {
-            StatusCode::FORBIDDEN => return Err(error("暂时无法注册，请检查邀请码是否有效或已过期")),
-            StatusCode::CONFLICT => return Err(error("该用户名已被使用，请换一个用户名")),
+            StatusCode::FORBIDDEN => {
+                return Err(error("邀请码无效、已过期或已被使用，请重新获取后再提交")
+                    .with_field("invite"))
+            }
+            StatusCode::CONFLICT => {
+                return Err(error("该用户名已被使用或系统保留，请换一个用户名"))
+            }
             StatusCode::BAD_REQUEST => return Err(error("请检查用户名、昵称、密码和邀请码格式")),
             StatusCode::PAYLOAD_TOO_LARGE => return Err(error("服务器注册人数已达上限，请联系管理员")),
             _ => (),

@@ -328,6 +328,16 @@ class FakeClientBackend implements ClientBackend {
   bool loggedOut = false;
   bool revoked = false;
   String? invitation;
+  int invitationRequests = 0;
+  String? invitationBaseUrl;
+
+  @override
+  Future<String> portalInvitation(String baseUrl) async {
+    invitationRequests++;
+    invitationBaseUrl = baseUrl;
+    return 'test-code-$invitationRequests';
+  }
+
   int historyDays = 0;
   @override
   Future<bool> portalRegister({

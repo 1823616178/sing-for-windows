@@ -163,6 +163,14 @@ pub async fn preview_import_file(
     serialize_ok(&preview)
 }
 
+pub async fn portal_invitation(base_url: String) -> Result<String, String> {
+    let invitation = get_service()?
+        .portal_invitation(&base_url)
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&invitation)
+}
+
 pub async fn portal_register(
     base_url: String,
     user_name: String,

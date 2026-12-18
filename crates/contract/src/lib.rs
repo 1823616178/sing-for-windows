@@ -563,6 +563,8 @@ pub struct UserPreferences {
     #[serde(default)]
     pub portal_auto_save: bool,
     #[serde(default)]
+    pub portal_base_url: Option<String>,
+    #[serde(default)]
     pub auto_reconnect: bool,
     #[serde(default = "default_true")]
     pub auto_apply_config: bool,
@@ -589,6 +591,7 @@ impl Default for UserPreferences {
             close_to_tray: true,
             close_notice_shown: false,
             portal_auto_save: false,
+            portal_base_url: None,
             auto_reconnect: false,
             auto_apply_config: true,
             proxy_mode: ProxyMode::LocalProxy,

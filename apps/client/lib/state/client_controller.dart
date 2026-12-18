@@ -1283,6 +1283,13 @@ class ClientController extends StateNotifier<ClientUiState> {
 
   Future<String> portalHealth(String base) => _backend.portalHealth(base);
 
+  Future<bool> setPortalBaseUrl(String baseUrl) => _savePreferences(
+    state.snapshot.preferences.copyWith(portalBaseUrl: baseUrl),
+  );
+
+  Future<String> portalInvitation(String baseUrl) =>
+      _backend.portalInvitation(baseUrl);
+
   Future<bool> portalRegister({
     required String baseUrl,
     required String userName,

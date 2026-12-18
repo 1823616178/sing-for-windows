@@ -26,6 +26,7 @@ abstract class ClientBackend {
   });
   Future<Map<String, dynamic>> portalStatistics(String id, int days);
   Future<List<int?>> probeNodes(String sessionId, List<String> members);
+  Future<String> portalInvitation(String baseUrl);
   Future<bool> portalRegister({
     required String baseUrl,
     required String userName,
@@ -327,6 +328,12 @@ class RustClientBackend implements ClientBackend {
       suggestedName: suggestedName,
     ),
     ImportPreview.fromJson,
+  );
+
+  @override
+  Future<String> portalInvitation(String baseUrl) => _call(
+    () => rust_api.portalInvitation(baseUrl: baseUrl),
+    (j) => j['invite'] as String,
   );
 
   @override

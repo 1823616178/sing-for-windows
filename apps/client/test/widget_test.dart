@@ -339,7 +339,7 @@ void main() {
     expect(backend.discardedLogin, 'prv-sbm');
   });
 
-  testWidgets('Account registration uses hardcoded gateway, accepts invitation and explains review', (
+  testWidgets('Account registration uses default gateway, accepts invitation and explains review', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1080, 740);
@@ -504,11 +504,13 @@ void main() {
       await tester.tap(find.text('重新登录'));
       await tester.pumpAndSettle();
       expect(find.text('重新登录账号'), findsOneWidget);
+      expect(find.text('https://config.example.invalid'), findsOneWidget);
+      expect(find.text('切换网关'), findsNothing);
     },
   );
 
   testWidgets(
-    'Account login uses hardcoded gateway, retries and previews before saving',
+    'Account login uses default gateway, retries and previews before saving',
     (tester) async {
       tester.view.physicalSize = const Size(1080, 740);
       tester.view.devicePixelRatio = 1;

@@ -187,27 +187,33 @@ struct Portal<'a> {
     origin: String,
 }
 
+pub(super) fn portal_origin(base: &str) -> Result<String, AppError> {
+    let invalid = || {
+        AppError::new(
+            ErrorCode::UrlInvalid,
+            ErrorStage::Import,
+            "服务器地址格式无效",
+        )
+    };
+    let url = Url::parse(base.trim()).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || url.port() == Some(0)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "/" | "/portal" | "/portal/")
+        || base.contains(['\\', '\n', '\r', '\t', '@'])
+    {
+        return Err(invalid());
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
 impl Portal<'_> {
     fn new(base: &str) -> Result<Self, AppError> {
-        let invalid = || {
-            AppError::new(
-                ErrorCode::UrlInvalid,
-                ErrorStage::Import,
-                "服务器地址格式无效",
-            )
-        };
-        let url = Url::parse(base.trim()).map_err(|_| invalid())?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !matches!(url.path(), "/" | "/portal" | "/portal/")
-            || base.contains(['\\', '\n', '\r', '\t', '@'])
-        {
-            return Err(invalid());
-        }
+        let origin = portal_origin(base)?;
         // Never forward credentials on redirects. Both HTTPS and plain HTTP centers are accepted
         // (a self-hosted LAN center may not have TLS).
         let client = Client::builder()
@@ -219,7 +225,7 @@ impl Portal<'_> {
         Ok(Self {
             binding: None,
             client,
-            origin: url.origin().ascii_serialization(),
+            origin,
         })
     }
 
