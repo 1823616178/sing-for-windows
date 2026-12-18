@@ -345,7 +345,7 @@ async fn read_response(
     match response.status() {
         StatusCode::OK => (),
         StatusCode::UNAUTHORIZED if authenticated => return Err(expired()),
-        StatusCode::UNAUTHORIZED => return Err(error("用户名或密码错误，或账号还未通过审核")),
+        StatusCode::UNAUTHORIZED => return Err(error("用户名或密码错误，请检查后重试")),
         StatusCode::FORBIDDEN => {
             return Err(error("暂无权限访问，请确认账号状态与分组权限"))
         }

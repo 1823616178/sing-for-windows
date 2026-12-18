@@ -27,11 +27,11 @@
 
 点击「随机获取邀请码」可自动填入一个可用码，也可以手动输入管理员提供的有效邀请码。随机领取按客户端 IP 限制为每小时 20 次。没有库存时请稍后再试或联系管理员。领取不会锁定邀请码，其他人可能领到相同的码。
 
-注册成功或进入待审核队列时，服务器才会核销邀请码。若提示邀请码无效、过期或已使用，请重新领取后再提交。若仅因用户名冲突或密码校验失败而未能注册，可继续使用原邀请码。
+在内置网关使用有效邀请码注册无需审核。注册成功后，邀请码即失效。客户端会返回登录页并保留用户名，输入刚设置的密码即可登录。若提示邀请码无效、过期或已使用，请重新领取后再提交。若仅因用户名冲突或密码校验失败而未能注册，可继续使用原邀请码。
 
 用户名长度为 1 到 32 位，以小写字母或数字开头，其余位置还可以使用下划线和短横线。密码至少 9 个字符，最多 72 个 UTF-8 字节。
 
-注册后若显示等待审核，请等管理员批准。审批和节点授权分开处理。即使无需审核，也要先加入有节点权限的用户组，才能登录并获取 Windows 配置。客户端不会替你重复提交邀请码。
+节点权限由用户组决定。若登录后没有可用节点，请联系管理员确认用户组和节点授权。旧版网关若明确返回待审核状态，客户端会提示等待管理员批准，无需重复提交邀请码。
 
 ## 账号与授权节点
 
@@ -89,7 +89,7 @@
 | 确认门户启用，支持 bearer 和 windows-tun | `GET /api/v1/portal/status` |
 | 以普通用户登录 | `POST /api/v1/portal/login`，JSON 包含 name、password、auth_mode=bearer、device_name |
 | 随机获取邀请码 | `GET /api/v1/portal/invitation`，无需登录，按点击请求，不缓存响应。403 表示门户未开启，404 表示暂无库存，429 表示请求过于频繁 |
-| 注册 | `POST /api/v1/portal/register`，包含 name、password、display_name、invite。invite 必填，403 时重新获取邀请码，返回 pending 时等待审核 |
+| 注册 | `POST /api/v1/portal/register`，包含 name、password、display_name、invite。invite 必填，403 时重新获取邀请码，仅在返回 `pending: true` 时提示等待审核 |
 | 续期、退出 | `POST /api/v1/portal/token/refresh`、`POST /api/v1/portal/logout` |
 | 查询和撤销设备 | `GET /api/v1/portal/devices`，`POST /api/v1/portal/devices` 提交目标会话 id |
 | 流量历史 | `GET /api/v1/portal/traffic`，传入 from、to、step=86400，时间单位为秒 |
@@ -98,7 +98,7 @@
 | 下载或检查配置更新 | `GET /api/v1/portal/config?format=windows-tun&protocols=tuic,vless,hysteria2`，携带 Authorization Bearer 令牌 |
 
 - 客户端只向填写的中心发送请求，支持 `http://` 与 `https://`（推荐 HTTPS；明文 HTTP 会在预览中标记风险），不跟随跳转。使用 HTTPS 时反向代理需在同一来源提供上述路径，并保留 Authorization 请求头，中心证书必须受客户端信任。
-- 登录失败时先检查门户账号、登录审批和密码。配置下载返回 409 时检查账号有效期、额度、用户组授权、入站协议和节点最新回执。0.2.0 支持 Hysteria2，仍不支持第一代 Hysteria。
+- 登录失败时先检查网关地址、用户名和密码。配置下载返回 409 时检查账号有效期、额度、用户组授权、入站协议和节点最新回执。0.2.0 支持 Hysteria2，仍不支持第一代 Hysteria。
 - 完整服务端能力见 [Portal API](./api/14-portal-api.md)。
 
 ## 本地回归验证

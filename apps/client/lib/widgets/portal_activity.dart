@@ -22,7 +22,7 @@ class _ActivityState extends State<_Activity> {
     'provision_metadata': '更新资料',
     'provision_assignments': '调整节点',
     'provision_disconnect': '断开连接',
-    'registration': '注册审核',
+    'registration': '注册状态更新',
   };
   PortalActivity? data;
   String? error;

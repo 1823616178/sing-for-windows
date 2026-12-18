@@ -589,7 +589,7 @@ async fn reject_unsafe_urls_redirects_failed_login_and_unavailable_nodes() {
         ),
         (
             vec![(CHECK, 200, STATUS.into()), (LOGIN, 401, TOKEN.into())],
-            "密码错误",
+            "用户名或密码错误，请检查后重试",
         ),
         (
             vec![

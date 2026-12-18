@@ -73,6 +73,7 @@ void main() {
       }
 
       expect(backend.invitationRequests, 0);
+      expect(find.textContaining('无需审核，注册成功后即可登录'), findsOneWidget);
       await t.enterText(fields.at(0), 'alice');
       await t.enterText(fields.at(3), 'test-password');
       await t.enterText(fields.at(4), 'test-password');
@@ -97,7 +98,7 @@ void main() {
       backend.firstRequest.complete('used');
       await t.pumpAndSettle();
       expect(field(2), 'used');
-      expect(find.text('已随机获取并填入邀请码，注册成功后才会消耗。'), findsOneWidget);
+      expect(find.textContaining('领取后不会预留'), findsOneWidget);
       await press('提交注册');
       expect(find.text('邀请码已被使用，请重新获取'), findsOneWidget);
       expect(field(2), isEmpty);
@@ -108,7 +109,8 @@ void main() {
       expect(field(2), 'test-code-2');
       await press('提交注册');
       expect(backend.invitation, 'test-code-2');
-      expect(find.textContaining('注册成功，请登录'), findsOneWidget);
+      expect(find.textContaining('注册成功，现在即可登录'), findsOneWidget);
+      expect(find.textContaining('等待管理员审核'), findsNothing);
       expect(backend.loginCount, 0);
       expect(field(1), isEmpty);
     },

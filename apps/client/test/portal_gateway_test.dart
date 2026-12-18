@@ -69,6 +69,7 @@ void main() {
       await t.enterText(fields.last, '  $_gateway/portal/  ');
       await _press(t, '保存');
       expect(find.text(_gateway), findsOneWidget);
+      expect(find.textContaining('无需审核'), findsNothing);
       expect((await backend.getSnapshot()).preferences.portalBaseUrl, _gateway);
       expect(value(0), 'alice');
       for (final i in [2, 3, 4]) {
@@ -82,6 +83,7 @@ void main() {
       await t.enterText(fields.at(4), 'test-password');
       await _press(t, '提交注册');
       expect(backend.lastRegisterBaseUrl, _gateway);
+      expect(find.textContaining('等待管理员审核'), findsOneWidget);
       await t.enterText(fields.at(1), ' test ');
       await _press(t, '登录并获取配置');
       expect(backend.lastLoginBaseUrl, _gateway);

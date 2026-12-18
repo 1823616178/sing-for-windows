@@ -138,7 +138,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
       final code = await widget.controller.portalInvitation(_baseUrl);
       if (mounted) {
         _invite.text = code;
-        setState(() => _notice = '已随机获取并填入邀请码，注册成功后才会消耗。');
+        setState(() => _notice = '已填入一次性邀请码。领取后不会预留，请尽快完成注册。');
       }
     } catch (e) {
       if (!mounted) return;
@@ -250,8 +250,8 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
         _confirm.clear();
         setState(() {
           _notice = pending
-              ? '注册申请已提交，请等待管理员审核通过并分配节点后再登录。'
-              : '注册成功，请登录获取已授权的节点。';
+              ? '注册申请已提交，请等待管理员审核通过后再登录。'
+              : '注册成功，现在即可登录。请输入刚设置的密码，获取已授权的节点。';
           _busy = false;
           _register = false;
         });
@@ -318,6 +318,9 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
     final refresh = widget.profile != null;
     final canSwitchMode = !refresh;
     final activeRouting = _routing ?? (refresh ? null : '');
+    final registrationHint = _baseUrl == defaultPortalBaseUrl
+        ? '使用有效邀请码注册，无需审核，注册成功后即可登录。邀请码仅限使用一次。'
+        : '注册需要一次性邀请码。请手动输入或点击「随机获取邀请码」。';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -346,7 +349,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
         if (!widget.compactHeader || _register || refresh) ...[
           Text(
             _register
-                ? '注册需要一次性邀请码。随机领取后不会预留，注册成功或进入待审核队列后即失效。'
+                ? registrationHint
                 : refresh
                 ? '登录状态已过期，请使用原账号重新登录，确认后即可更新节点配置。'
                 : '登录后会自动同步账号流量与最新节点；登录状态在本机加密保存，不会保存明文密码。',
