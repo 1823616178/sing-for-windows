@@ -4,9 +4,11 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
+import '../state/node_probe_controller.dart';
 import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
 import '../widgets/import_dialogs.dart';
+import '../widgets/node_delay.dart';
 import '../widgets/orbit_ui.dart';
 import '../widgets/portal_panel.dart';
 
@@ -24,123 +26,17 @@ class NodesPage extends ConsumerStatefulWidget {
 class _NodesPageState extends ConsumerState<NodesPage> {
   ClientController get controller => widget.controller;
   ClientUiState get uiState => widget.uiState;
-  final _delays = <String, int?>{};
-  int _generation = 0;
-  bool _testing = false;
-  String? _probingTag;
   bool _sort = false;
-  String? _result;
 
-  @override
-  void didUpdateWidget(NodesPage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final old = oldWidget.uiState.snapshot;
-    final now = uiState.snapshot;
-    if (old.sessionId != now.sessionId ||
-        !now.controlApiHealthy ||
-        old.activeProfile?.revision != now.activeProfile?.revision) {
-      _generation++;
-      _delays.clear();
-      _result = null;
-      _testing = false;
-      _probingTag = null;
-    }
-  }
-
-  void _cancel() {
-    setState(() {
-      _generation++;
-      _testing = false;
-      _probingTag = null;
-      _result = '已停止测速';
-    });
-  }
-
-  Future<void> _probeSingle(String tag) async {
+  Future<void> _chooseFastest(NodeProbeController probe) async {
     final before = controller.currentSnapshot;
-    final sid = before.sessionId;
-    if (sid == null ||
-        _testing ||
-        _probingTag != null ||
-        !before.controlApiHealthy) {
-      return;
-    }
-    final generation = ++_generation;
-    setState(() => _probingTag = tag);
-    try {
-      final values = await controller.probeNodes(sid, [tag]);
-      if (!mounted || generation != _generation) return;
-      setState(() {
-        _delays[tag] = values.isEmpty ? null : values.first;
-      });
-    } catch (_) {
-      if (mounted && generation == _generation) {
-        setState(() => _delays[tag] = null);
-      }
-    } finally {
-      if (mounted && generation == _generation) {
-        setState(() => _probingTag = null);
-      }
-    }
-  }
-
-  Future<void> _probe(List<String> tags, bool choose) async {
-    final before = controller.currentSnapshot;
-    final sid = before.sessionId;
-    if (sid == null || _testing || tags.isEmpty || !before.controlApiHealthy) {
-      return;
-    }
-    final generation = ++_generation;
-    bool current() =>
-        mounted &&
-        generation == _generation &&
-        controller.currentSnapshot.sessionId == sid &&
-        controller.currentSnapshot.phase == ConnectionPhase.connected &&
-        controller.currentSnapshot.controlApiHealthy;
-    setState(() {
-      _testing = true;
-      _probingTag = null;
-      _delays.clear();
-      _result = null;
-    });
-    try {
-      for (int i = 0; i < tags.length; i += 6) {
-        final batch = tags.skip(i).take(6).toList();
-        final values = await controller.probeNodes(sid, batch);
-        if (!current()) return;
-        setState(() {
-          for (int k = 0; k < batch.length; k++) {
-            _delays[batch[k]] = values[k];
-          }
-        });
-      }
-      String? best;
-      for (final tag in tags) {
-        final ms = _delays[tag];
-        if (ms != null &&
-            (best == null ||
-                ms < _delays[best]! ||
-                ms == _delays[best] && tag == before.activeNode)) {
-          best = tag;
-        }
-      }
-      if (best == null) {
-        _result = '没有节点返回延迟，保留当前节点';
-        return;
-      }
-      _result = '最低延迟 $best · ${_delays[best]} ms';
-      if (choose &&
-          current() &&
-          controller.currentSnapshot.activeNode == before.activeNode &&
-          best != before.activeNode) {
-        await controller.selectNode(best);
-      }
-    } catch (e) {
-      if (current()) _result = e is ClientError ? e.userMessage : '测速失败，请重试';
-    } finally {
-      if (mounted && generation == _generation) {
-        setState(() => _testing = false);
-      }
+    final best = await probe.probe();
+    if (!mounted || best == null || best == before.activeNode) return;
+    final now = controller.currentSnapshot;
+    if (ref.read(clientControllerProvider).page == NavPage.nodes &&
+        ref.read(nodeProbeProvider.notifier) == probe &&
+        now.activeNode == before.activeNode) {
+      await controller.selectNode(best);
     }
   }
 
@@ -215,28 +111,21 @@ class _NodesPageState extends ConsumerState<NodesPage> {
             .toSet() ??
         <String>{};
     final connected = snap.phase == ConnectionPhase.connected;
+    final results = ref.watch(nodeProbeProvider);
+    final probe = ref.read(nodeProbeProvider.notifier);
+    final delays = results.delays;
+    final tags = probe.tags;
+    final enabled = probe.enabled;
     final nodes = profile.nodes.toList();
-    if (_sort && _delays.isNotEmpty) {
+    if (_sort && delays.isNotEmpty) {
       final order = {for (final (i, n) in nodes.indexed) n.tag: i};
       nodes.sort((a, b) {
-        final diff = (_delays[a.tag] ?? 0x100000000).compareTo(
-          _delays[b.tag] ?? 0x100000000,
+        final diff = (delays[a.tag] ?? 0x100000000).compareTo(
+          delays[b.tag] ?? 0x100000000,
         );
         return diff == 0 ? order[a.tag]!.compareTo(order[b.tag]!) : diff;
       });
     }
-    final probeableTags = profile.nodes
-        .where(
-          (n) => const {
-            'TUIC',
-            'VLESS',
-            'HYSTERIA2',
-          }.contains(n.protocol.toUpperCase()),
-        )
-        .map((n) => n.tag)
-        .toSet();
-    final tags = probeableTags.toList();
-    final enabled = connected && snap.controlApiHealthy && tags.isNotEmpty;
     final switchingBlocked =
         snap.phase.isBusyStarting ||
         snap.phase == ConnectionPhase.controlApiLost ||
@@ -286,35 +175,39 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                     runSpacing: 6,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      if (_testing)
+                      if (results.testing)
                         OrbitButton(
                           key: const ValueKey('cancel-probe'),
                           label: '停止测速',
                           icon: LucideIcons.square,
                           style: OrbitButtonStyle.danger,
                           compact: true,
-                          onPressed: _cancel,
+                          onPressed: probe.cancel,
                         )
                       else ...[
                         OrbitButton(
                           label: '测试延迟',
                           icon: LucideIcons.activity,
                           compact: true,
-                          onPressed: enabled ? () => _probe(tags, false) : null,
+                          onPressed: enabled && !results.busy
+                              ? () => probe.probe()
+                              : null,
                         ),
                         OrbitButton(
                           label: '测速并优选',
                           icon: LucideIcons.zap,
                           style: OrbitButtonStyle.primary,
                           compact: true,
-                          onPressed: enabled ? () => _probe(tags, true) : null,
+                          onPressed: enabled && !results.busy
+                              ? () => _chooseFastest(probe)
+                              : null,
                         ),
                       ],
                       OrbitButton(
                         compact: true,
                         icon: LucideIcons.arrowUpDown,
                         label: _sort ? '恢复配置顺序' : '按延迟排序',
-                        onPressed: _testing || _delays.isEmpty
+                        onPressed: results.testing || delays.isEmpty
                             ? null
                             : () => setState(() => _sort = !_sort),
                       ),
@@ -322,21 +215,21 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                   ),
                 ],
               ),
-              if (_testing || _result != null) ...[
+              if (results.testing || results.result != null) ...[
                 const SizedBox(height: 8),
                 Row(
                   children: [
                     Icon(
-                      _testing ? LucideIcons.loader : LucideIcons.gauge,
+                      results.testing ? LucideIcons.loader : LucideIcons.gauge,
                       size: 13.5,
                       color: t.accentPrimary,
                     ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        _testing
-                            ? '正在测速 ${_delays.length} / ${tags.length}…'
-                            : _result!,
+                        results.testing
+                            ? '正在测速 ${delays.length} / ${tags.length}…'
+                            : results.result!,
                         style: TextStyle(fontSize: 12, color: t.accentPrimary),
                       ),
                     ),
@@ -349,10 +242,10 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                   style: TextStyle(color: t.textMuted, fontSize: 11.5),
                 ),
               ],
-              if (_testing) ...[
+              if (results.testing) ...[
                 const SizedBox(height: 8),
                 LinearProgressIndicator(
-                  value: tags.isEmpty ? 0 : _delays.length / tags.length,
+                  value: tags.isEmpty ? 0 : delays.length / tags.length,
                   color: t.accentPrimary,
                   backgroundColor: t.surface2,
                   borderRadius: BorderRadius.circular(4),
@@ -379,13 +272,10 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                 final isCurrent = connected
                     ? (snap.activeNode == node.tag)
                     : (snap.preferredNode == node.tag || node.isSelected);
-                final hasDelay = _delays.containsKey(node.tag);
-                final delayMs = _delays[node.tag];
+                final hasDelay = delays.containsKey(node.tag);
+                final delayMs = delays[node.tag];
                 final canProbeOne =
-                    enabled &&
-                    !_testing &&
-                    _probingTag == null &&
-                    probeableTags.contains(node.tag);
+                    enabled && !results.busy && tags.contains(node.tag);
                 return SizedBox(
                   key: ValueKey(node.tag),
                   width: itemW,
@@ -394,9 +284,9 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                     recommended: recommended.contains(node.tag),
                     hasDelay: hasDelay,
                     delayMs: delayMs,
-                    probing: _probingTag == node.tag,
+                    probing: results.probingTag == node.tag,
                     onProbeSingle: canProbeOne
-                        ? () => _probeSingle(node.tag)
+                        ? () => probe.probe(single: node.tag)
                         : null,
                     profileName: profile.name,
                     isCurrent: isCurrent,
@@ -456,15 +346,6 @@ class _NodeCardState extends State<_NodeCard> {
   bool _hovered = false;
   bool _focused = false;
 
-  Color _delayColor(OrbitColorTokens t) {
-    if (!widget.hasDelay) return t.textMuted;
-    final ms = widget.delayMs;
-    if (ms == null) return t.error;
-    if (ms < 150) return t.success;
-    if (ms < 350) return t.warning;
-    return t.error;
-  }
-
   @override
   Widget build(BuildContext context) =>
       OrbitAction(builder: (run, busy) => _content(context, run, busy));
@@ -479,12 +360,6 @@ class _NodeCardState extends State<_NodeCard> {
     final bg = widget.isCurrent
         ? t.accentPrimarySoft
         : (_hovered && !widget.disabled ? t.surface2 : t.surface1);
-
-    final delayLabel = widget.probing
-        ? '测速中…'
-        : widget.hasDelay
-        ? (widget.delayMs == null ? '不可达' : '${widget.delayMs} ms')
-        : null;
 
     return Semantics(
       button: true,
@@ -614,27 +489,22 @@ class _NodeCardState extends State<_NodeCard> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Flexible(
-                              child: Text(
-                                delayLabel ??
-                                    (widget.node.isDefault
-                                        ? '默认节点'
-                                        : widget.profileName),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: delayLabel != null
-                                    ? OrbitFonts.mono(
-                                        context,
-                                        size: 12,
-                                        weight: FontWeight.w600,
-                                        color: widget.probing
-                                            ? t.accentPrimary
-                                            : _delayColor(t),
-                                      )
-                                    : TextStyle(
+                              child: widget.probing || widget.hasDelay
+                                  ? NodeDelay(
+                                      ms: widget.delayMs,
+                                      probing: widget.probing,
+                                    )
+                                  : Text(
+                                      widget.node.isDefault
+                                          ? '默认节点'
+                                          : widget.profileName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
                                         fontSize: 12,
                                         color: t.textMuted,
                                       ),
-                              ),
+                                    ),
                             ),
                             if (widget.onProbeSingle != null && _hovered) ...[
                               const SizedBox(width: 6),

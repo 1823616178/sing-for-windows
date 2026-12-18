@@ -296,7 +296,7 @@ void main() {
       expect(backend.probeCount, 0);
       await tester.tap(find.text('测试延迟'));
       await tester.pumpAndSettle();
-      expect(find.text('50 ms'), findsOneWidget);
+      expect(find.text('50 ms'), findsNWidgets(2));
       expect((await backend.getSnapshot()).activeNode, '香港 01');
       await tester.tap(find.text('测速并优选'));
       await tester.pumpAndSettle();

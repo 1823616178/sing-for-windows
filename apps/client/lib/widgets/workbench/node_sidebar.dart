@@ -1,6 +1,6 @@
 part of '../workbench_shell.dart';
 
-class _NodeSidebar extends StatelessWidget {
+class _NodeSidebar extends ConsumerWidget {
   const _NodeSidebar({
     required this.uiState,
     required this.controller,
@@ -22,7 +22,9 @@ class _NodeSidebar extends StatelessWidget {
   final OrbitCallback onCloseDrawer;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final results = ref.watch(nodeProbeProvider);
+    final probe = ref.read(nodeProbeProvider.notifier);
     final t = context.orbit;
     final snap = uiState.snapshot;
     final profile = snap.activeProfile;
@@ -227,7 +229,14 @@ class _NodeSidebar extends StatelessWidget {
                   }).toList(),
                 ),
               ),
-            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              child: _SidebarProbeButton(
+                probe: probe,
+                results: results,
+                showSummary: compact || uiState.page != NavPage.nodes,
+              ),
+            ),
           ],
 
           // Node list
@@ -286,6 +295,8 @@ class _NodeSidebar extends StatelessWidget {
                     separatorBuilder: (_, _) => const SizedBox(height: 4),
                     itemBuilder: (ctx, idx) {
                       final node = filtered[idx];
+                      final probing = results.probingTag == node.tag;
+                      final measured = results.delays.containsKey(node.tag);
                       final isCurrent = connected
                           ? (snap.activeNode == node.tag)
                           : (snap.preferredNode == node.tag || node.isSelected);
@@ -337,32 +348,53 @@ class _NodeSidebar extends StatelessWidget {
                                             : t.textPrimary,
                                       ),
                                     ),
-                                    Text(
-                                      node.transportSummary,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: OrbitFonts.mono(
-                                        context,
-                                        size: 11.5,
-                                        color: isCurrent
-                                            ? t.textSecondary
-                                            : t.textMuted,
-                                      ),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            node.transportSummary,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: OrbitFonts.mono(
+                                              context,
+                                              size: 11.5,
+                                              color: isCurrent ? t.textSecondary : t.textMuted,
+                                            ),
+                                          ),
+                                        ),
+                                        if (measured || probing) ...[
+                                          const SizedBox(width: 6),
+                                          ConstrainedBox(
+                                            constraints: const BoxConstraints(maxWidth: 78),
+                                            child: NodeDelay(
+                                              ms: results.delays[node.tag],
+                                              probing: probing,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
                                     ),
                                   ],
                                 ),
                               ),
-                              if (isCurrent && connected)
-                                OrbitStatusDot(
-                                  color: t.accentSecondary,
-                                  size: 7,
-                                  glow: true,
-                                )
-                              else if (isCurrent)
-                                Icon(
-                                  LucideIcons.check,
-                                  size: 15,
-                                  color: t.accentPrimary,
+                              if (measured || probing || isCurrent)
+                                SizedBox(
+                                  width: 18,
+                                  child: Center(
+                                    child: !isCurrent
+                                        ? null
+                                        : connected
+                                        ? OrbitStatusDot(
+                                            color: t.accentSecondary,
+                                            size: 7,
+                                            glow: true,
+                                          )
+                                        : Icon(
+                                            LucideIcons.check,
+                                            size: 15,
+                                            color: t.accentPrimary,
+                                          ),
+                                  ),
                                 ),
                             ],
                           ),
@@ -389,6 +421,69 @@ class _NodeSidebar extends StatelessWidget {
         ],
       ),
       ),
+    );
+  }
+}
+
+class _SidebarProbeButton extends StatelessWidget {
+  const _SidebarProbeButton({
+    required this.probe,
+    required this.results,
+    required this.showSummary,
+  });
+
+  final bool showSummary;
+
+  final NodeProbeController probe;
+  final NodeProbeState results;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final running = results.testing;
+    final completed = results.delays.length;
+    final total = probe.tags.length;
+    final hint = !probe.enabled
+        ? '连接后可测试 TUIC、VLESS 和 Hysteria2 节点的延迟'
+        : '通过全部支持的节点访问 www.gstatic.com/generate_204 测试延迟，不切换当前节点';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Tooltip(
+          message: running ? '停止后将保留已完成的测速结果' : hint,
+          child: OrbitButton(
+            key: ValueKey(running),
+            label: running ? '停止测速 · $completed/$total' : '一键测速',
+            icon: running ? LucideIcons.square : LucideIcons.gauge,
+            compact: true,
+            expand: true,
+            style: running ? OrbitButtonStyle.danger : OrbitButtonStyle.secondary,
+            onPressed: running
+                ? probe.cancel
+                : probe.enabled && !results.busy ? () => probe.probe() : null,
+          ),
+        ),
+        if (running) ...[
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: completed / total,
+            minHeight: 2,
+            color: t.accentPrimary,
+            backgroundColor: t.surface2,
+          ),
+        ] else if (results.result case final summary? when showSummary) ...[
+          const SizedBox(height: 5),
+          Tooltip(
+            message: summary,
+            child: Text(
+              summary,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
