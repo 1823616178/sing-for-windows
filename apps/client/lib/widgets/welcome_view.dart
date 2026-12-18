@@ -28,6 +28,12 @@ class UnauthenticatedWelcomeView extends StatefulWidget {
 class _UnauthenticatedWelcomeViewState
     extends State<UnauthenticatedWelcomeView> {
   final ScrollController _scrollController = ScrollController();
+  bool _provisioning = false;
+
+  void _setProvisioning(bool active) {
+    if (!mounted || _provisioning == active) return;
+    setState(() => _provisioning = active);
+  }
 
   @override
   void dispose() {
@@ -158,12 +164,16 @@ class _UnauthenticatedWelcomeViewState
                                     child: _BrandColumn(
                                       snap: snap,
                                       controller: controller,
+                                      provisioning: _provisioning,
                                     ),
                                   ),
                                 ),
                                 Expanded(
                                   flex: 11,
-                                  child: _AuthCard(controller: controller),
+                                  child: _AuthCard(
+                                    controller: controller,
+                                    onProvisioningChanged: _setProvisioning,
+                                  ),
                                 ),
                               ],
                             )
@@ -171,9 +181,13 @@ class _UnauthenticatedWelcomeViewState
                             _CompactBrandHeader(
                               snap: snap,
                               controller: controller,
+                              provisioning: _provisioning,
                             ),
                             const SizedBox(height: 16),
-                            _AuthCard(controller: controller),
+                            _AuthCard(
+                              controller: controller,
+                              onProvisioningChanged: _setProvisioning,
+                            ),
                           ],
                         ],
                       ),
@@ -190,10 +204,15 @@ class _UnauthenticatedWelcomeViewState
 }
 
 class _BrandColumn extends StatelessWidget {
-  const _BrandColumn({required this.snap, required this.controller});
+  const _BrandColumn({
+    required this.snap,
+    required this.controller,
+    required this.provisioning,
+  });
 
   final AppSnapshot snap;
   final ClientController controller;
+  final bool provisioning;
 
   @override
   Widget build(BuildContext context) {
@@ -248,9 +267,9 @@ class _BrandColumn extends StatelessWidget {
             ),
           ],
         ),
-        const Align(
+        Align(
           alignment: Alignment.center,
-          child: CapCat(size: 164),
+          child: CapCat(size: 164, starting: provisioning),
         ),
         Container(
           width: 40,
@@ -293,10 +312,15 @@ class _BrandColumn extends StatelessWidget {
 }
 
 class _CompactBrandHeader extends StatelessWidget {
-  const _CompactBrandHeader({required this.snap, required this.controller});
+  const _CompactBrandHeader({
+    required this.snap,
+    required this.controller,
+    required this.provisioning,
+  });
 
   final AppSnapshot snap;
   final ClientController controller;
+  final bool provisioning;
 
   @override
   Widget build(BuildContext context) {
@@ -344,7 +368,7 @@ class _CompactBrandHeader extends StatelessWidget {
             ),
           ],
         ),
-        const Center(child: CapCat(size: 78)),
+        Center(child: CapCat(size: 78, starting: provisioning)),
         if (snap.capabilities.canInstallCore && !snap.core.verified) ...[
           const SizedBox(height: 12),
           _CoreStatusPill(snap: snap, controller: controller),
@@ -472,9 +496,13 @@ class _CoreStatusPill extends StatelessWidget {
 }
 
 class _AuthCard extends StatelessWidget {
-  const _AuthCard({required this.controller});
+  const _AuthCard({
+    required this.controller,
+    required this.onProvisioningChanged,
+  });
 
   final ClientController controller;
+  final ValueChanged<bool> onProvisioningChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -534,6 +562,7 @@ class _AuthCard extends StatelessWidget {
                 PortalLoginForm(
                   controller: controller,
                   compactHeader: true,
+                  onProvisioningChanged: onProvisioningChanged,
                   onPreviewReady: (preview) {
                     completeImportPreviewFlow(context, controller, preview);
                   },

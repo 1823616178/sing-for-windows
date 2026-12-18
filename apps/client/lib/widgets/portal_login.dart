@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -7,7 +8,11 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
+import 'cap_cat.dart';
 import 'orbit_ui.dart';
+
+const _nodeProvisioningNotice =
+    '别急，正在下发节点，大概30秒，页面并没有卡死，你看他们三个还在踢球不是吗？';
 
 Future<ImportPreview?> showPortalLogin(
   BuildContext context,
@@ -27,6 +32,7 @@ class PortalLoginForm extends StatefulWidget {
     super.key,
     required this.controller,
     this.onPreviewReady,
+    this.onProvisioningChanged,
     this.profile,
     this.compactHeader = false,
   });
@@ -34,6 +40,7 @@ class PortalLoginForm extends StatefulWidget {
   final ClientController controller;
   final ProfileSummary? profile;
   final ValueChanged<ImportPreview>? onPreviewReady;
+  final ValueChanged<bool>? onProvisioningChanged;
   final bool compactHeader;
 
   @override
@@ -45,6 +52,13 @@ class _PortalLoginFormState extends State<PortalLoginForm>
   LoginWaiting? _waiting;
   Timer? _poll;
   bool _visible = true;
+  bool _notifiedProvisioning = false;
+
+  void _syncProvisioning(bool active) {
+    if (_notifiedProvisioning == active) return;
+    _notifiedProvisioning = active;
+    widget.onProvisioningChanged?.call(active);
+  }
 
   @override
   void initState() {
@@ -108,6 +122,7 @@ class _PortalLoginFormState extends State<PortalLoginForm>
       _notice = null;
       _busy = false;
     });
+    _syncProvisioning(false);
     if (waiting != null) {
       unawaited(widget.controller.discardPortalLogin(waiting.candidateId));
     }
@@ -128,11 +143,13 @@ class _PortalLoginFormState extends State<PortalLoginForm>
         _waiting = step;
         _busy = false;
       });
+      _syncProvisioning(step.reason == 'node_pending');
       _schedulePoll();
       return;
     }
     final preview = step as ImportPreview;
     _waiting = null;
+    _syncProvisioning(false);
     if (widget.onPreviewReady != null) {
       setState(() => _busy = false);
       widget.onPreviewReady!(preview);
@@ -156,8 +173,29 @@ class _PortalLoginFormState extends State<PortalLoginForm>
       key: ValueKey(waiting.candidateId),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(label, style: OrbitFonts.heading(context, size: 16)),
-        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: Text(label, style: OrbitFonts.heading(context, size: 16)),
+            ),
+            if (pending) const OrbitTag(label: '预计 ~30s', muted: true),
+          ],
+        ),
+        if (pending) ...[
+          const SizedBox(height: 10),
+          const OrbitBanner(
+            tone: OrbitBannerTone.notice,
+            message: _nodeProvisioningNotice,
+          ),
+          if (!widget.compactHeader) ...[
+            const SizedBox(height: 6),
+            const Center(child: CapCat(size: 84, starting: true)),
+          ],
+          const SizedBox(height: 12),
+          const ProvisioningMarquee(),
+          const SizedBox(height: 8),
+        ] else
+          const SizedBox(height: 12),
         LinearProgressIndicator(
           value: waiting.enabled == 0 ? 0 : waiting.applied / waiting.enabled,
           color: pending ? context.orbit.accentPrimary : context.orbit.error,
@@ -822,4 +860,182 @@ class _GatewayEditorState extends State<_GatewayEditor> {
       ),
     ],
   );
+}
+
+/// Local back-and-forth luminous Obsidian Gold marquee rendered above the
+/// provisioning progress bar so users can see active local motion even at 0%.
+class ProvisioningMarquee extends StatefulWidget {
+  const ProvisioningMarquee({super.key});
+
+  @override
+  State<ProvisioningMarquee> createState() => _ProvisioningMarqueeState();
+}
+
+class _ProvisioningMarqueeState extends State<ProvisioningMarquee>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1250),
+  );
+  bool _visible = true;
+  bool _enabled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _visible = _isVisible(WidgetsBinding.instance.lifecycleState);
+  }
+
+  bool _isVisible(AppLifecycleState? state) =>
+      state == null ||
+      state == AppLifecycleState.resumed ||
+      state == AppLifecycleState.inactive;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _visible = _isVisible(state);
+    _syncTicker();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _enabled =
+        !OrbitMotion.reduced(context) &&
+        TickerMode.of(context) &&
+        ModalRoute.isCurrentOf(context) != false;
+    _syncTicker();
+  }
+
+  void _syncTicker() {
+    final play = _visible && _enabled;
+    if (play) {
+      if (!_controller.isAnimating) {
+        _controller.repeat(reverse: true);
+      }
+    } else {
+      _controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    return Semantics(
+      label: '正在同步并下发节点',
+      child: RepaintBoundary(
+        child: Container(
+          height: 8,
+          decoration: BoxDecoration(
+            color: t.appBg,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: t.borderSubtle),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: CustomPaint(
+            painter: _MarqueePainter(
+              animation: _controller,
+              animated: _enabled,
+              gold: t.accentPrimary,
+              goldBright: t.accentPrimaryHover,
+              jade: t.accentSecondary,
+              dotColor: t.borderControl,
+            ),
+            size: const Size(double.infinity, 8),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MarqueePainter extends CustomPainter {
+  _MarqueePainter({
+    required this.animation,
+    required this.animated,
+    required this.gold,
+    required this.goldBright,
+    required this.jade,
+    required this.dotColor,
+  }) : super(repaint: animation);
+
+  final AnimationController animation;
+  final bool animated;
+  final Color gold;
+  final Color goldBright;
+  final Color jade;
+  final Color dotColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+
+    // Subtle evenly spaced static groove markers so motion reads crisply.
+    final dotPaint = Paint()..color = dotColor.withValues(alpha: 0.45);
+    const step = 12.0;
+    final cy = size.height / 2;
+    for (double x = 8; x < size.width - 4; x += step) {
+      canvas.drawCircle(Offset(x, cy), 1.0, dotPaint);
+    }
+
+    final barWidth = math.min(
+      size.width,
+      math.max(44.0, math.min(120.0, size.width * 0.30)),
+    );
+    final travel = math.max(0.0, size.width - barWidth);
+    final t = animated ? Curves.easeInOutSine.transform(animation.value) : 0.5;
+    final left = travel * t;
+    final rect = Rect.fromLTWH(left, 1, barWidth, math.max(1.0, size.height - 2));
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(999));
+
+    final forward = animation.status != AnimationStatus.reverse;
+    final colors = forward
+        ? [
+            gold.withValues(alpha: 0.12),
+            gold,
+            goldBright,
+            jade,
+            jade.withValues(alpha: 0.28),
+          ]
+        : [
+            jade.withValues(alpha: 0.28),
+            jade,
+            goldBright,
+            gold,
+            gold.withValues(alpha: 0.12),
+          ];
+
+    // Soft internal glow halo
+    final glowPaint = Paint()
+      ..shader = LinearGradient(
+        colors: colors,
+        stops: const [0.0, 0.32, 0.62, 0.86, 1.0],
+      ).createShader(rect)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.5);
+    canvas.drawRRect(rrect, glowPaint);
+
+    // Crisp luminous core capsule
+    final corePaint = Paint()
+      ..shader = LinearGradient(
+        colors: colors,
+        stops: const [0.0, 0.32, 0.62, 0.86, 1.0],
+      ).createShader(rect);
+    canvas.drawRRect(rrect, corePaint);
+  }
+
+  @override
+  bool shouldRepaint(_MarqueePainter old) =>
+      old.animated != animated ||
+      old.gold != gold ||
+      old.goldBright != goldBright ||
+      old.jade != jade ||
+      old.dotColor != dotColor;
 }

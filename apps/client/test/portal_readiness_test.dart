@@ -3,6 +3,8 @@ import 'package:chengliu/models/client_models.dart';
 import 'package:chengliu/models/portal.dart';
 import 'package:chengliu/state/client_controller.dart';
 import 'package:chengliu/state/portal_controller.dart';
+import 'package:chengliu/widgets/cap_cat.dart';
+import 'package:chengliu/widgets/portal_login.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -144,7 +146,14 @@ void main() {
       await t.enterText(find.byType(TextField).first, 'alice');
       await t.enterText(find.byType(TextField).last, 'dummy-test');
       await t.tap(find.text('登录并获取配置'));
-      await t.pumpAndSettle();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
+      expect(
+        find.text('别急，正在下发节点，大概30秒，页面并没有卡死，你看他们三个还在踢球不是吗？'),
+        findsOneWidget,
+      );
+      expect(find.byType(ProvisioningMarquee), findsOneWidget);
+      expect(t.widget<CapCat>(find.byType(CapCat)).starting, isTrue);
       expect(find.textContaining('已生效 1 / 2'), findsOneWidget);
       await t.pump(const Duration(seconds: 3));
       expect(backend.polls, 1);
@@ -152,6 +161,7 @@ void main() {
         backend.revokeConfirmed = false;
         await t.tap(find.text('取消本次登录'));
         await t.pumpAndSettle();
+        expect(find.byType(ProvisioningMarquee), findsNothing);
         expect(find.textContaining('服务器未确认临时会话下线'), findsOneWidget);
         await t.pump(const Duration(seconds: 4));
         expect(backend.discardedLogin, 'candidate');
@@ -164,10 +174,60 @@ void main() {
           await t.pump(const Duration(seconds: 3));
         }
         await t.pumpAndSettle();
+        expect(find.byType(ProvisioningMarquee), findsNothing);
         expect(backend.requestedServer, action == 'scope' ? 'hk' : null);
         expect(find.text('导入预览'), findsOneWidget);
       }
       expect(backend.loginCount, 1);
     });
   }
+
+  testWidgets('ProvisioningMarquee sweeps back and forth and pauses when hidden', (
+    t,
+  ) async {
+    Future<void> mount({bool reduced = false}) async {
+      await t.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: reduced),
+            child: const Scaffold(
+              body: Center(
+                child: SizedBox(width: 300, child: ProvisioningMarquee()),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pump();
+    }
+
+    await mount();
+    final paint = find.descendant(
+      of: find.byType(ProvisioningMarquee),
+      matching: find.byType(CustomPaint),
+    );
+    double value() =>
+        (t.widget<CustomPaint>(paint).painter as dynamic).animation.value
+            as double;
+
+    final start = value();
+    await t.pump(const Duration(milliseconds: 600));
+    final mid = value();
+    expect(mid, greaterThan(start));
+    // Past one full 1250ms sweep it reverses back toward 0.
+    await t.pump(const Duration(milliseconds: 900));
+    final reversed = value();
+    expect(reversed, lessThan(1.0));
+    // Pauses when window is hidden.
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    final paused = value();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(value(), paused);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    // Reduced motion stops animation cleanly.
+    await mount(reduced: true);
+    final staticVal = value();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(value(), staticVal);
+  });
 }
