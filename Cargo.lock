@@ -243,6 +243,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "utopia-geo",
  "uuid",
 ]
 
@@ -1915,6 +1916,12 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "utopia-geo"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64a943f618f7bdfe3ce5af8cc24e27fd6283b0036d61cfc6299dab903933eac0"
 
 [[package]]
 name = "uuid"

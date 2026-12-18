@@ -319,10 +319,17 @@ class FakeClientBackend implements ClientBackend {
   int probeCount = 0;
   int connectCount = 0;
   Map<String, int> delays = {'香港 01': 120, '香港 02': 50};
+  Map<String, String> countries = {};
   @override
-  Future<List<int?>> probeNodes(String sessionId, List<String> members) async {
+  Future<List<NodeMeasurement>> probeNodes(
+    String sessionId,
+    List<String> members,
+  ) async {
     probeCount++;
-    return members.map((member) => delays[member]).toList();
+    return [
+      for (final member in members)
+        NodeMeasurement(delays[member], countryCode: countries[member]),
+    ];
   }
 
   bool loggedOut = false;

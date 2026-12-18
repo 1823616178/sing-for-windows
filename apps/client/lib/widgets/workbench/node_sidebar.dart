@@ -48,7 +48,7 @@ class _NodeSidebar extends ConsumerWidget {
             return false;
           }
           if (query.isNotEmpty &&
-              !'${n.tag} ${n.protocol} ${n.transportSummary}'
+              !'${n.tag} ${n.protocol} ${n.transportSummary} ${results.measurements[n.tag]?.country ?? ''}'
                   .toLowerCase()
                   .contains(query)) {
             return false;
@@ -138,7 +138,7 @@ class _NodeSidebar extends ConsumerWidget {
                   style: TextStyle(fontSize: 12.5, color: t.textPrimary),
                   cursorColor: t.accentPrimary,
                   decoration: InputDecoration(
-                    hintText: '搜索节点或协议',
+                    hintText: '搜索节点、协议或地区',
                     suffixIconConstraints: const BoxConstraints(
                       maxHeight: 32,
                       maxWidth: 32,
@@ -296,7 +296,8 @@ class _NodeSidebar extends ConsumerWidget {
                     itemBuilder: (ctx, idx) {
                       final node = filtered[idx];
                       final probing = results.probingTag == node.tag;
-                      final measured = results.delays.containsKey(node.tag);
+                      final measurement = results.measurements[node.tag];
+                      final measured = measurement != null;
                       final isCurrent = connected
                           ? (snap.activeNode == node.tag)
                           : (snap.preferredNode == node.tag || node.isSelected);
@@ -337,10 +338,9 @@ class _NodeSidebar extends ConsumerWidget {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
-                                    Text(
-                                      node.tag,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                                    NodeTitle(
+                                      tag: node.tag,
+                                      measurement: measurement,
                                       style: TextStyle(
                                         fontSize: 13,
                                         color: isCurrent
@@ -367,7 +367,7 @@ class _NodeSidebar extends ConsumerWidget {
                                           ConstrainedBox(
                                             constraints: const BoxConstraints(maxWidth: 78),
                                             child: NodeDelay(
-                                              ms: results.delays[node.tag],
+                                              ms: measurement?.ms,
                                               probing: probing,
                                             ),
                                           ),
@@ -441,11 +441,11 @@ class _SidebarProbeButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.orbit;
     final running = results.testing;
-    final completed = results.delays.length;
+    final completed = results.measurements.length;
     final total = probe.tags.length;
     final hint = !probe.enabled
         ? '连接成功后，可一键测试全部节点的网络延迟'
-        : '逐个测试所有节点的响应速度（仅测速，不会切换你正在用的节点）';
+        : '测试全部节点延迟，不会切换当前节点。\n域名由系统 DNS 解析，服务器 IP 归属地在本地查询。';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

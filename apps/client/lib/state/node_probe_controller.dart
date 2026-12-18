@@ -27,13 +27,13 @@ final nodeProbeProvider =
 
 class NodeProbeState {
   const NodeProbeState({
-    this.delays = const {},
+    this.measurements = const {},
     this.testing = false,
     this.probingTag,
     this.result,
   });
 
-  final Map<String, int?> delays;
+  final Map<String, NodeMeasurement> measurements;
   final bool testing;
   final String? probingTag;
   final String? result;
@@ -65,7 +65,7 @@ class NodeProbeController extends StateNotifier<NodeProbeState> {
 
   void cancel() {
     _generation++;
-    state = NodeProbeState(delays: state.delays, result: '已停止测速');
+    state = NodeProbeState(measurements: state.measurements, result: '已停止测速');
   }
 
   // The caller decides whether to switch. Sidebar measurements never select a node.
@@ -87,9 +87,11 @@ class NodeProbeController extends StateNotifier<NodeProbeState> {
         !_client.stoppingForExit;
     final targets = single == null ? tags.toList() : [single];
     final active = _client.currentSnapshot.activeNode;
-    final delays = single == null ? <String, int?>{} : {...state.delays};
+    final measurements = single == null
+        ? <String, NodeMeasurement>{}
+        : {...state.measurements};
     state = NodeProbeState(
-      delays: Map.unmodifiable(delays),
+      measurements: Map.unmodifiable(measurements),
       testing: single == null,
       probingTag: single,
     );
@@ -102,11 +104,13 @@ class NodeProbeController extends StateNotifier<NodeProbeState> {
         final values = await _client.probeNodes(session.$1, batch);
         if (!current()) return null;
         for (final (k, tag) in batch.indexed) {
-          delays[tag] = k < values.length ? values[k] : null;
+          measurements[tag] = k < values.length
+              ? values[k]
+              : const NodeMeasurement(null);
         }
         if (i + batchSize < targets.length) {
           state = NodeProbeState(
-            delays: Map.unmodifiable(delays),
+            measurements: Map.unmodifiable(measurements),
             testing: true,
           );
         }
@@ -114,26 +118,29 @@ class NodeProbeController extends StateNotifier<NodeProbeState> {
       if (single != null) return null;
       String? best;
       for (final tag in targets) {
-        final ms = delays[tag];
+        final ms = measurements[tag]?.ms;
         if (ms != null &&
             (best == null ||
-                ms < delays[best]! ||
-                ms == delays[best] && tag == active)) {
+                ms < measurements[best]!.ms! ||
+                ms == measurements[best]!.ms && tag == active)) {
           best = tag;
         }
       }
       result = best == null
           ? '没有节点返回延迟，保留当前节点'
-          : '最低延迟 $best · ${delays[best]} ms';
+          : '最低延迟 $best · ${measurements[best]!.ms} ms';
       return best;
     } catch (e) {
-      if (single != null) delays[single] = null;
+      if (single != null) measurements[single] = const NodeMeasurement(null);
       result = e is ClientError ? e.userMessage : '测速失败，请重试';
       return null;
     } finally {
       if (mounted && generation == _generation) {
         state = current()
-            ? NodeProbeState(delays: Map.unmodifiable(delays), result: result)
+            ? NodeProbeState(
+                measurements: Map.unmodifiable(measurements),
+                result: result,
+              )
             : const NodeProbeState();
       }
     }

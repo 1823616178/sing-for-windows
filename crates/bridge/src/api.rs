@@ -408,15 +408,11 @@ pub async fn connect(profile_id: String, expected_revision: u64) -> Result<Strin
 }
 
 pub async fn probe_nodes(session_id: String, members: Vec<String>) -> Result<String, String> {
-    #[derive(Serialize)]
-    struct ResultList {
-        delays: Vec<Option<u32>>,
-    }
-    let delays = get_service()?
+    let batch = get_service()?
         .probe_nodes(session_id, members)
         .await
         .map_err(serialize_err)?;
-    serialize_ok(&ResultList { delays })
+    serialize_ok(&batch)
 }
 
 pub async fn select_node(

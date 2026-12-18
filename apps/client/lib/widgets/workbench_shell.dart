@@ -19,6 +19,7 @@ import '../theme/orbit_theme.dart';
 import 'cap_cat.dart';
 import 'import_dialogs.dart';
 import 'node_delay.dart';
+import 'node_title.dart';
 import 'orbit_ui.dart';
 import 'portal_account.dart';
 import 'update_dialog.dart';

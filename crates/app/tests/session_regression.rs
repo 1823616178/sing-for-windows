@@ -46,10 +46,13 @@ async fn probe_validates_live_members_and_rejects_old_sessions() {
         .lock()
         .unwrap()
         .insert(nodes[1].clone(), 23);
-    assert_eq!(
-        svc.probe_nodes(sid.clone(), nodes.clone()).await.unwrap(),
-        vec![None, Some(23)]
-    );
+    let batch = svc.probe_nodes(sid.clone(), nodes.clone()).await.unwrap();
+    assert_eq!(batch.delays, vec![None, Some(23)]);
+    assert_eq!(batch.countries, vec![Some("US"), None]);
+    assert!(!serde_json::to_string(&batch).unwrap().contains("8.8.8.8"));
+    assert!(!serde_json::to_string(&svc.get_snapshot())
+        .unwrap()
+        .contains("8.8.8.8"));
     assert!(svc.probe_nodes("old".into(), nodes.clone()).await.is_err());
     assert!(svc
         .probe_nodes(sid.clone(), vec!["not-a-member".into()])
@@ -125,7 +128,11 @@ async fn prepare_probe(
     )
     .unwrap();
     let f = dir.path().join("probe.json");
-    std::fs::write(&f, VALID_MINIMAL.replace("香港 01", "MARKER_NODE_731")).unwrap();
+    let raw = VALID_MINIMAL
+        .replace("香港 01", "MARKER_NODE_731")
+        .replace("192.0.2.1", "8.8.8.8")
+        .replace("192.0.2.2", "10.0.0.2");
+    std::fs::write(&f, raw).unwrap();
     let prev = svc
         .preview_import_file(f.to_string_lossy().into_owned(), None)
         .unwrap();

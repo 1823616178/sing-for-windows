@@ -221,11 +221,12 @@ async fn real_tun_start_probe_and_cleanup() {
     assert!(ledger["adapter_luid"].as_u64().is_some());
     let status = rt.query_status(&sid).await.unwrap();
     assert!(status.alive && status.control_api_healthy && status.network_healthy);
-    let delays = s
+    let batch = s
         .probe_nodes(sid.clone(), vec!["香港 01".to_owned()])
         .await
         .unwrap();
-    assert_eq!(delays.len(), 1);
+    assert_eq!(batch.delays.len(), 1);
+    assert_eq!(batch.countries.len(), 1);
     sleep(Duration::from_millis(1500)).await;
     assert!(s
         .get_snapshot()

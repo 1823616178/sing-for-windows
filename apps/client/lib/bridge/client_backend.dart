@@ -25,7 +25,10 @@ abstract class ClientBackend {
     String? routing,
   });
   Future<Map<String, dynamic>> portalStatistics(String id, int days);
-  Future<List<int?>> probeNodes(String sessionId, List<String> members);
+  Future<List<NodeMeasurement>> probeNodes(
+    String sessionId,
+    List<String> members,
+  );
   Future<String> portalInvitation(String baseUrl);
   Future<bool> portalRegister({
     required String baseUrl,
@@ -201,11 +204,13 @@ class RustClientBackend implements ClientBackend {
     (j) => j,
   );
   @override
-  Future<List<int?>> probeNodes(String sessionId, List<String> members) =>
-      _call(
-        () => rust_api.probeNodes(sessionId: sessionId, members: members),
-        (j) => (j['delays'] as List).cast<int?>(),
-      );
+  Future<List<NodeMeasurement>> probeNodes(
+    String sessionId,
+    List<String> members,
+  ) => _call(
+    () => rust_api.probeNodes(sessionId: sessionId, members: members),
+    NodeMeasurement.parseBatch,
+  );
 
   bool _initialized = false;
 

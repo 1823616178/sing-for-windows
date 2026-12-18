@@ -9,6 +9,7 @@ import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
 import '../widgets/import_dialogs.dart';
 import '../widgets/node_delay.dart';
+import '../widgets/node_title.dart';
 import '../widgets/orbit_ui.dart';
 import '../widgets/portal_panel.dart';
 
@@ -113,15 +114,15 @@ class _NodesPageState extends ConsumerState<NodesPage> {
     final connected = snap.phase == ConnectionPhase.connected;
     final results = ref.watch(nodeProbeProvider);
     final probe = ref.read(nodeProbeProvider.notifier);
-    final delays = results.delays;
+    final measurements = results.measurements;
     final tags = probe.tags;
     final enabled = probe.enabled;
     final nodes = profile.nodes.toList();
-    if (_sort && delays.isNotEmpty) {
+    if (_sort && measurements.isNotEmpty) {
       final order = {for (final (i, n) in nodes.indexed) n.tag: i};
       nodes.sort((a, b) {
-        final diff = (delays[a.tag] ?? 0x100000000).compareTo(
-          delays[b.tag] ?? 0x100000000,
+        final diff = (measurements[a.tag]?.ms ?? 0x100000000).compareTo(
+          measurements[b.tag]?.ms ?? 0x100000000,
         );
         return diff == 0 ? order[a.tag]!.compareTo(order[b.tag]!) : diff;
       });
@@ -160,7 +161,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                       const SizedBox(width: 6),
                       Tooltip(
                         message: enabled
-                            ? '点击测速会检测每个节点的响应速度；点「测速并优选」会自动切到最快的节点（可能短暂断网）。'
+                            ? '域名由系统 DNS 解析，服务器 IP 归属地在本地查询。\n点「测速并优选」会自动切到最快的节点（可能短暂断网）。'
                             : '连接成功后即可测速并自动选择最快节点，软件不会在后台偷偷测速。',
                         child: Icon(
                           LucideIcons.info,
@@ -207,7 +208,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                         compact: true,
                         icon: LucideIcons.arrowUpDown,
                         label: _sort ? '恢复配置顺序' : '按延迟排序',
-                        onPressed: results.testing || delays.isEmpty
+                        onPressed: results.testing || measurements.isEmpty
                             ? null
                             : () => setState(() => _sort = !_sort),
                       ),
@@ -228,7 +229,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                     Expanded(
                       child: Text(
                         results.testing
-                            ? '正在测速 ${delays.length} / ${tags.length}…'
+                            ? '正在测速 ${measurements.length} / ${tags.length}…'
                             : results.result!,
                         style: TextStyle(fontSize: 12, color: t.accentPrimary),
                       ),
@@ -245,7 +246,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
               if (results.testing) ...[
                 const SizedBox(height: 8),
                 LinearProgressIndicator(
-                  value: tags.isEmpty ? 0 : delays.length / tags.length,
+                  value: tags.isEmpty ? 0 : measurements.length / tags.length,
                   color: t.accentPrimary,
                   backgroundColor: t.surface2,
                   borderRadius: BorderRadius.circular(4),
@@ -272,8 +273,6 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                 final isCurrent = connected
                     ? (snap.activeNode == node.tag)
                     : (snap.preferredNode == node.tag || node.isSelected);
-                final hasDelay = delays.containsKey(node.tag);
-                final delayMs = delays[node.tag];
                 final canProbeOne =
                     enabled && !results.busy && tags.contains(node.tag);
                 return SizedBox(
@@ -282,8 +281,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                   child: _NodeCard(
                     node: node,
                     recommended: recommended.contains(node.tag),
-                    hasDelay: hasDelay,
-                    delayMs: delayMs,
+                    measurement: measurements[node.tag],
                     probing: results.probingTag == node.tag,
                     onProbeSingle: canProbeOne
                         ? () => probe.probe(single: node.tag)
@@ -314,8 +312,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
 class _NodeCard extends StatefulWidget {
   const _NodeCard({
     required this.node,
-    required this.hasDelay,
-    required this.delayMs,
+    required this.measurement,
     required this.probing,
     required this.onProbeSingle,
     required this.recommended,
@@ -327,8 +324,7 @@ class _NodeCard extends StatefulWidget {
   });
 
   final NodeSummary node;
-  final bool hasDelay;
-  final int? delayMs;
+  final NodeMeasurement? measurement;
   final bool probing;
   final OrbitCallback? onProbeSingle;
   final bool recommended;
@@ -405,10 +401,9 @@ class _NodeCardState extends State<_NodeCard> {
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: Text(
-                          widget.node.tag,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        child: NodeTitle(
+                          tag: widget.node.tag,
+                          measurement: widget.measurement,
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
@@ -489,9 +484,9 @@ class _NodeCardState extends State<_NodeCard> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Flexible(
-                              child: widget.probing || widget.hasDelay
+                              child: widget.probing || widget.measurement != null
                                   ? NodeDelay(
-                                      ms: widget.delayMs,
+                                      ms: widget.measurement?.ms,
                                       probing: widget.probing,
                                     )
                                   : Text(

@@ -397,8 +397,10 @@ class ClientController extends StateNotifier<ClientUiState> {
     }
   }
 
-  Future<List<int?>> probeNodes(String sessionId, List<String> members) =>
-      _backend.probeNodes(sessionId, members);
+  Future<List<NodeMeasurement>> probeNodes(
+    String sessionId,
+    List<String> members,
+  ) => _backend.probeNodes(sessionId, members);
 
   void cancelReconnect() {
     _reconnect?.cancel();

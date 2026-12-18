@@ -163,6 +163,7 @@ impl AppService {
             });
 
         inner.running = saved_summary(inner, &rec);
+        inner.running_servers = geo::servers(&raw_bytes);
         inner.last_error = None;
         let local_proxy_port = if inner.preferences.local_proxy_port < MIN_LOCAL_PROXY_PORT {
             DEFAULT_LOCAL_PROXY_PORT

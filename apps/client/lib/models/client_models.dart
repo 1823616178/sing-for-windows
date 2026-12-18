@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'country_names.dart';
+
 const int defaultLocalProxyPort = 3067;
 const int minLocalProxyPort = 1024;
 const int maxLocalProxyPort = 65535;
@@ -396,6 +398,27 @@ class CoreInfo {
         .map((e) => e.toString())
         .toList(growable: false),
   );
+}
+
+class NodeMeasurement {
+  const NodeMeasurement(this.ms, {this.countryCode});
+
+  final int? ms;
+  final String? countryCode;
+  String? get country => countryNames[countryCode];
+
+  static List<NodeMeasurement> parseBatch(Map<String, dynamic> json) {
+    final delays = (json['delays'] as List).cast<int?>();
+    // Older bridges only return delays.
+    final codes = json['countries'] as List? ?? const [];
+    return [
+      for (final (i, ms) in delays.indexed)
+        NodeMeasurement(
+          ms,
+          countryCode: i < codes.length ? codes[i] as String? : null,
+        ),
+    ];
+  }
 }
 
 class NodeSummary {

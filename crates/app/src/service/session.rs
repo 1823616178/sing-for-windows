@@ -1,13 +1,18 @@
 use super::*;
 
+#[derive(Debug, serde::Serialize)]
+pub struct ProbeBatch {
+    pub delays: Vec<Option<u32>>,
+    pub countries: Vec<Option<&'static str>>,
+}
+
 impl AppService {
     pub async fn probe_nodes(
         &self,
         sid: String,
         members: Vec<String>,
-    ) -> Result<Vec<Option<u32>>, AppError> {
-        let validate = || {
-            let inner = self.inner.lock().unwrap();
+    ) -> Result<ProbeBatch, AppError> {
+        let validate = |inner: &AppInner| {
             let state = inner.coordinator.state();
             if state.phase != ConnectionPhase::Connected
                 || state.active_session_id.as_ref() != Some(&sid)
@@ -37,10 +42,22 @@ impl AppService {
             }
             Ok(())
         };
-        validate()?;
-        let results = self.runtime.probe_nodes(&sid, members.clone()).await?;
-        validate()?;
-        Ok(results)
+        let servers: Vec<_> = {
+            let inner = self.inner.lock().unwrap();
+            validate(&inner)?;
+            members
+                .iter()
+                .map(|tag| inner.running_servers.get(tag).cloned())
+                .collect()
+        };
+        // Resolve in parallel with the kernel probe, preserving the request order.
+        let (delays, countries) = tokio::join!(
+            self.runtime.probe_nodes(&sid, members.clone()),
+            futures_util::future::join_all(servers.into_iter().map(geo::lookup)),
+        );
+        let delays = delays?;
+        validate(&self.inner.lock().unwrap())?;
+        Ok(ProbeBatch { delays, countries })
     }
 
     pub async fn select_node(

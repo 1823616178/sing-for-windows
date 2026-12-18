@@ -104,6 +104,8 @@ struct AppInner {
     portal_profile_id: Option<String>,
     summaries: HashMap<String, ProfileSummary>,
     running: Option<ProfileSummary>,
+    // Keep endpoints private and pinned to the running revision, outside snapshots.
+    running_servers: HashMap<String, String>,
     preferences: UserPreferences,
     core: CoreInfo,
     active_group: Option<String>,
@@ -172,6 +174,7 @@ fn lifecycle_busy() -> AppError {
 impl AppInner {
     fn clear_live(&mut self) {
         self.running = None;
+        self.running_servers.clear();
         self.active_group = None;
         self.active_node = None;
         self.active_proxy_mode = None;
@@ -245,6 +248,7 @@ impl AppService {
             portal_profile_id,
             summaries,
             running: None,
+            running_servers: HashMap::new(),
             preferences,
             core,
             active_group: None,
@@ -298,6 +302,7 @@ impl AppService {
 }
 mod connect;
 mod core;
+mod geo;
 mod monitor;
 mod portal;
 mod preview;
@@ -305,6 +310,7 @@ mod profiles;
 mod reset;
 mod rules;
 mod session;
+pub use session::ProbeBatch;
 mod update;
 impl AppService {
     pub fn update_preferences(&self, prefs: UserPreferences) -> Result<UserPreferences, AppError> {
