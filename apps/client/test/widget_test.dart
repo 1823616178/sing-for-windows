@@ -120,9 +120,15 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('确认退出'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('添加配置').first);
+    expect(find.text('登录并获取配置'), findsOneWidget);
+    expect(find.byType(CapCat), findsOneWidget);
+    expect(find.byTooltip('节点列表'), findsNothing);
+    final loggedOut = await backend.getSnapshot();
+    expect(loggedOut.activeProfileId, isNull);
+    expect(loggedOut.profiles.map((p) => p.id), ['local', 'old']);
+    await tester.tap(find.text('使用已有配置'));
     await tester.pumpAndSettle();
-    expect(find.text('登录 SBM 获取配置'), findsOneWidget);
+    expect(find.text('配置管理'), findsOneWidget);
   });
 
   testWidgets('Welcome cat responds to taps in both layouts', (tester) async {
@@ -136,6 +142,10 @@ void main() {
       tester.view.physicalSize = Size(width, 740);
       await tester.pumpAndSettle();
       expect(find.byType(CapCat), findsOneWidget);
+      expect(find.text('登录并获取配置'), findsOneWidget);
+      expect(find.byTooltip('打开节点列表'), findsNothing);
+      expect(find.byTooltip('概览'), findsNothing);
+      expect(find.text('概览'), findsNothing);
       await tester.tap(find.byType(CapCat));
       await tester.pump(const Duration(milliseconds: 210));
       await tester.pumpAndSettle();
@@ -418,7 +428,8 @@ void main() {
     await press('退出登录');
     await press('确认退出');
     expect(backend.loggedOut, isTrue);
-    expect(find.text('重新登录'), findsOneWidget);
+    expect(find.text('登录并获取配置'), findsOneWidget);
+    expect(find.byType(CapCat), findsOneWidget);
     expect(find.text('今晚维护窗口'), findsNothing);
     final before = backend.syncCount;
     await tester.pump(const Duration(minutes: 16));
@@ -875,6 +886,9 @@ void main() {
       expect(find.text('alice'), findsNothing);
       expect(find.text('退出登录'), findsNothing);
       expect(find.text('已退出 SBM 登录'), findsOneWidget);
+      expect(find.text('登录并获取配置'), findsOneWidget);
+      expect(find.byType(CapCat), findsOneWidget);
+      expect(find.byTooltip('设置'), findsNothing);
     },
   );
 

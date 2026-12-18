@@ -49,6 +49,7 @@ class ClientUiState {
     this.downloadingUpdate = false,
     this.updateBannerDismissed = false,
     this.busyAction = false,
+    this.signingOut = false,
     this.reconnectSeconds = 0,
     this.modeRestore,
   });
@@ -69,6 +70,7 @@ class ClientUiState {
   final bool downloadingUpdate;
   final bool updateBannerDismissed;
   final bool busyAction;
+  final bool signingOut;
   final int reconnectSeconds;
   bool get reconnectPending => reconnectSeconds > 0;
   final ModeRestore? modeRestore;
@@ -90,6 +92,7 @@ class ClientUiState {
     bool? downloadingUpdate,
     bool? updateBannerDismissed,
     bool? busyAction,
+    bool? signingOut,
     int? reconnectSeconds,
     ModeRestore? Function()? modeRestore,
   }) => ClientUiState(
@@ -115,6 +118,7 @@ class ClientUiState {
     downloadingUpdate: downloadingUpdate ?? this.downloadingUpdate,
     updateBannerDismissed: updateBannerDismissed ?? this.updateBannerDismissed,
     busyAction: busyAction ?? this.busyAction,
+    signingOut: signingOut ?? this.signingOut,
     reconnectSeconds: reconnectSeconds ?? this.reconnectSeconds,
     modeRestore: modeRestore == null ? this.modeRestore : modeRestore(),
   );
@@ -163,7 +167,8 @@ class ClientController extends StateNotifier<ClientUiState> {
   Timer? _cooldown;
   Future<void> Function(ProfileSummary)? onTunReconnect;
   bool _checkingRecovery = false;
-  bool _stopping = false;
+  bool _exiting = false;
+  bool get _stopping => _exiting || !mounted || state.signingOut;
   bool _switchingMode = false;
   ModeRestore? _pendingSwitch;
 
@@ -423,7 +428,7 @@ class ClientController extends StateNotifier<ClientUiState> {
 
   void resumeAfterExitCancelled() {
     _exitAttempt++;
-    _stopping = false;
+    _exiting = false;
   }
 
   /// Return a reason to keep the window open, or null after verified teardown.
@@ -500,7 +505,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   }
 
   void stopForExit() {
-    _stopping = true;
+    _exiting = true;
     _cancelConfigApply();
     dismissModeRestore();
     cancelReconnect();
@@ -568,6 +573,25 @@ class ClientController extends StateNotifier<ClientUiState> {
   AppSnapshot get currentSnapshot => state.snapshot;
   ModeRestore? get modeRestore => state.modeRestore;
 
+  // The portal provider is disposed as soon as Rust removes the account.
+  // Keep teardown and the final snapshot refresh on the longer-lived controller.
+  Future<T> runPortalSignOut<T>(Future<T> Function() action) async {
+    if (_stopping) throw StateError('正在退出，请稍候');
+    state = state.copyWith(signingOut: true);
+    _cancelConfigApply();
+    dismissModeRestore();
+    cancelReconnect();
+    try {
+      return await action();
+    } finally {
+      try {
+        _acceptSnapshot(await _backend.getSnapshot());
+      } finally {
+        if (mounted) state = state.copyWith(signingOut: false);
+      }
+    }
+  }
+
   Future<void> initialize({String? dataDir}) async {
     try {
       final snap = await _backend.initApp(dataDir: dataDir);
@@ -587,6 +611,23 @@ class ClientController extends StateNotifier<ClientUiState> {
   void _acceptSnapshot(AppSnapshot snap) {
     if (mounted && snap.seq >= state.snapshot.seq) {
       final before = state.snapshot;
+      if (before.portalProfileId != null &&
+          snap.portalProfileId == null &&
+          !snap.profiles.any((p) => p.id == before.portalProfileId)) {
+        pausedLogs = null;
+        pausedStartupDiagnostics = null;
+        _cooldown?.cancel();
+        _cooldown = null;
+        state = state.copyWith(
+          page: NavPage.overview,
+          mobileDrawerOpen: false,
+          searchQuery: '',
+          protocolFilter: '全部',
+          pauseLogScroll: false,
+          logLevelFilter: () => null,
+          toastMessage: () => null,
+        );
+      }
       final justSwitched = _pendingSwitch != null;
       final previous = _pendingSwitch ?? state.modeRestore;
       if (previous != null &&

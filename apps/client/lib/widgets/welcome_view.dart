@@ -9,8 +9,7 @@ import 'import_dialogs.dart';
 import 'orbit_ui.dart';
 import 'portal_login.dart';
 
-/// Obsidian Gold unauthenticated welcome + inline SBM login/register stage
-/// shown on Overview when no profiles have been imported yet.
+/// Standalone sign-in page for first launch and explicit logout.
 class UnauthenticatedWelcomeView extends StatelessWidget {
   const UnauthenticatedWelcomeView({
     super.key,
@@ -209,7 +208,7 @@ class _BrandColumn extends StatelessWidget {
                     children: [
                       Text('澄流', style: OrbitFonts.heading(context, size: 26)),
                       const SizedBox(width: 8),
-                      const OrbitTag(label: 'v0.2.0', muted: true),
+                      OrbitTag(label: 'v${snap.appVersion}', muted: true),
                     ],
                   ),
                   Text(
@@ -235,7 +234,7 @@ class _BrandColumn extends StatelessWidget {
         ),
         const SizedBox(height: 14),
         Text(
-          '登录 SBM 门户一键同步授权节点与额度，或导入受控校验的本地配置，享受克制而可靠的 TUN 透明分流体验。',
+          '欢迎使用澄流。登录 SBM 同步节点和流量额度，或导入本地配置和订阅链接。',
           style: TextStyle(fontSize: 13, height: 1.65, color: t.textSecondary),
         ),
         const SizedBox(height: 22),
@@ -305,7 +304,7 @@ class _CompactBrandHeader extends StatelessWidget {
                     children: [
                       Text('澄流', style: OrbitFonts.heading(context, size: 20)),
                       const SizedBox(width: 8),
-                      const OrbitTag(label: 'v0.2.0', muted: true),
+                      OrbitTag(label: 'v${snap.appVersion}', muted: true),
                     ],
                   ),
                   Text(
@@ -512,6 +511,15 @@ class _AuthCard extends StatelessWidget {
                     completeImportPreviewFlow(context, controller, preview);
                   },
                 ),
+                if (controller.currentSnapshot.profiles.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  OrbitButton(
+                    label: '使用已有配置',
+                    icon: LucideIcons.folderOpen,
+                    expand: true,
+                    onPressed: () => controller.setPage(NavPage.profiles),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 Row(
                   children: [

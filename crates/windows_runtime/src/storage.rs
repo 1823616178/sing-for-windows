@@ -426,7 +426,69 @@ impl ProfileStore {
         })
     }
 
-    /// Remove a profile directory and prune old revisions outside `(current, last_good)`.
+    // Older local-proxy helpers persisted a separate database for each revision,
+    // including revisions already pruned from the profile index.
+    fn purge_legacy_caches(&self, ids: &[String]) -> Result<(), ()> {
+        let root = self.root.join("caches");
+        chengliu_windows_helper::win_sec::reject_reparse_points(&root).map_err(|_| ())?;
+        let entries = match fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(()),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|_| ())?;
+            let name = entry.file_name();
+            let Some((id, revision)) = name.to_str().and_then(|s| s.rsplit_once("-r")) else {
+                continue;
+            };
+            if !ids.iter().any(|s| s == id) || revision.parse::<u64>().is_err() {
+                continue;
+            }
+            let path = entry.path();
+            chengliu_windows_helper::win_sec::reject_reparse_points(&path).map_err(|_| ())?;
+            fs::remove_dir_all(path).map_err(|_| ())?;
+        }
+        Ok(())
+    }
+
+    /// Remove only generated account paths, never a path supplied by an imported config.
+    pub fn purge_portal_files(
+        &self,
+        profile_ids: &[String],
+        rule_hashes: &std::collections::HashSet<String>,
+    ) -> Result<(), AppError> {
+        let mut failed = self.purge_legacy_caches(profile_ids).is_err();
+        for id in profile_ids {
+            if !id.strip_prefix("prf-").is_some_and(|suffix| {
+                suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            }) {
+                failed = true;
+                continue;
+            }
+            let dir = self.profile_dir(id);
+            failed |= chengliu_windows_helper::win_sec::reject_reparse_points(&dir).is_err()
+                || fs::remove_dir_all(dir).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+        }
+        for hash in rule_hashes {
+            if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                failed = true;
+                continue;
+            }
+            let path = self.staged_rule_path(hash);
+            failed |= chengliu_windows_helper::win_sec::reject_reparse_points(&path).is_err()
+                || fs::remove_file(path).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+        }
+        if failed {
+            return Err(AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "已移除账号，但部分配置文件或缓存清理失败，请检查文件占用和访问权限",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn delete_profile_files(&self, profile_id: &str) {
         let _ = fs::remove_dir_all(self.profile_dir(profile_id));
     }

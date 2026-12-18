@@ -22,7 +22,7 @@ class _TitleBar extends StatelessWidget {
   final String? portalDisplayName;
   final bool portalBusy;
   final OrbitCallback? onPortalLogout;
-  final OrbitCallback onOpenDrawer;
+  final OrbitCallback? onOpenDrawer;
   final OrbitCallback? onCloseWindow;
 
   String _pageLabel(NavPage p) => switch (p) {
@@ -43,7 +43,7 @@ class _TitleBar extends StatelessWidget {
         Expanded(
           child: Row(
             children: [
-              if (compact)
+              if (compact && onOpenDrawer != null)
                 OrbitIconButton(
                   tooltip: '打开节点列表',
                   onPressed: onOpenDrawer,

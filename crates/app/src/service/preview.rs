@@ -214,6 +214,12 @@ impl AppService {
 
         {
             let mut inner = self.inner.lock().unwrap();
+            // A scope change or sync can finish downloading after logout.
+            if source_kind == ProfileSourceKind::SbmPortal
+                && !matches!(source_secret, Some(SourceSecret::Portal(_)))
+            {
+                self.ensure_portal_login(&inner, target_profile_id.as_deref().unwrap_or_default())?;
+            }
             // Keep preview map bounded.
             if inner.previews.len() > 16 {
                 inner.previews.clear();

@@ -356,6 +356,14 @@ impl AppService {
 
     pub async fn disconnect(&self, session_id: Option<String>) -> Result<AppSnapshot, AppError> {
         let _permit = self.lifecycle.lock().await;
+        self.disconnect_locked(session_id).await
+    }
+
+    // Logout keeps the lifecycle permit until the active profile is unpublished.
+    pub(super) async fn disconnect_locked(
+        &self,
+        session_id: Option<String>,
+    ) -> Result<AppSnapshot, AppError> {
         let (target_sid, was_local_proxy) = {
             let mut inner = self.inner.lock().unwrap();
             let current = inner.coordinator.state().active_session_id.clone();

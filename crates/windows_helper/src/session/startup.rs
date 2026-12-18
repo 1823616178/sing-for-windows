@@ -427,11 +427,17 @@ impl HelperController {
         let session_dir = self.sessions_dir().join(&safe_sid);
         let rules_dir = session_dir.join("rules");
         let temp_dir = session_dir.join("tmp");
-        let cache_dir = self.caches_dir().join(format!(
-            "{}-r{}",
-            sanitize_path_component(&profile_id)?,
-            revision
-        ));
+        // Only portal profiles carry a trusted rule origin. Keep their DNS and
+        // selector cache in the session tree, removed by stop and recovery.
+        let cache_dir = if trusted_rule_origin.is_some() {
+            session_dir.join("cache")
+        } else {
+            self.caches_dir().join(format!(
+                "{}-r{}",
+                sanitize_path_component(&profile_id)?,
+                revision
+            ))
+        };
         fs::create_dir_all(&rules_dir).map_err(|_| {
             AppError::new(
                 ErrorCode::Storage,

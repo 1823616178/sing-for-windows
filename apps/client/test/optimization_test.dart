@@ -166,7 +166,7 @@ void main() {
     }
     await tap('确认改密并退出登录');
     expect(b.changed, isTrue);
-    expect(find.text('重新登录'), findsOneWidget);
+    expect(find.text('登录并获取配置'), findsOneWidget);
   });
   testWidgets('activity fallback and rotation require explicit confirmation', (
     t,
@@ -243,7 +243,9 @@ void main() {
   });
   testWidgets('pending nodes skip download', (t) async {
     final b = _Pending();
-    final c = PortalController(b, 'id', 1);
+    final client = ClientController(b);
+    addTearDown(client.dispose);
+    final c = PortalController(b, client, 'id', 1);
     await t.pump();
     expect(b.syncCount, 0);
     c.dispose();

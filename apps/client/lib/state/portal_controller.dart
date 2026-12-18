@@ -42,6 +42,7 @@ final portalProvider = StateNotifierProvider<PortalController, PortalState>((
   );
   final controller = PortalController(
     ref.watch(clientBackendProvider),
+    ref.watch(clientControllerProvider.notifier),
     id,
     ref.read(revision),
     poll: poll,
@@ -53,7 +54,7 @@ final portalProvider = StateNotifierProvider<PortalController, PortalState>((
 });
 
 class PortalController extends StateNotifier<PortalState> {
-  PortalController(this._backend, this._id, this._revision, {bool poll = true})
+  PortalController(this._backend, this._client, this._id, this._revision, {bool poll = true})
     : super(
         _id == null
             ? const PortalState(expired: true, message: '当前未登录 SBM。')
@@ -67,6 +68,7 @@ class PortalController extends StateNotifier<PortalState> {
     });
   }
   final ClientBackend _backend;
+  final ClientController _client;
   final String? _id;
   int? _revision;
   Timer? _timer;
@@ -167,7 +169,9 @@ class PortalController extends StateNotifier<PortalState> {
   }
 
   Future<void> password(String old, String next) async {
-    await _authenticated((id) => _backend.portalPassword(id, old, next));
+    await _client.runPortalSignOut(
+      () => _authenticated((id) => _backend.portalPassword(id, old, next)),
+    );
     if (mounted) {
       state = const PortalState(expired: true, message: '密码已更新，所有设备均需重新登录');
     }
@@ -177,8 +181,10 @@ class PortalController extends StateNotifier<PortalState> {
     if (!mounted || _id == null || state.busy) return null;
     state = PortalState(busy: true, data: state.data);
     try {
-      final revoked = await _backend.portalLogout(_id);
-      final message = revoked ? '已退出 SBM 登录' : '已清除本机令牌。中心未确认撤销，请在门户检查登录设备。';
+      final revoked = await _client.runPortalSignOut(
+        () => _backend.portalLogout(_id),
+      );
+      final message = revoked ? '已退出 SBM 登录' : '本机已退出。中心未确认撤销，请在门户检查登录设备。';
       if (mounted) state = PortalState(expired: true, message: message);
       return message;
     } catch (e) {

@@ -78,41 +78,7 @@ impl AppService {
         }
         let result = ack(&portal.read(&session, response).await?)?;
         let _auth = self.portal_auth.lock().await;
-        let mut inner = self.inner.lock().unwrap();
-        let mut cleared_ids = Vec::new();
-        for profile in &inner.index.profiles {
-            if profile.source_kind != ProfileSourceKind::SbmPortal {
-                continue;
-            }
-            let Ok(mut saved) = self.store.read_portal_session::<Session>(&profile.id) else {
-                continue;
-            };
-            if saved.origin == session.origin && saved.user_name == session.user_name {
-                saved.access_token.clear();
-                saved.expires_ts = 0;
-                self.store.write_portal_session(&profile.id, &saved)?;
-                cleared_ids.push(profile.id.clone());
-            }
-        }
-        let same = |s: &Option<SourceSecret>, target: &Option<String>| {
-            matches!(s, Some(SourceSecret::Portal(p)) if p.origin == session.origin && p.user_name == session.user_name)
-                || target.as_ref().is_some_and(|tid| cleared_ids.contains(tid))
-        };
-        inner
-            .previews
-            .retain(|_, p| !same(&p.source_secret, &p.target_profile_id));
-        inner
-            .staged
-            .retain(|_, p| !same(&p.source_secret, &p.target_profile_id));
-        if inner
-            .portal_profile_id
-            .as_ref()
-            .is_some_and(|id| cleared_ids.contains(id))
-        {
-            inner.portal_profile_id = None;
-            drop(inner);
-            self.emit_snapshot();
-        }
+        self.clear_portal_account(id, &session).await?;
         Ok(result)
     }
 

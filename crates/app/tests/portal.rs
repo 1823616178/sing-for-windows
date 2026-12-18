@@ -322,22 +322,99 @@ async fn renewal_devices_traffic_and_logout_survive_restart() {
         svc.portal_traffic(&id, 7).await.unwrap().summary.total,
         "10"
     );
+    svc.connect(id.clone(), 1).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !svc.get_snapshot().system_proxy_active {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(svc.portal_logout(&id).await.unwrap().revoked);
+    let snap = svc.get_snapshot();
+    assert!(!snap.system_proxy_active);
+    assert!(snap.session_id.is_none() && snap.active_profile_id.is_none());
+    assert!(snap.traffic_history.is_empty());
+    assert!(snap.portal_profile_id.is_none() && snap.profiles.is_empty());
+    assert!(!dir.path().join("profiles").join(&id).exists());
     drop(svc);
-    let svc = service(&dir);
-    assert_eq!(
-        svc.portal_devices(&id).await.err().unwrap().code,
-        ErrorCode::PortalSignedOut
-    );
-    assert_eq!(svc.get_snapshot().profiles[0].revision, 1);
-    let store = ProfileStore::new(dir.path().to_owned()).unwrap();
-    let stored: serde_json::Value = store.read_portal_session(&id).unwrap();
-    assert_eq!(stored["access_token"], "");
+    assert!(service(&dir).get_snapshot().profiles.is_empty());
     task.await.unwrap();
 }
 
 const CHECK: &str = "GET /api/v1/portal/status HTTP/1.1";
 const LOGIN: &str = "POST /api/v1/portal/login HTTP/1.1";
+
+#[tokio::test]
+async fn logout_removes_private_cache_but_keeps_independent_profiles_when_center_is_down() {
+    let (base, task) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (CONFIG, 200, VALID.into()),
+        ("POST /api/v1/portal/logout HTTP/1.1", 503, "{}".into()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let p = svc
+        .preview_portal_login(base, "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    let id = svc.save_preview_only(p.preview_id, "SBM".into()).unwrap().id;
+    let file = dir.path().join("local.json");
+    std::fs::write(&file, VALID).unwrap();
+    let p = svc
+        .preview_import_file(file.to_string_lossy().into_owned(), None)
+        .unwrap();
+    let staged = svc.stage_rules(p.preview_id, p.raw_sha256, false).await.unwrap();
+    let local = svc
+        .commit_profile(staged.staged_id, "local".into(), None, true)
+        .unwrap();
+    drop(svc);
+
+    let store = ProfileStore::new(dir.path().to_owned()).unwrap();
+    let rule = |bytes: &[u8]| {
+        let (sha256, _) = store.store_staged_rule(bytes).unwrap();
+        chengliu_contract::RuleHashEntry {
+            tag: "rule".into(),
+            sha256,
+            size_bytes: bytes.len() as u64,
+        }
+    };
+    let private = rule(b"private");
+    let shared = rule(b"shared");
+    let mut index = store.load_index().unwrap();
+    for p in &mut index.profiles {
+        p.revisions[0].rule_hashes.push(shared.clone());
+        if p.id == id {
+            p.revisions[0].rule_hashes.push(private.clone());
+        }
+    }
+    store.save_index(&index).unwrap();
+    let cache = |profile: &str| dir.path().join("caches").join(format!("{profile}-r7"));
+    for profile in [&id, &local.id] {
+        std::fs::create_dir_all(cache(profile)).unwrap();
+        std::fs::write(cache(profile).join("cache.db"), b"cache").unwrap();
+    }
+    let svc = service(&dir);
+    assert_eq!(svc.get_snapshot().active_profile_id.as_ref(), Some(&local.id));
+    svc.connect(local.id.clone(), 1).await.unwrap();
+    assert!(!svc.portal_logout(&id).await.unwrap().revoked);
+    let snap = svc.get_snapshot();
+    assert!(snap.active_profile_id.is_none() && snap.session_id.is_none());
+    assert!(snap.operation_id.is_none() && !snap.system_proxy_active);
+    assert!(snap.portal_profile_id.is_none());
+    assert!(!cache(&id).exists());
+    assert!(!store.staged_rule_path(&private.sha256).exists());
+    assert!(store.staged_rule_path(&shared.sha256).exists());
+    assert!(cache(&local.id).join("cache.db").exists());
+    assert_eq!(snap.profiles.len(), 1);
+    assert_eq!(snap.profiles[0].id, local.id);
+    assert_eq!(store.read_raw_config(&local.id, 1).unwrap(), VALID.as_bytes());
+    task.await.unwrap();
+}
 
 #[tokio::test]
 async fn login_preview_commit_restart_refresh_and_reauthenticate() {
@@ -638,19 +715,10 @@ async fn scoped_sync_account_management_and_deactivation() {
             .unwrap()
             .ok
     );
-    assert_eq!(
-        svc.portal_devices(&id).await.err().unwrap().code,
-        ErrorCode::PortalSignedOut
-    );
+    assert!(svc.portal_devices(&id).await.is_err());
     assert!(svc.get_snapshot().portal_profile_id.is_none());
-    assert!(svc.deactivate_profile("wrong").await.is_err());
-    assert!(svc
-        .deactivate_profile(&id)
-        .await
-        .unwrap()
-        .active_profile_id
-        .is_none());
-    assert!(svc.delete_profile(id).unwrap().profiles.is_empty());
+    assert!(svc.get_snapshot().profiles.is_empty());
+    assert!(!dir.path().join("profiles").join(&id).exists());
     task.await.unwrap();
 }
 
@@ -1166,6 +1234,8 @@ async fn one_local_login_survives_import_paths_and_legacy_restart() {
         .id;
     let store = ProfileStore::new(dir.path().to_owned()).unwrap();
     let mut legacy: serde_json::Value = store.read_portal_session(&first).unwrap();
+    let first_record = store.load_index().unwrap().profiles.remove(0);
+    let raw = store.read_raw_config(&first, 1).unwrap();
     let err = svc
         .preview_scoped_login(
             base.clone(),
@@ -1179,7 +1249,7 @@ async fn one_local_login_survives_import_paths_and_legacy_restart() {
     assert!(err.user_message.contains("先退出"));
     assert!(svc.portal_logout(&first).await.unwrap().revoked);
     assert!(svc.get_snapshot().portal_profile_id.is_none());
-    assert_eq!(svc.get_snapshot().profiles.len(), 1);
+    assert!(svc.get_snapshot().profiles.is_empty());
 
     let p = preview().await.unwrap();
     let second = svc
@@ -1191,6 +1261,11 @@ async fn one_local_login_survives_import_paths_and_legacy_restart() {
     drop(svc);
 
     // Simulate an older release with two different valid accounts.
+    let mut index = store.load_index().unwrap();
+    index.active_profile_id = Some(first.clone());
+    index.profiles.push(first_record);
+    store.write_raw_config(&first, 1, &raw).unwrap();
+    store.save_index(&index).unwrap();
     legacy["user_name"] = json!("bob");
     store.write_portal_session(&first, &legacy).unwrap();
     let svc = service(&dir);
@@ -1203,6 +1278,7 @@ async fn one_local_login_survives_import_paths_and_legacy_restart() {
         ErrorCode::PortalSignedOut
     );
     assert!(svc.portal_logout(&first).await.unwrap().revoked);
+    assert_eq!(svc.get_snapshot().profiles[0].id, second);
     server.await.unwrap();
 }
 

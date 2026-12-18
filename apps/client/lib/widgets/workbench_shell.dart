@@ -159,6 +159,10 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(clientControllerProvider.select((s) => s.snapshot.portalProfileId),
+        (previous, next) {
+      if (previous != null && next == null) _searchCtrl.clear();
+    });
     // Keep the current account in sync even while other pages are open.
     final portalState = ref.watch(
       portalProvider.select(
@@ -202,6 +206,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           s.downloadingUpdate,
           s.updateBannerDismissed,
           s.busyAction,
+          s.signingOut,
           s.reconnectSeconds,
           s.modeRestore,
         ),
@@ -230,7 +235,9 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
               final totalW = constraints.maxWidth;
               final compact = totalW < 760;
               final welcomeMode =
-                  snap.profiles.isEmpty && uiState.page == NavPage.overview;
+                  uiState.page == NavPage.overview &&
+                  snap.portalProfileId == null &&
+                  snap.activeProfile == null;
 
               final maxSideW = math.max(180.0, math.min(480.0, totalW - 420.0));
               final sideW = (_dragWidth ?? prefs.sidebarWidth).clamp(
@@ -259,8 +266,9 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                 snap.portalProfile!,
                                 ctrl,
                               ),
-                        onOpenDrawer: () =>
-                            ctrl.setMobileDrawer(!uiState.mobileDrawerOpen),
+                        onOpenDrawer: welcomeMode
+                            ? null
+                            : () => ctrl.setMobileDrawer(!uiState.mobileDrawerOpen),
                         onCloseWindow: widget.onWindowCloseRequested,
                       ),
 
@@ -268,7 +276,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                       Expanded(
                         child: Row(
                           children: [
-                            if (!compact)
+                            if (!compact && !welcomeMode)
                               _DesktopNavRail(
                                 currentPage: uiState.page,
                                 collapsed: prefs.sidebarCollapsed,
@@ -474,7 +482,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                       ),
 
                       // Footer: Desktop 26px status bar OR Compact 54px bottom nav bar
-                      if (!compact)
+                      if (!welcomeMode && !compact)
                         _DesktopStatusBar(
                           snap: snap,
                           statusColor: _statusColor(t, snap.phase),
@@ -485,7 +493,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                             onExitForUpdate: widget.onExitForUpdate,
                           ),
                         )
-                      else
+                      else if (!welcomeMode)
                         _CompactBottomNav(
                           currentPage: uiState.page,
                           onSelectPage: ctrl.setPage,
@@ -494,7 +502,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                   ),
 
                   // Compact overlay node drawer + scrim
-                  if (compact && uiState.mobileDrawerOpen) ...[
+                  if (!welcomeMode && compact && uiState.mobileDrawerOpen) ...[
                     Positioned.fill(
                       child: GestureDetector(
                         onTap: () => ctrl.setMobileDrawer(false),
@@ -530,6 +538,10 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                     ),
                   ],
 
+                  if (uiState.signingOut) ...[
+                    const ModalBarrier(dismissible: false, color: Color(0x88000000)),
+                    const Center(child: CircularProgressIndicator()),
+                  ],
                   // Floating toast
                   if (uiState.toastMessage != null)
                     Positioned(

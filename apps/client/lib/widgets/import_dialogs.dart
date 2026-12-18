@@ -10,7 +10,7 @@ import '../theme/orbit_theme.dart';
 import 'orbit_ui.dart';
 import 'portal_login.dart';
 
-// Saved SBM profiles can remain on disk after logout. Only the session
+// Saved SBM profiles can remain on disk after session expiry. Only the session
 // owner can block a new login, including re-login from the refresh dialog.
 bool _canLogin(BuildContext context, ClientController controller) =>
     controller.currentSnapshot.portalProfileId == null ||

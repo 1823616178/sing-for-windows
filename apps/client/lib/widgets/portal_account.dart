@@ -53,7 +53,7 @@ Future<String?> confirmPortalLogout(
   final ok = await _confirm(
     context,
     '退出 SBM 登录？',
-    '将清除「$profileName」的登录令牌并请求中心撤销会话，停止账号同步。已保存的节点配置和当前连接会保留。',
+    '将断开当前代理，恢复网络设置，删除「$profileName」所属账号在本机的配置、节点快照、登录令牌和缓存，并请求中心撤销会话。单独导入的本地文件和 URL 订阅会保留。',
     '确认退出',
   );
   if (!ok) return null;

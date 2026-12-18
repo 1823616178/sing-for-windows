@@ -90,7 +90,7 @@ class _AccountFormState extends State<_AccountForm> {
       if (widget.password) ...[
         const OrbitBanner(
           tone: OrbitBannerTone.warning,
-          message: '修改成功后，所有设备都需要重新登录。已下载的节点配置仍保留。',
+          message: '修改成功后，所有设备都需要重新登录。本机会断开代理，删除该账号的配置和缓存，返回登录页。',
         ),
         const SizedBox(height: 14),
         field('原密码', _first, icon: LucideIcons.lock),

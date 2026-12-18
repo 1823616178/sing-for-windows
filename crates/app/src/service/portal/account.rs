@@ -208,33 +208,92 @@ impl AppService {
         Ok((portal, session, profile))
     }
 
-    pub async fn portal_logout(&self, id: &str) -> Result<Logout, AppError> {
-        let _auth = self.portal_auth.lock().await;
-        self.saved_portal_profile(id)?;
-        let (session, token) = {
-            let mut inner = self.inner.lock().unwrap();
-            if !inner.index.profiles.iter().any(|p| p.id == id) {
-                return Err(error("配置已删除"));
+    // The caller holds portal_auth. Stop even an unrelated local proxy, but
+    // only erase profiles owned by this identity at this particular origin.
+    pub(super) async fn clear_portal_account(
+        &self,
+        id: &str,
+        session: &Session,
+    ) -> Result<(), AppError> {
+        let operation = {
+            let inner = self.inner.lock().unwrap();
+            if inner.portal_profile_id.as_deref() != Some(id) {
+                return Err(expired());
             }
-            let mut session: Session = self.store.read_portal_session(id)?;
-            let token = std::mem::take(&mut session.access_token);
-            // Keep only the origin and identity for a same-account re-login.
-            session.expires_ts = 0;
-            self.store.write_portal_session(id, &session)?;
+            inner.coordinator.state().active_operation_id.clone()
+        };
+        if let Some(op) = operation {
+            self.cancel_operation(op).await?;
+        }
+        let _permit = self.lifecycle.lock().await;
+        self.disconnect_locked(None).await?;
+        let cleanup = {
+            let mut inner = self.inner.lock().unwrap();
+            let mut index = inner.index.clone();
+            let mut removed = Vec::new();
+            let mut hashes = std::collections::HashSet::new();
+            index.profiles.retain(|profile| {
+                if profile.source_kind != ProfileSourceKind::SbmPortal {
+                    return true;
+                }
+                if profile.id != id
+                    && !self
+                        .store
+                        .read_portal_session::<Session>(&profile.id)
+                        .is_ok_and(|s| s.origin == session.origin && s.user_name == session.user_name)
+                {
+                    return true;
+                }
+                removed.push(profile.id.clone());
+                for revision in &profile.revisions {
+                    hashes.extend(revision.rule_hashes.iter().map(|r| r.sha256.clone()));
+                }
+                false
+            });
+            // Reject queued starts until the user explicitly chooses a profile.
+            index.active_profile_id = None;
+            self.store.save_index(&index)?;
+            inner.index = index;
+            inner.portal_profile_id = None;
+            inner.summaries.retain(|key, _| !removed.contains(key));
             inner
                 .previews
-                .retain(|_, p| p.target_profile_id.as_deref() != Some(id));
-            inner
-                .staged
-                .retain(|_, p| p.target_profile_id.as_deref() != Some(id));
-            if inner.portal_profile_id.as_deref() == Some(id) {
-                inner.portal_profile_id = None;
+                .retain(|_, p| p.source_kind != ProfileSourceKind::SbmPortal);
+            inner.staged.retain(|_, p| {
+                if p.source_kind != ProfileSourceKind::SbmPortal {
+                    return true;
+                }
+                hashes.extend(p.rule_hashes.iter().map(|r| r.sha256.clone()));
+                false
+            });
+            // Rule binaries are content-addressed and can be shared with local profiles.
+            for revision in inner.index.profiles.iter().flat_map(|p| &p.revisions) {
+                for rule in &revision.rule_hashes {
+                    hashes.remove(&rule.sha256);
+                }
             }
-            (session, token)
+            for rule in inner.staged.values().flat_map(|p| &p.rule_hashes) {
+                hashes.remove(&rule.sha256);
+            }
+            inner.clear_live();
+            inner.last_error = None;
+            recompute_prerequisites(&mut inner);
+            self.store.purge_portal_files(&removed, &hashes)
         };
         self.emit_snapshot();
-        if token.is_empty() {
-            return Ok(Logout { revoked: false });
+        cleanup
+    }
+
+    pub async fn portal_logout(&self, id: &str) -> Result<Logout, AppError> {
+        let _auth = self.portal_auth.lock().await;
+        let session = self.login_for_profile(&self.inner.lock().unwrap(), id)?;
+        if let Err(err) = self.clear_portal_account(id, &session).await {
+            // The index may already be published when a locked file fails to
+            // delete. Still revoke that detached session, and surface the error.
+            if self.inner.lock().unwrap().portal_profile_id.as_deref() != Some(id) {
+                session.revoke_unused().await;
+            }
+            return Err(err);
         }
         let Ok(portal) = Portal::new(&session.origin) else {
             return Ok(Logout { revoked: false });
@@ -242,7 +301,7 @@ impl AppService {
         let response = portal
             .client
             .post(portal.endpoint("logout"))
-            .bearer_auth(token)
+            .bearer_auth(session.access_token)
             .json(&json!({}))
             .timeout(std::time::Duration::from_secs(5))
             .send()

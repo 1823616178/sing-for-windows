@@ -25,6 +25,7 @@ class FakeClientBackend implements ClientBackend {
   @override
   Future<void> portalPassword(String id, String old, String next) async {
     changed = true;
+    _signOut(id);
   }
 
   @override
@@ -343,7 +344,25 @@ class FakeClientBackend implements ClientBackend {
   @override
   Future<bool> portalLogout(String profileId) async {
     loggedOut = true;
+    _signOut(profileId);
     return true;
+  }
+
+  void _signOut(String profileId) {
+    _snapshot = AppSnapshot(
+      seq: ++_seq,
+      phase: ConnectionPhase.missingProfile,
+      reachability: _snapshot.reachability,
+      core: _snapshot.core,
+      profiles: _snapshot.profiles.where((p) => p.id != profileId).toList(),
+      controlApiHealthy: false,
+      elapsedSecs: 0,
+      trafficHistory: const [],
+      logs: const [],
+      recoveryItems: const [],
+      preferences: _snapshot.preferences,
+      capabilities: _snapshot.capabilities,
+    );
   }
 
   @override
