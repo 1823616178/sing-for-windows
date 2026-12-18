@@ -14,12 +14,14 @@ import '../widgets/traffic_chart.dart';
 class OverviewPage extends StatelessWidget {
   const OverviewPage({
     super.key,
+    this.onProxyTap,
     required this.uiState,
     required this.controller,
     required this.narrow,
   });
 
   final ClientUiState uiState;
+  final VoidCallback? onProxyTap;
   final ClientController controller;
   final bool narrow;
 
@@ -251,6 +253,7 @@ class OverviewPage extends StatelessWidget {
           if (snap.capabilities.supportsLocalProxy &&
               snap.capabilities.canInstallCore) ...[
             _ProxyModeCard(
+              onProxyTap: onProxyTap,
               snap: snap,
               profile: profile,
               controller: controller,
@@ -396,6 +399,7 @@ class OverviewPage extends StatelessWidget {
 
 class _ProxyModeCard extends StatelessWidget {
   const _ProxyModeCard({
+    this.onProxyTap,
     required this.snap,
     required this.profile,
     required this.controller,
@@ -406,6 +410,7 @@ class _ProxyModeCard extends StatelessWidget {
   final ProfileSummary profile;
   final ClientController controller;
   final bool narrow;
+  final VoidCallback? onProxyTap;
 
   @override
   Widget build(BuildContext context) {
@@ -438,8 +443,10 @@ class _ProxyModeCard extends StatelessWidget {
               OrbitSegmentedControl<ProxyMode>(
                 value: mode,
                 enabled: !busy,
-                onChanged: (next) =>
-                    confirmSwitchProxyMode(context, controller, next),
+                onChanged: (next) {
+                  onProxyTap?.call();
+                  return confirmSwitchProxyMode(context, controller, next);
+                },
                 options: const [
                   OrbitSegmentOption(
                     value: ProxyMode.localProxy,
@@ -537,7 +544,10 @@ class _ProxyModeCard extends StatelessWidget {
                   onChanged:
                       (busy || snap.phase == ConnectionPhase.controlApiLost)
                       ? null
-                      : controller.setSystemProxy,
+                      : (enabled) {
+                          if (enabled) onProxyTap?.call();
+                          return controller.setSystemProxy(enabled);
+                        },
                 ),
               ],
             ),

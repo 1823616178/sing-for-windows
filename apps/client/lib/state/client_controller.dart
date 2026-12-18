@@ -302,6 +302,7 @@ class ClientController extends StateNotifier<ClientUiState> {
           live.savedProfile?.id != target.id ||
           live.savedProfile?.revision != target.revision ||
           live.effectiveProxyMode != mode ||
+          live.preferences.ipRouting != before.preferences.ipRouting ||
           live.preferences.localProxyPort !=
               before.preferences.localProxyPort ||
           live.preferences.bypassLocalAddresses !=
@@ -347,24 +348,32 @@ class ClientController extends StateNotifier<ClientUiState> {
         _acceptSnapshot(await _backend.getSnapshot());
         if (!ready(previous.revision)) return;
       }
-      if (mode == ProxyMode.localProxy) {
-        final prefs = state.snapshot.preferences;
-        if (prefs.localProxyPort != live.preferences.localProxyPort ||
-            prefs.bypassLocalAddresses !=
-                live.preferences.bypassLocalAddresses) {
-          return;
-        }
-        if (live.effectiveLocalProxyPort != prefs.localProxyPort ||
-            live.activeBypassLocalAddresses != null &&
-                live.activeBypassLocalAddresses != prefs.bypassLocalAddresses) {
-          final saved = await _savePreferences(
-            prefs.copyWith(
-              localProxyPort: live.effectiveLocalProxyPort,
-              bypassLocalAddresses: live.activeBypassLocalAddresses,
-            ),
-          );
-          if (!saved || !ready(previous.revision)) return;
-        }
+      final prefs = state.snapshot.preferences;
+      final local = mode == ProxyMode.localProxy;
+      if (prefs.ipRouting != live.preferences.ipRouting ||
+          (local &&
+              (prefs.localProxyPort != live.preferences.localProxyPort ||
+                  prefs.bypassLocalAddresses !=
+                      live.preferences.bypassLocalAddresses))) {
+        return;
+      }
+      if ((live.activeIpRouting != null &&
+              live.activeIpRouting != prefs.ipRouting) ||
+          (local &&
+              (live.effectiveLocalProxyPort != prefs.localProxyPort ||
+                  live.activeBypassLocalAddresses != null &&
+                      live.activeBypassLocalAddresses !=
+                          prefs.bypassLocalAddresses))) {
+        final saved = await _savePreferences(
+          prefs.copyWith(
+            ipRouting: live.activeIpRouting,
+            localProxyPort: local ? live.effectiveLocalProxyPort : null,
+            bypassLocalAddresses: local
+                ? live.activeBypassLocalAddresses
+                : null,
+          ),
+        );
+        if (!saved || !ready(previous.revision)) return;
       }
       if (state.snapshot.needsTunConsent) {
         showToast('启动失败，已恢复原配置。请确认管理员授权后重新连接');
@@ -388,6 +397,8 @@ class ClientController extends StateNotifier<ClientUiState> {
       if (current() &&
           state.snapshot.sessionId == before.sessionId &&
           (state.snapshot.savedProfile?.revision != target.revision ||
+              state.snapshot.preferences.ipRouting !=
+                  before.preferences.ipRouting ||
               state.snapshot.preferences.localProxyPort !=
                   before.preferences.localProxyPort ||
               state.snapshot.preferences.bypassLocalAddresses !=
@@ -489,6 +500,12 @@ class ClientController extends StateNotifier<ClientUiState> {
         _acceptSnapshot(snap);
       }
       if (!snap.readyToExit) return snap.exitBlockReason;
+      progress?.call('正在清理未完成的账号登录…');
+      final portalRevoked = await _backend.cleanupUnusedPortalLogins();
+      if (!current()) return superseded;
+      if (!portalRevoked) {
+        return '部分临时登录会话尚未获得服务器下线确认。请检查网络后重试；仍然退出只会结束本机程序。';
+      }
       final after = await _backend.getSnapshot();
       if (!current()) return superseded;
       _acceptSnapshot(after);
@@ -844,6 +861,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     final previous = state.snapshot.preferences;
     final configChanged =
         prefs.autoApplyConfig != previous.autoApplyConfig ||
+        prefs.ipRouting != previous.ipRouting ||
         prefs.localProxyPort != previous.localProxyPort ||
         prefs.bypassLocalAddresses != previous.bypassLocalAddresses;
     if (configChanged) _configTimer?.cancel();
@@ -1065,6 +1083,17 @@ class ClientController extends StateNotifier<ClientUiState> {
     if (!_canApply(state.snapshot)) return '请检查配置后手动重连';
     if (state.snapshot.needsTunConsent) return '请在概览确认授权重连';
     return state.snapshot.preferences.autoApplyConfig ? '即将自动重连' : '重连后生效';
+  }
+
+  Future<bool> setIpRouting(IpRouting routing) async {
+    final prefs = state.snapshot.preferences;
+    if (routing == prefs.ipRouting) return true;
+    if (!await _savePreferences(prefs.copyWith(ipRouting: routing))) {
+      return false;
+    }
+    final pending = state.snapshot.hasPendingConfig;
+    showToast(pending ? 'IP 分流已保存，$configApplyNotice' : 'IP 分流已保存');
+    return true;
   }
 
   Future<bool> setLocalProxyPort(int port) async {
@@ -1306,7 +1335,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     invite: invite,
   );
 
-  Future<ImportPreview> previewPortalLogin({
+  Future<PortalLoginStep> previewPortalLogin({
     required String baseUrl,
     required String userName,
     required String password,
@@ -1322,9 +1351,15 @@ class ClientController extends StateNotifier<ClientUiState> {
     routing: routing,
   );
 
+  Future<PortalLoginStep> resumePortalLogin(String waitingId, String? server) =>
+      _backend.resumePortalLogin(waitingId, server);
+
   Future<void> discardPortalLogin(String candidateId) async {
     try {
-      await _backend.discardPortalLogin(candidateId);
+      final revoked = await _backend.discardPortalLogin(candidateId);
+      if (!revoked && mounted) {
+        showToast('服务器未确认临时会话下线，将在退出前重试。');
+      }
     } on ClientError catch (e) {
       if (mounted) showToast(e.userMessage);
     }
@@ -1592,8 +1627,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     if (state.downloadingUpdate || state.checkingUpdate) return null;
     state = state.copyWith(
       downloadingUpdate: true,
-      updateProgress: () =>
-          const ProgressBannerState(label: '正在下载新版本安装包…'),
+      updateProgress: () => const ProgressBannerState(label: '正在下载新版本安装包…'),
     );
     try {
       final info = await _backend.downloadAppUpdate();

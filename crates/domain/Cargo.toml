@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 chengliu-contract = { path = "../contract" }
 hex.workspace = true
+ipnet = "2"
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

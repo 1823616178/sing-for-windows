@@ -162,7 +162,9 @@ class FakeClientBackend implements ClientBackend {
 
     return AppSnapshot(
       seq: 10,
+      operationId: phase.isBusyStarting ? 'op-starting' : null,
       sessionId: phase == ConnectionPhase.connected ? 'ses-demo' : null,
+      activeIpRouting: isConnected ? preferences.ipRouting : null,
       phase: phase,
       reachability: ReachabilityState.unchecked,
       core: const CoreInfo(
@@ -529,7 +531,7 @@ class FakeClientBackend implements ClientBackend {
   );
 
   @override
-  Future<ImportPreview> previewPortalLogin({
+  Future<PortalLoginStep> previewPortalLogin({
     required String baseUrl,
     required String userName,
     required String password,
@@ -569,9 +571,21 @@ class FakeClientBackend implements ClientBackend {
   String? requestedServer;
 
   @override
-  Future<void> discardPortalLogin(String candidateId) async {
+  Future<PortalLoginStep> resumePortalLogin(String waitingId, String? server) =>
+      throw UnimplementedError();
+
+  @override
+  Future<PortalOverview> portalReadiness(String profileId) =>
+      portalOverview(profileId);
+
+  @override
+  Future<bool> discardPortalLogin(String candidateId) async {
     discardedLogin = candidateId;
+    return true;
   }
+
+  @override
+  Future<bool> cleanupUnusedPortalLogins() async => true;
 
   @override
   Future<ImportPreview> previewPortalScope(String profileId, String? server) {

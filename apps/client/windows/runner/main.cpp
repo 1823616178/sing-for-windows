@@ -47,7 +47,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  const HRESULT com = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
 
@@ -59,18 +59,30 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1080, 740);
-  if (!window.Create(L"\x6F84\x6D41", origin, size)) {
-    return EXIT_FAILURE;
-  }
-  ::SetPropW(window.GetHandle(), kWindowMarker, window.GetHandle());
-  window.SetQuitOnClose(true);
+  int exit_code = EXIT_FAILURE;
+  if (window.Create(L"\x6F84\x6D41", origin, size)) {
+    ::SetPropW(window.GetHandle(), kWindowMarker, window.GetHandle());
+    window.SetQuitOnClose(true);
 
-  ::MSG msg;
-  while (::GetMessage(&msg, nullptr, 0, 0)) {
-    ::TranslateMessage(&msg);
-    ::DispatchMessage(&msg);
+    ::MSG msg;
+    BOOL status;
+    while ((status = ::GetMessage(&msg, nullptr, 0, 0)) > 0) {
+      ::TranslateMessage(&msg);
+      ::DispatchMessage(&msg);
+    }
+    if (status == 0) {
+      exit_code = EXIT_SUCCESS;
+    }
   }
 
-  ::CoUninitialize();
-  return EXIT_SUCCESS;
+  // window_manager posts WM_QUIT without destroying the HWND. Run OnDestroy
+  // while the derived window and the COM apartment are both still alive.
+  if (window.GetHandle()) {
+    ::ShowWindow(window.GetHandle(), SW_HIDE);
+  }
+  window.Destroy();
+  if (SUCCEEDED(com)) {
+    ::CoUninitialize();
+  }
+  return exit_code;
 }

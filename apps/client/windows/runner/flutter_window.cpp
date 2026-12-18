@@ -68,10 +68,9 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
-  if (flutter_controller_) {
-    flutter_controller_ = nullptr;
-  }
-
+  // Destroying the child HWND synchronously sends WM_PARENTNOTIFY back to
+  // this window. Clear the pointer before the controller releases its view.
+  flutter_controller_.reset();
   Win32Window::OnDestroy();
 }
 
@@ -84,14 +83,15 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     SetForegroundWindow(hwnd);
     return 0;
   }
+  if (!flutter_controller_) {
+    return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
-  if (flutter_controller_) {
-    std::optional<LRESULT> result =
-        flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
-                                                      lparam);
-    if (result) {
-      return *result;
-    }
+  std::optional<LRESULT> result =
+      flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
+                                                    lparam);
+  if (result) {
+    return *result;
   }
 
   switch (message) {

@@ -116,6 +116,8 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
 
   Future<void> _installNow(ClientController ctrl) async {
     if (_launchingInstaller || ctrl.stoppingForExit) return;
+    final exitForUpdate = widget.onExitForUpdate;
+    var handedOff = false;
     setState(() => _launchingInstaller = true);
     try {
       final reason = await ctrl.prepareForExit();
@@ -125,19 +127,29 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
         return;
       }
       final launched = await ctrl.launchAppUpdateInstaller();
-      if (!launched || !mounted) return;
-      Navigator.of(context).pop();
-      if (widget.onExitForUpdate != null) {
-        await widget.onExitForUpdate!();
+      if (!launched) return;
+      // Once MSI is running, the desktop host owns exit even if the route
+      // was removed while the bridge was rechecking the installer.
+      if (exitForUpdate != null) {
+        await exitForUpdate();
+        handedOff = true;
+      }
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop();
       }
     } finally {
-      ctrl.resumeAfterExitCancelled();
+      if (!handedOff) ctrl.resumeAfterExitCancelled();
       if (mounted) setState(() => _launchingInstaller = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_launchingInstaller,
+    child: _buildDialog(context),
+  );
+
+  Widget _buildDialog(BuildContext context) {
     final t = context.orbit;
     final uiState = ref.watch(clientControllerProvider);
     final ctrl = ref.read(clientControllerProvider.notifier);
@@ -364,8 +376,8 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                         OrbitBanner(
                           tone: OrbitBannerTone.notice,
                           message: snap.phase.isConnectedOrDegraded
-                              ? '安装更新前会先安全断开代理并还原网络；接下来 Windows 安装向导可能会请求管理员授权。'
-                              : '接下来 Windows 安装向导可能会请求管理员授权。',
+                              ? '澄流会先断开代理并还原网络，启动安装向导后自动退出。Windows 可能会请求管理员授权。'
+                              : '启动安装向导后，澄流会自动退出。Windows 可能会请求管理员授权。',
                         ),
                       ],
                     ],
@@ -389,7 +401,9 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                       label: '手动更新',
                       icon: LucideIcons.externalLink,
                       style: OrbitButtonStyle.link,
-                      onPressed: () => showManualUpdateDialog(context, ctrl),
+                      onPressed: _launchingInstaller
+                          ? null
+                          : () => showManualUpdateDialog(context, ctrl),
                     ),
                     OrbitButton(
                       label: uiState.checkingUpdate ? '检查中…' : '重新检查',

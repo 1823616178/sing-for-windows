@@ -11,6 +11,29 @@ mod activity;
 mod management;
 mod sync;
 
+// Only the random handle and sanitized progress cross the bridge. No password
+// or bearer is persisted while waiting for the first provisioning receipt.
+pub(super) struct WaitingLogin {
+    id: String,
+    pub(super) session: Session,
+    title: String,
+    profile_id: Option<String>,
+    servers: BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum LoginStep {
+    Ready(Box<ImportPreview>),
+    Waiting {
+        waiting_id: String,
+        applied: usize,
+        enabled: usize,
+        reason: String,
+        servers: BTreeMap<String, String>,
+    },
+}
+
 // This object stays in Rust. Never include the session in a bridge response.
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Session {
@@ -62,17 +85,8 @@ impl Session {
         }
     }
 
-    pub(in crate::service) async fn revoke_unused(&self) {
-        if let Ok(portal) = Portal::new(&self.origin) {
-            let _ = portal
-                .client
-                .post(portal.endpoint("logout"))
-                .bearer_auth(&self.access_token)
-                .timeout(std::time::Duration::from_secs(3))
-                .json(&serde_json::json!({}))
-                .send()
-                .await;
-        }
+    pub(in crate::service) async fn revoke_unused(&self) -> bool {
+        self.logout_remote().await
     }
 
     pub(super) fn apply_change(&mut self, change: &Change) {
@@ -85,12 +99,15 @@ impl Session {
 
 fn validate_server(server: Option<&str>) -> Result<(), AppError> {
     if server.is_some_and(|id| {
-        !(1..=32).contains(&id.len())
+        id == "all"
+            || !(1..=32).contains(&id.len())
             || !id
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
     }) {
-        return Err(error("地区编号只能包含 1–32 位小写字母、数字、下划线或短横线"));
+        return Err(error(
+            "地区编号只能包含 1–32 位小写字母、数字、下划线或短横线",
+        ));
     }
     Ok(())
 }
@@ -242,7 +259,9 @@ impl Portal<'_> {
         if !status.auth_modes.iter().any(|s| s == "bearer")
             || !status.config_formats.iter().any(|s| s == "windows-tun")
         {
-            return Err(error("当前服务器版本过旧，暂不支持本客户端，请联系管理员升级"));
+            return Err(error(
+                "当前服务器版本过旧，暂不支持本客户端，请联系管理员升级",
+            ));
         }
         Ok(())
     }
@@ -284,7 +303,42 @@ impl Portal<'_> {
         if session.expires_ts <= Utc::now().timestamp() {
             return Err(expired());
         }
-        self.request(session, self.config_request(session)).await
+        let response = self
+            .config_request(session)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(network)?;
+        self.read_config(session, response).await
+    }
+
+    async fn read_config(
+        &self,
+        session: &Session,
+        response: reqwest::Response,
+    ) -> Result<Vec<u8>, AppError> {
+        use sha2::{Digest, Sha256};
+        if session.server.is_some() {
+            match response.status() {
+                StatusCode::FORBIDDEN => {
+                    return Err(error("账号未获授权使用该地区，请检查地区编号和权限"))
+                }
+                StatusCode::CONFLICT => {
+                    return Err(error(
+                        "该地区配置尚未生效、回执已过期或没有匹配协议，请稍后重试",
+                    ))
+                }
+                _ => (),
+            }
+        }
+        let digest = response.headers().get("X-Config-Sha256").cloned();
+        let raw = self.read(session, response).await?;
+        if let Some(expected) = digest {
+            if expected.as_bytes() != hex::encode(Sha256::digest(&raw)).as_bytes() {
+                return Err(error("配置摘要不匹配，已停止导入，请重新获取"));
+            }
+        }
+        Ok(raw)
     }
 
     fn config_request(&self, session: &Session) -> RequestBuilder {
@@ -346,9 +400,7 @@ async fn read_response(
         StatusCode::OK => (),
         StatusCode::UNAUTHORIZED if authenticated => return Err(expired()),
         StatusCode::UNAUTHORIZED => return Err(error("用户名或密码错误，请检查后重试")),
-        StatusCode::FORBIDDEN => {
-            return Err(error("暂无权限访问，请确认账号状态与分组权限"))
-        }
+        StatusCode::FORBIDDEN => return Err(error("暂无权限访问，请确认账号状态与分组权限")),
         StatusCode::CONFLICT if authenticated => {
             return Err(error(
                 "暂时无法获取配置，请联系管理员检查账号权限、节点状态和分流规则",
@@ -470,9 +522,45 @@ impl AppService {
         user_name: String,
         password: String,
         profile_id: Option<String>,
-        mut server: Option<String>,
+        server: Option<String>,
         requested: Option<String>,
     ) -> Result<ImportPreview, AppError> {
+        match self
+            .begin_portal_login(base_url, user_name, password, profile_id, server, requested)
+            .await?
+        {
+            LoginStep::Ready(preview) => Ok(*preview),
+            LoginStep::Waiting {
+                waiting_id,
+                reason,
+                servers,
+                ..
+            } => {
+                self.discard_portal_login(&waiting_id).await;
+                let message = if reason == "node_pending" {
+                    "节点正在下发配置，请稍后再试"
+                } else {
+                    "节点配置异常，请联系管理员检查"
+                };
+                let ids = servers.into_keys().take(5).collect::<Vec<_>>().join("、");
+                if ids.is_empty() {
+                    Err(error(message))
+                } else {
+                    Err(error(&format!("{message}。可先使用的地区：{ids}")))
+                }
+            }
+        }
+    }
+
+    pub async fn begin_portal_login(
+        &self,
+        base_url: String,
+        user_name: String,
+        password: String,
+        profile_id: Option<String>,
+        mut server: Option<String>,
+        requested: Option<String>,
+    ) -> Result<LoginStep, AppError> {
         let portal = Portal::new(&base_url)?;
         let name = user_name.trim();
         if name.is_empty() || password.is_empty() {
@@ -517,7 +605,7 @@ impl AppService {
         let abandoned = {
             let mut inner = self.inner.lock().unwrap();
             self.check_login_available(&inner)?;
-            let mut abandoned = None;
+            let mut abandoned = inner.waiting_login.take().map(|login| login.session);
             let mut keep = |secret: &Option<SourceSecret>| {
                 if let Some(SourceSecret::Portal(s)) = secret {
                     abandoned = Some(s.clone());
@@ -530,46 +618,191 @@ impl AppService {
             abandoned
         };
         if let Some(previous) = abandoned {
-            previous.revoke_unused().await;
+            self.revoke_portal_sessions(vec![previous]).await;
         }
         let mut session = portal.login(name, &password).await?;
         session.server = server;
         session.routing = routing;
-        let result = self
-            .portal_preview(
-                &portal,
-                session.clone(),
+        self.advance_login(
+            WaitingLogin {
+                id: Uuid::new_v4().to_string(),
+                session,
                 title,
                 profile_id,
-                Some(SourceSecret::Portal(session.clone())),
-                true,
-            )
-            .await;
+                servers: BTreeMap::new(),
+            },
+            true,
+        )
+        .await
+    }
+
+    pub async fn resume_portal_login(
+        &self,
+        waiting_id: String,
+        server: Option<String>,
+    ) -> Result<LoginStep, AppError> {
+        let _auth = self.portal_auth.lock().await;
+        let mut login = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(waiting) = inner.waiting_login.as_ref().filter(|l| l.id == waiting_id) else {
+                return Err(error("本次登录已结束，请重新登录"));
+            };
+            if let Some(id) = &server {
+                validate_server(Some(id))?;
+                if !waiting.servers.contains_key(id) {
+                    return Err(error("请选择本次登录已就绪的服务器"));
+                }
+            }
+            inner.waiting_login.take().unwrap()
+        };
+        if let Some(id) = server {
+            login.title = format!("澄流账号 · {}（{id}）", login.session.user_name);
+            login.session.server = Some(id);
+        }
+        self.advance_login(login, false).await
+    }
+
+    // The caller holds portal_auth. A new login, cancellation and a poll
+    // cannot race to publish or revoke the same device session.
+    async fn advance_login(
+        &self,
+        mut login: WaitingLogin,
+        first: bool,
+    ) -> Result<LoginStep, AppError> {
+        let session = login.session.clone();
+        let result = async {
+            if !session.valid() {
+                return Err(expired());
+            }
+            let portal = Portal::new(&session.origin)?;
+            let overview = portal.read_overview(&session, first).await?;
+            if let Some(
+                reason @ ("node_pending" | "node_stale" | "node_failed" | "rollback_failed"),
+            ) = overview.account.config_blocked_reason.as_deref()
+            {
+                if session.server.is_none() && login.profile_id.is_none() {
+                    login.servers = overview.available_servers();
+                } else {
+                    login.servers.clear();
+                }
+                if reason == "node_pending" || !login.servers.is_empty() {
+                    let nodes = overview.nodes.iter().filter(|n| n.enabled);
+                    let step = LoginStep::Waiting {
+                        waiting_id: login.id.clone(),
+                        applied: nodes.clone().filter(|n| n.status == "applied").count(),
+                        enabled: nodes.count(),
+                        reason: reason.into(),
+                        servers: login.servers.clone(),
+                    };
+                    self.inner.lock().unwrap().waiting_login = Some(login);
+                    return Ok(step);
+                }
+            }
+            overview.check_ready()?;
+            let preview = self
+                .portal_preview(
+                    &portal,
+                    session.clone(),
+                    login.title,
+                    login.profile_id,
+                    Some(SourceSecret::Portal(session.clone())),
+                    false,
+                )
+                .await?;
+            Ok(LoginStep::Ready(Box::new(preview)))
+        }
+        .await;
         if result.is_err() {
-            // Avoid leaving an unused device session after a failed initial download.
-            session.revoke_unused().await;
+            self.revoke_portal_sessions(vec![session]).await;
         }
         result
     }
 
-    pub async fn discard_portal_login(&self, candidate_id: &str) {
-        let _auth = self.portal_auth.lock().await;
-        let session = {
+    pub(in crate::service) async fn revoke_portal_sessions(&self, sessions: Vec<Session>) -> bool {
+        let mut confirmed = true;
+        let mut seen = std::collections::HashSet::new();
+        for session in sessions
+            .into_iter()
+            .filter(|session| seen.insert(session.token().to_owned()))
+        {
+            if session.revoke_unused().await {
+                continue;
+            }
+            confirmed = false;
             let mut inner = self.inner.lock().unwrap();
-            let secret = inner
-                .previews
-                .get(candidate_id)
-                .map(|p| &p.source_secret)
-                .or_else(|| inner.staged.get(candidate_id).map(|p| &p.source_secret));
-            let Some(Some(SourceSecret::Portal(session))) = secret else {
-                return;
-            };
-            let session = session.clone();
-            inner.previews.remove(candidate_id);
-            inner.staged.remove(candidate_id);
-            session
+            if !inner
+                .pending_portal_revocations
+                .iter()
+                .any(|pending| pending.token() == session.token())
+            {
+                inner.pending_portal_revocations.push(session);
+            }
+        }
+        confirmed
+    }
+
+    pub async fn discard_portal_login(&self, candidate_id: &str) -> bool {
+        let _auth = self.portal_auth.lock().await;
+        let sessions = {
+            let mut inner = self.inner.lock().unwrap();
+            let mut sessions = std::mem::take(&mut inner.pending_portal_revocations);
+            if let Some(login) = inner
+                .waiting_login
+                .take_if(|login| login.id == candidate_id)
+            {
+                sessions.push(login.session);
+            } else {
+                let session = inner
+                    .previews
+                    .get(candidate_id)
+                    .map(|p| &p.source_secret)
+                    .or_else(|| inner.staged.get(candidate_id).map(|p| &p.source_secret))
+                    .and_then(|secret| match secret {
+                        Some(SourceSecret::Portal(session)) => Some(session.clone()),
+                        _ => None,
+                    });
+                if let Some(session) = session {
+                    inner.previews.remove(candidate_id);
+                    inner.staged.remove(candidate_id);
+                    sessions.push(session);
+                }
+            }
+            sessions
         };
-        session.revoke_unused().await;
+        self.revoke_portal_sessions(sessions).await
+    }
+
+    pub async fn cleanup_unused_portal_logins(&self) -> bool {
+        let _auth = self.portal_auth.lock().await;
+        let sessions = {
+            let mut inner = self.inner.lock().unwrap();
+            let mut sessions = std::mem::take(&mut inner.pending_portal_revocations);
+            if let Some(login) = inner.waiting_login.take() {
+                sessions.push(login.session);
+            }
+            inner.previews.retain(|_, preview| {
+                match &preview.source_secret {
+                    Some(SourceSecret::Portal(session)) => {
+                        sessions.push(session.clone());
+                    }
+                    Some(SourceSecret::PortalChange(_)) => {}
+                    _ => return true,
+                }
+                false
+            });
+            inner.staged.retain(|_, staged| {
+                match &staged.source_secret {
+                    Some(SourceSecret::Portal(session)) => {
+                        sessions.push(session.clone());
+                    }
+                    Some(SourceSecret::PortalChange(_)) => {}
+                    _ => return true,
+                }
+                false
+            });
+            sessions
+        };
+        self.revoke_portal_sessions(sessions).await
     }
 
     pub async fn preview_portal_scope(

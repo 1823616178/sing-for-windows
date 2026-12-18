@@ -23,12 +23,21 @@ impl AppService {
 
             // Collect profile IDs and valid portal sessions before wiping disk.
             let (profile_ids, active_portal_session, extra_sessions) = {
-                let inner = self.inner.lock().unwrap();
+                let mut inner = self.inner.lock().unwrap();
                 let profile_ids: Vec<String> =
                     inner.index.profiles.iter().map(|p| p.id.clone()).collect();
                 let mut seen_tokens = HashSet::new();
                 let mut active_session = None;
                 let mut extras = Vec::new();
+                for sess in inner.pending_portal_revocations.drain(..) {
+                    if sess.valid() && seen_tokens.insert(sess.token().to_string()) {
+                        extras.push(sess);
+                    }
+                }
+                if let Some(login) = &inner.waiting_login {
+                    extras.push(login.session.clone());
+                    seen_tokens.insert(login.session.token().to_string());
+                }
 
                 if let Some(ref pid) = inner.portal_profile_id {
                     if let Ok(sess) = self.store.read_portal_session::<portal::Session>(pid) {
@@ -80,6 +89,7 @@ impl AppService {
                 inner.portal_profile_id = None;
                 inner.summaries.clear();
                 inner.previews.clear();
+                inner.waiting_login = None;
                 inner.staged.clear();
                 inner.preferences = UserPreferences::default();
                 inner.clear_live();
@@ -106,12 +116,12 @@ impl AppService {
         // Always revoke collected remote portal sessions after local erasure, even if a locked
         // local cache file caused a partial cleanup error.
         let had_portal_session = active_portal_session.is_some();
-        let portal_revoked = match active_portal_session {
+        let mut portal_revoked = match active_portal_session {
             Some(sess) => sess.logout_remote().await,
             None => true,
         };
         for sess in extra_sessions {
-            sess.revoke_unused().await;
+            portal_revoked &= self.revoke_portal_sessions(vec![sess]).await;
         }
 
         cleanup_result?;

@@ -88,7 +88,9 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   OrbitIconTile(
-                    icon: showNodes ? LucideIcons.server : LucideIcons.userRound,
+                    icon: showNodes
+                        ? LucideIcons.server
+                        : LucideIcons.userRound,
                     lit: !state.expired,
                   ),
                   const SizedBox(width: 10),
@@ -118,7 +120,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                             else if (showNodes && data != null)
                               OrbitTag(
                                 label:
-                                    '${data.readyCount} / ${data.nodes.length} 可用',
+                                    '${data.appliedCount} / ${data.enabledCount} 已生效',
                                 warning: mismatch || hasUnreadyNodes,
                               ),
                           ],
@@ -126,7 +128,10 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                         if (!state.expired && !showNodes && last != null)
                           Text(
                             '账号同步于 ${PortalOverview.dateText(last)}',
-                            style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: t.textMuted,
+                            ),
                           ),
                       ],
                     ),
@@ -247,7 +252,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                             compact: true,
                             icon: LucideIcons.server,
                             label:
-                                '可用节点 ${data.readyCount}/${data.nodes.length}',
+                                '可用节点 ${data.readyCount}/${data.enabledCount}',
                             style: OrbitButtonStyle.link,
                             onPressed: () => controller.setPage(NavPage.nodes),
                           ),
@@ -283,7 +288,8 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                       if (data.periodEnd != null)
                         _MetaPill(
                           icon: LucideIcons.clock,
-                          text: '本期结束 ${PortalOverview.dateText(data.periodEnd!)}',
+                          text:
+                              '本期结束 ${PortalOverview.dateText(data.periodEnd!)}',
                         ),
                       if (data.groups.isNotEmpty)
                         _MetaPill(
@@ -394,7 +400,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  '当前可用 ${data.readyCount} / ${data.nodes.length} · ${profile.isActive ? '在下方点击任意节点即可切换' : '启用此配置后可切换节点'}',
+                  '当前可用 ${data.readyCount} / ${data.enabledCount} · ${profile.isActive ? '在下方点击任意节点即可切换' : '启用此配置后可切换节点'}',
                   style: detail,
                 ),
                 if (data.server != null) ...[
@@ -402,9 +408,14 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                   OrbitButton(
                     label: '恢复全部地区',
                     compact: true,
-                    onPressed: state.busy ? null : () => showPortalScopeFlow(
-                      context, controller, profile, null,
-                    ),
+                    onPressed: state.busy
+                        ? null
+                        : () => showPortalScopeFlow(
+                            context,
+                            controller,
+                            profile,
+                            null,
+                          ),
                   ),
                 ],
               ],
@@ -419,8 +430,11 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                         compact: true,
                         label: '预览更新',
                         style: OrbitButtonStyle.tinted,
-                        onPressed: () =>
-                            showRefreshProfileFlow(context, controller, profile),
+                        onPressed: () => showRefreshProfileFlow(
+                          context,
+                          controller,
+                          profile,
+                        ),
                       )
                     : null,
               ),
@@ -443,7 +457,8 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                       Divider(height: 1, thickness: 1, color: t.borderSubtle),
                   itemBuilder: (context, i) {
                     final n = data.nodes[i];
-                    final linked = n.outbound != null && tags.contains(n.outbound);
+                    final linked =
+                        n.outbound != null && tags.contains(n.outbound);
                     final isRec = n.ready && n.serverId == data.recommended;
                     return Padding(
                       padding: const EdgeInsets.symmetric(
@@ -492,14 +507,19 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                             ),
                             const SizedBox(width: 6),
                           ],
-                          if (n.ready && n.serverId != data.server) ...[
+                          if (n.ready &&
+                              n.serverId != data.server &&
+                              data.canExportServer(n.serverId)) ...[
                             _CompactIconAction(
                               tooltip: '仅使用此地区节点 · ${n.serverName}',
                               icon: LucideIcons.download,
                               onPressed: state.busy
                                   ? null
                                   : () => showPortalScopeFlow(
-                                      context, controller, profile, n.serverId,
+                                      context,
+                                      controller,
+                                      profile,
+                                      n.serverId,
                                     ),
                             ),
                             const SizedBox(width: 6),
@@ -515,7 +535,8 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                           OrbitTag(
                             label: n.label,
                             muted: !n.ready && n.status != 'failed',
-                            error: n.status == 'failed' ||
+                            error:
+                                n.status == 'failed' ||
                                 n.status == 'rollback_failed',
                           ),
                         ],
@@ -530,12 +551,11 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
           // Transient / error messages
           if (!state.expired && state.message != null) ...[
             const SizedBox(height: 10),
-            OrbitBanner(
-              tone: OrbitBannerTone.warning,
-              message: state.message!,
-            ),
+            OrbitBanner(tone: OrbitBannerTone.warning, message: state.message!),
           ],
-          if (profile.isActive && running != null && running != profile.revision) ...[
+          if (profile.isActive &&
+              running != null &&
+              running != profile.revision) ...[
             const SizedBox(height: 10),
             OrbitBanner(
               tone: OrbitBannerTone.notice,
@@ -544,6 +564,21 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
             ),
           ],
 
+          if (data != null && data.provisioning) ...[
+            const SizedBox(height: 10),
+            LinearProgressIndicator(
+              value: data.enabledCount == 0
+                  ? 0
+                  : data.appliedCount / data.enabledCount,
+              color: t.accentPrimary,
+              backgroundColor: t.borderControl,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '已生效 ${data.appliedCount} / ${data.enabledCount} · 每 3 秒刷新',
+              style: TextStyle(fontSize: 12, color: t.textSecondary),
+            ),
+          ],
           // Sync status & update review bar
           if (!state.expired &&
               (status.isNotEmpty || (showNodes && last != null))) ...[
@@ -564,7 +599,9 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                     warning: pending,
                     muted: !pending && state.update != PortalUpdate.saved,
                   ),
-                if (pending && data?.downloadable == true && !(showNodes && mismatch))
+                if (pending &&
+                    data?.downloadable == true &&
+                    !(showNodes && mismatch))
                   OrbitButton(
                     compact: true,
                     style: OrbitButtonStyle.tinted,

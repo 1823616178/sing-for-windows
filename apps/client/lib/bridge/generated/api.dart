@@ -88,6 +88,9 @@ Future<String> portalTraffic({required String profileId, required int days}) =>
 Future<String> portalOverview({required String profileId}) =>
     ChengliuRustLib.instance.api.crateApiPortalOverview(profileId: profileId);
 
+Future<String> portalReadiness({required String profileId}) =>
+    ChengliuRustLib.instance.api.crateApiPortalReadiness(profileId: profileId);
+
 Future<String> syncPortalConfig({
   required String profileId,
   required BigInt expectedRevision,
@@ -112,10 +115,19 @@ Future<String> previewPortalLogin({
   routing: routing,
 );
 
+Future<String> resumePortalLogin({required String waitingId, String? server}) =>
+    ChengliuRustLib.instance.api.crateApiResumePortalLogin(
+      waitingId: waitingId,
+      server: server,
+    );
+
 Future<String> discardPortalLogin({required String candidateId}) =>
     ChengliuRustLib.instance.api.crateApiDiscardPortalLogin(
       candidateId: candidateId,
     );
+
+Future<String> cleanupUnusedPortalLogins() =>
+    ChengliuRustLib.instance.api.crateApiCleanupUnusedPortalLogins();
 
 Future<String> previewPortalScope({
   required String profileId,

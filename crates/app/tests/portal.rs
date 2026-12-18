@@ -144,7 +144,10 @@ async fn mock(script: Vec<(&'static str, u16, String)>) -> (String, JoinHandle<(
                         .to_string();
                 }
                 if expected.starts_with("POST /api/v1/portal/rotate ") {
-                    assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(), json!({"password":" synthetic "}));
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                        json!({"password":" synthetic "})
+                    );
                 }
                 if expected.starts_with("POST /api/v1/portal/devices ") {
                     assert_eq!(
@@ -157,7 +160,11 @@ async fn mock(script: Vec<(&'static str, u16, String)>) -> (String, JoinHandle<(
                 "{CENTER}",
                 &format!("http://{}", stream.get_ref().local_addr().unwrap()),
             );
-            let mime = if body.starts_with("data:") { "text/event-stream; charset=utf-8" } else { "application/json" };
+            let mime = if body.starts_with("data:") {
+                "text/event-stream; charset=utf-8"
+            } else {
+                "application/json"
+            };
             let reply = format!("HTTP/1.1 {status} OK\r\nRetry-After: 300\r\nLocation: /redirected\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
             stream.write_all(reply.as_bytes()).await.unwrap();
         }
@@ -244,12 +251,26 @@ async fn invitations_are_public_uncached_and_handle_empty_inventory_and_limits()
         (GET, 200, json!({"invite":"  "}).to_string()),
         (GET, 200, json!({"invite":"x".repeat(129)}).to_string()),
         (GET, 200, "{}".into()),
-    ]).await;
+    ])
+    .await;
     let dir = tempfile::tempdir().unwrap();
     let svc = service(&dir);
-    assert_eq!(svc.portal_invitation(&base).await.unwrap().invite, "first-code");
-    assert_eq!(svc.portal_invitation(&base).await.unwrap().invite.len(), 128);
-    for expected in ["尚未开启", "暂无可用邀请码", "300 秒", "格式异常", "格式异常", "格式异常"] {
+    assert_eq!(
+        svc.portal_invitation(&base).await.unwrap().invite,
+        "first-code"
+    );
+    assert_eq!(
+        svc.portal_invitation(&base).await.unwrap().invite.len(),
+        128
+    );
+    for expected in [
+        "尚未开启",
+        "暂无可用邀请码",
+        "300 秒",
+        "格式异常",
+        "格式异常",
+        "格式异常",
+    ] {
         let err = svc.portal_invitation(&base).await.err().unwrap();
         assert!(err.user_message.contains(expected), "{}", err.user_message);
     }
@@ -382,13 +403,19 @@ async fn logout_removes_private_cache_but_keeps_independent_profiles_when_center
         .preview_portal_login(base, "alice".into(), " test ".into(), None)
         .await
         .unwrap();
-    let id = svc.save_preview_only(p.preview_id, "SBM".into()).unwrap().id;
+    let id = svc
+        .save_preview_only(p.preview_id, "SBM".into())
+        .unwrap()
+        .id;
     let file = dir.path().join("local.json");
     std::fs::write(&file, VALID).unwrap();
     let p = svc
         .preview_import_file(file.to_string_lossy().into_owned(), None)
         .unwrap();
-    let staged = svc.stage_rules(p.preview_id, p.raw_sha256, false).await.unwrap();
+    let staged = svc
+        .stage_rules(p.preview_id, p.raw_sha256, false)
+        .await
+        .unwrap();
     let local = svc
         .commit_profile(staged.staged_id, "local".into(), None, true)
         .unwrap();
@@ -419,7 +446,10 @@ async fn logout_removes_private_cache_but_keeps_independent_profiles_when_center
         std::fs::write(cache(profile).join("cache.db"), b"cache").unwrap();
     }
     let svc = service(&dir);
-    assert_eq!(svc.get_snapshot().active_profile_id.as_ref(), Some(&local.id));
+    assert_eq!(
+        svc.get_snapshot().active_profile_id.as_ref(),
+        Some(&local.id)
+    );
     svc.connect(local.id.clone(), 1).await.unwrap();
     assert!(!svc.portal_logout(&id).await.unwrap().revoked);
     let snap = svc.get_snapshot();
@@ -432,7 +462,10 @@ async fn logout_removes_private_cache_but_keeps_independent_profiles_when_center
     assert!(cache(&local.id).join("cache.db").exists());
     assert_eq!(snap.profiles.len(), 1);
     assert_eq!(snap.profiles[0].id, local.id);
-    assert_eq!(store.read_raw_config(&local.id, 1).unwrap(), VALID.as_bytes());
+    assert_eq!(
+        store.read_raw_config(&local.id, 1).unwrap(),
+        VALID.as_bytes()
+    );
     task.await.unwrap();
 }
 
@@ -550,14 +583,15 @@ async fn plain_http_center_is_accepted_and_flagged_as_http_source() {
         .await
         .unwrap();
     assert!(preview.source_is_http);
-    assert!(!preview.risks.iter().any(|r| r.contains("HTTP") || r.contains("明文")));
-    assert!(
-        !preview
-            .summary
-            .warnings
-            .iter()
-            .any(|w| w.contains("HTTP") || w.contains("明文"))
-    );
+    assert!(!preview
+        .risks
+        .iter()
+        .any(|r| r.contains("HTTP") || r.contains("明文")));
+    assert!(!preview
+        .summary
+        .warnings
+        .iter()
+        .any(|w| w.contains("HTTP") || w.contains("明文")));
     assert_eq!(
         preview.summary.source_host.as_deref(),
         base.strip_prefix("http://")
@@ -641,6 +675,143 @@ async fn registration_requires_an_invite_before_network_and_respects_retry_after
             .unwrap();
         assert!(err.user_message.contains(msg));
     }
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn waiting_login_reuses_one_bearer_and_only_exports_an_applied_server() {
+    const HK: &str = "GET /api/v1/portal/config?format=windows-tun&protocols=tuic,vless,hysteria2&server=hk HTTP/1.1";
+    let nodes = json!({"config_ready":false, "config_blocked_reason":"node_pending","items":[
+        {"server_id":"hk","server_name":"Hong Kong","inbound_tag":"a","protocol":"tuic","enabled":true,"status":"applied"},
+        {"server_id":"jp","server_name":"Japan","inbound_tag":"b","protocol":"vless","enabled":true,"status":"pending"},
+        {"server_id":"off","server_name":"Off","inbound_tag":"c","protocol":"vless","enabled":false,"status":"applied"}
+    ]}).to_string();
+    let (base, task) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, nodes.clone()),
+        (ME, 200, account_reply()),
+        (NODES, 200, nodes.clone()),
+        (ME, 200, account_reply()),
+        (NODES, 200, nodes),
+        (HK, 200, VALID.into()),
+        ("POST /api/v1/portal/logout HTTP/1.1", 200, "{}".into()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let first = svc
+        .begin_portal_login(base, "alice".into(), " test ".into(), None, None, None)
+        .await
+        .unwrap();
+    let json = serde_json::to_value(first).unwrap();
+    assert!(!json.to_string().contains(TOKEN));
+    assert_eq!(json["servers"], json!({"hk":"Hong Kong"}));
+    assert_eq!(json["applied"], 1);
+    assert_eq!(json["enabled"], 2);
+    let id = json["waiting_id"].as_str().unwrap().to_owned();
+    assert!(svc
+        .resume_portal_login(id.clone(), Some("jp".into()))
+        .await
+        .is_err());
+    let next = svc.resume_portal_login(id.clone(), None).await.unwrap();
+    assert_eq!(serde_json::to_value(next).unwrap(), json);
+    let ready = svc
+        .resume_portal_login(id.clone(), Some("hk".into()))
+        .await
+        .unwrap();
+    let ready = serde_json::to_value(ready).unwrap();
+    assert!(svc.resume_portal_login(id, None).await.is_err());
+    svc.discard_portal_login(ready["preview_id"].as_str().unwrap())
+        .await;
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_waiting_logout_is_retained_for_next_cleanup() {
+    let nodes = json!({"config_ready":false,"config_blocked_reason":"node_pending","items":[
+        {"server_id":"hk","server_name":"HK","inbound_tag":"in","protocol":"tuic","enabled":true,"status":"pending"}
+    ]}).to_string();
+    let (base, task) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, nodes),
+        ("POST /api/v1/portal/logout HTTP/1.1", 500, "{}".into()),
+        (
+            "POST /api/v1/portal/logout HTTP/1.1",
+            200,
+            "{\"ok\":true}".into(),
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let step = svc
+        .begin_portal_login(base, "alice".into(), " test ".into(), None, None, None)
+        .await
+        .unwrap();
+    let step = serde_json::to_value(step).unwrap();
+    let id = step["waiting_id"].as_str().unwrap();
+    svc.discard_portal_login(id).await;
+    svc.discard_portal_login(id).await;
+    tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        .await
+        .expect("failed logout must retain its session for a second cleanup")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn exit_cleanup_revokes_waiting_login_exactly_once() {
+    let nodes = json!({"config_ready":false,"config_blocked_reason":"node_pending","items":[
+        {"server_id":"hk","server_name":"HK","inbound_tag":"in","protocol":"tuic","enabled":true,"status":"pending"}
+    ]}).to_string();
+    let (base, task) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, nodes),
+        (
+            "POST /api/v1/portal/logout HTTP/1.1",
+            200,
+            "{\"ok\":true}".into(),
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    svc.begin_portal_login(base, "alice".into(), " test ".into(), None, None, None)
+        .await
+        .unwrap();
+    assert!(svc.cleanup_unused_portal_logins().await);
+    assert!(svc.cleanup_unused_portal_logins().await);
+    tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        .await
+        .expect("waiting login must be revoked exactly once during exit cleanup")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn rollback_failure_is_not_treated_as_provisioning() {
+    let nodes = json!({"config_ready":false,"config_blocked_reason":"node_pending","items":[
+        {"server_id":"hk","server_name":"HK","inbound_tag":"in","protocol":"tuic","enabled":true,"status":"rollback_failed"}
+    ]});
+    let (base, task) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, nodes.to_string()),
+        ("POST /api/v1/portal/logout HTTP/1.1", 200, "{}".into()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let err = service(&dir)
+        .begin_portal_login(base, "alice".into(), " test ".into(), None, None, None)
+        .await
+        .err()
+        .unwrap();
+    assert!(err.user_message.contains("回滚失败"));
     task.await.unwrap();
 }
 
@@ -1069,7 +1240,11 @@ async fn scoped_routing_respects_account_denials_and_excludes_unrelated_receipts
         (HK, 304, String::new()),
         (ME, 200, quota.to_string()),
         (NODES, 200, nodes.to_string()),
-        ("POST /api/v1/portal/logout HTTP/1.1", 200, r#"{"ok":true}"#.into()),
+        (
+            "POST /api/v1/portal/logout HTTP/1.1",
+            200,
+            r#"{"ok":true}"#.into(),
+        ),
         (CHECK, 200, STATUS.into()),
         (LOGIN, 200, login_reply()),
         (ME, 200, me.to_string()),

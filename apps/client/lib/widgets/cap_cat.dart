@@ -8,19 +8,25 @@ import '../theme/orbit_theme.dart';
 
 /// The cap cat and friends share a clock, but only tick during a gesture.
 class CapCat extends StatefulWidget {
-  const CapCat({super.key, required this.size, this.connected = false});
+  const CapCat({
+    super.key,
+    required this.size,
+    this.connected = false,
+    this.starting = false,
+  });
 
   final double size;
   final bool connected;
+  final bool starting;
 
   @override
   State<CapCat> createState() => _CapCatState();
 }
 
 enum _Pet {
-  mouse('戴领结的小鼠', .42, .77),
+  mouse('杰瑞鼠', .42, .86),
   cat('戴瓶盖帽的小猫', 1.16, 1),
-  dog('戴金牌的斗牛犬', 1.96, 1);
+  dog('戴红色钉圈的斗牛犬', 1.96, 1);
 
   const _Pet(this.label, this.x, this.scale);
   final String label;
@@ -39,19 +45,43 @@ enum _Pet {
 
 const _sceneWidth = 2.4;
 
-class _CapCatState extends State<CapCat> with SingleTickerProviderStateMixin {
+class _CapCatState extends State<CapCat>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   List<ui.FragmentShader>? _shaders;
   late final _motion = AnimationController(vsync: this);
   Timer? _idle;
   Offset _look = Offset.zero;
   bool _enabled = false;
+  bool _visible = true;
   _Pet? _leader;
   int _round = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _visible = _isVisible(WidgetsBinding.instance.lifecycleState);
     _load();
+  }
+
+  bool _isVisible(AppLifecycleState? state) =>
+      state == null ||
+      state == AppLifecycleState.resumed ||
+      state == AppLifecycleState.inactive;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _visible = _isVisible(state);
+    if (!_visible) {
+      _idle?.cancel();
+      _motion.stop();
+    } else if (_enabled) {
+      if (widget.starting) {
+        _play(_Pet.mouse);
+      } else {
+        _scheduleIdle();
+      }
+    }
   }
 
   Future<void> _load() async {
@@ -76,7 +106,11 @@ class _CapCatState extends State<CapCat> with SingleTickerProviderStateMixin {
     if (enabled == _enabled) return;
     _enabled = enabled;
     if (enabled) {
-      _scheduleIdle();
+      if (widget.starting) {
+        _play(_Pet.mouse);
+      } else {
+        _scheduleIdle();
+      }
     } else {
       _idle?.cancel();
       _motion.reset();
@@ -87,11 +121,28 @@ class _CapCatState extends State<CapCat> with SingleTickerProviderStateMixin {
   @override
   void didUpdateWidget(CapCat oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!oldWidget.connected && widget.connected) _play(_Pet.cat);
+    if (!oldWidget.starting && widget.starting) {
+      _play(_Pet.mouse);
+    } else if (!oldWidget.connected &&
+        widget.connected &&
+        !_motion.isAnimating) {
+      _play(_Pet.cat);
+    }
   }
 
   void _scheduleIdle() {
     _idle?.cancel();
+    if (!_enabled || !_visible) return;
+    if (widget.starting) {
+      _idle = Timer(const Duration(milliseconds: 2700), () {
+        if (widget.starting && ModalRoute.isCurrentOf(context) != false) {
+          _play(_Pet.mouse);
+        } else {
+          _scheduleIdle();
+        }
+      });
+      return;
+    }
     _idle = Timer(const Duration(milliseconds: 4700), () {
       _animate(null);
       _idle = Timer(const Duration(milliseconds: 4700), () {
@@ -101,7 +152,7 @@ class _CapCatState extends State<CapCat> with SingleTickerProviderStateMixin {
   }
 
   void _play(_Pet pet) {
-    if (!_enabled) return;
+    if (!_enabled || !_visible) return;
     _animate(pet);
     _scheduleIdle();
   }
@@ -114,6 +165,7 @@ class _CapCatState extends State<CapCat> with SingleTickerProviderStateMixin {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _idle?.cancel();
     _motion.dispose();
     for (final shader in _shaders ?? const <ui.FragmentShader>[]) {
@@ -206,10 +258,10 @@ class _PetsPainter extends CustomPainter {
 
     for (final pet in _Pet.values) {
       final side = pet.scale * unit;
-      var yaw = (.5 - pet.x / _sceneWidth) * .54 + look.dx * .45;
+      var yaw = (.5 - pet.x / _sceneWidth) * 1.05 + look.dx * .40;
       var pitch = .09 + look.dy * .36;
       var hop = 0.0;
-      var tilt = .035;
+      var tilt = pet == _Pet.mouse ? .12 : .035;
       var blink = 0.0;
       if (ball != null) {
         yaw += ((ball.dx - pet.x).clamp(-1.0, 1.0) * .61 - yaw) * weight;

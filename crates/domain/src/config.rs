@@ -952,6 +952,8 @@ pub fn analyze_config_bytes_with_trusted_origin(
     })
 }
 
+mod ip_routing;
+pub use ip_routing::normalize_ip_routing;
 mod materialize;
 mod validation;
 pub use materialize::*;
@@ -1145,6 +1147,7 @@ mod tests {
                 tun_interface_override: None,
                 proxy_mode: ProxyMode::Tun,
                 routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 test_no_tun: false,
             },
@@ -1187,6 +1190,7 @@ mod tests {
                 tun_interface_override: None,
                 proxy_mode: ProxyMode::Tun,
                 routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 test_no_tun: false,
             },
@@ -1208,6 +1212,7 @@ mod tests {
                 tun_interface_override: None,
                 proxy_mode: ProxyMode::Tun,
                 routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 test_no_tun: false,
             },
@@ -1229,6 +1234,7 @@ mod tests {
                 tun_interface_override: None,
                 proxy_mode: ProxyMode::LocalProxy,
                 routing_mode: LocalProxyRoutingMode::Global,
+                ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 test_no_tun: false,
             },
@@ -1286,6 +1292,7 @@ mod tests {
                 tun_interface_override: None,
                 proxy_mode: ProxyMode::Tun,
                 routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 test_no_tun: false,
             },
@@ -1323,6 +1330,7 @@ mod tests {
             tun_interface_override: None,
             proxy_mode: ProxyMode::LocalProxy,
             routing_mode: LocalProxyRoutingMode::Rule,
+            ip_routing: Default::default(),
             local_proxy_port: 3067,
             test_no_tun: false,
         };
@@ -1437,6 +1445,7 @@ mod tests {
                     tun_interface_override: None,
                     proxy_mode: mode,
                     routing_mode: LocalProxyRoutingMode::Rule,
+                    ip_routing: Default::default(),
                     local_proxy_port: 3067,
                     test_no_tun: false,
                 },

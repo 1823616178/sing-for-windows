@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -39,7 +40,157 @@ class PortalLoginForm extends StatefulWidget {
   State<PortalLoginForm> createState() => _PortalLoginFormState();
 }
 
-class _PortalLoginFormState extends State<PortalLoginForm> {
+class _PortalLoginFormState extends State<PortalLoginForm>
+    with WidgetsBindingObserver {
+  LoginWaiting? _waiting;
+  Timer? _poll;
+  bool _visible = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state != null) didChangeAppLifecycleState(state);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _visible =
+        state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    _schedulePoll();
+  }
+
+  void _schedulePoll() {
+    _poll?.cancel();
+    final waiting = _waiting;
+    if (!_visible || waiting == null || _busy) return;
+    _poll = Timer(
+      Duration(seconds: waiting.reason == 'node_pending' ? 3 : 15),
+      () {
+        if (ModalRoute.isCurrentOf(context) == false) {
+          _schedulePoll();
+        } else {
+          unawaited(_resume());
+        }
+      },
+    );
+  }
+
+  Future<void> _resume([String? server]) async {
+    final waiting = _waiting;
+    if (_busy || waiting == null) return;
+    final ctrl = widget.controller;
+    _poll?.cancel();
+    setState(() => _busy = true);
+    try {
+      final step = await ctrl.resumePortalLogin(waiting.candidateId, server);
+      if (!mounted || _waiting != waiting) {
+        await ctrl.discardPortalLogin(step.candidateId);
+        return;
+      }
+      await _acceptStep(ctrl, step);
+    } catch (e) {
+      if (!mounted || _waiting != waiting) return;
+      _cancelWait();
+      setState(
+        () => _error = e is ClientError ? e.userMessage : '刷新节点失败，请重新登录',
+      );
+    }
+  }
+
+  void _cancelWait() {
+    _poll?.cancel();
+    final waiting = _waiting;
+    setState(() {
+      _waiting = null;
+      _notice = null;
+      _busy = false;
+    });
+    if (waiting != null) {
+      unawaited(widget.controller.discardPortalLogin(waiting.candidateId));
+    }
+  }
+
+  Future<void> _acceptStep(
+    ClientController controller,
+    PortalLoginStep step,
+  ) async {
+    if (!mounted) {
+      await controller.discardPortalLogin(step.candidateId);
+      return;
+    }
+    _password.clear();
+    _poll?.cancel();
+    if (step is LoginWaiting) {
+      setState(() {
+        _waiting = step;
+        _busy = false;
+      });
+      _schedulePoll();
+      return;
+    }
+    final preview = step as ImportPreview;
+    _waiting = null;
+    if (widget.onPreviewReady != null) {
+      setState(() => _busy = false);
+      widget.onPreviewReady!(preview);
+    } else if (ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop(preview);
+    } else {
+      setState(() => _busy = false);
+      await controller.discardPortalLogin(preview.previewId);
+    }
+  }
+
+  Widget _progress(LoginWaiting waiting) {
+    final pending = waiting.reason == 'node_pending';
+    final label = switch (waiting.reason) {
+      'node_stale' => '节点状态同步超时',
+      'node_failed' => '节点配置异常',
+      'rollback_failed' => '节点配置回滚失败',
+      _ => '正在下发节点配置',
+    };
+    return Column(
+      key: ValueKey(waiting.candidateId),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(label, style: OrbitFonts.heading(context, size: 16)),
+        const SizedBox(height: 12),
+        LinearProgressIndicator(
+          value: waiting.enabled == 0 ? 0 : waiting.applied / waiting.enabled,
+          color: pending ? context.orbit.accentPrimary : context.orbit.error,
+          backgroundColor: context.orbit.borderControl,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '已生效 ${waiting.applied} / ${waiting.enabled} · ${pending ? "每 3 秒刷新，全部就绪后自动预览" : "请联系管理员检查，每 15 秒刷新"}',
+          style: TextStyle(fontSize: 12, color: context.orbit.textSecondary),
+        ),
+        if (waiting.servers.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          const Text('也可先导入已生效的单个地区'),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final entry in waiting.servers.entries)
+                OrbitButton(
+                  label: '${entry.value} · ${entry.key}',
+                  compact: true,
+                  onPressed: _busy ? null : () => _resume(entry.key),
+                ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 14),
+        OrbitButton(label: '取消本次登录', onPressed: _cancelWait),
+      ],
+    );
+  }
+
   final _name = TextEditingController();
   final _scope = TextEditingController();
   bool _singleServer = false;
@@ -104,6 +255,11 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _poll?.cancel();
+    if (_waiting case final waiting?) {
+      unawaited(widget.controller.discardPortalLogin(waiting.candidateId));
+    }
     _name.dispose();
     _scope.dispose();
     _password.dispose();
@@ -245,17 +401,17 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
           invite: invite,
         );
         if (!mounted) return;
-        _password.clear();
         _invite.clear();
         _confirm.clear();
         setState(() {
-          _notice = pending
-              ? '注册申请已提交，请等待管理员审核通过后再登录。'
-              : '注册成功，现在即可登录。请输入刚设置的密码，获取已授权的节点。';
-          _busy = false;
+          _notice = pending ? '注册申请已提交，请等待管理员审核通过后再登录。' : '注册成功，正在登录并获取节点。';
+          _busy = !pending;
           _register = false;
         });
-        return;
+        if (pending) {
+          _password.clear();
+          return;
+        }
       }
       final controller = widget.controller;
       final result = await controller.previewPortalLogin(
@@ -266,20 +422,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
         server: _singleServer ? _scope.text.trim() : null,
         routing: _routing,
       );
-      if (!mounted) {
-        await controller.discardPortalLogin(result.previewId);
-        return;
-      }
-      _password.clear();
-      if (widget.onPreviewReady != null) {
-        setState(() => _busy = false);
-        widget.onPreviewReady!(result);
-      } else if (ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.of(context).pop(result);
-      } else {
-        setState(() => _busy = false);
-        await controller.discardPortalLogin(result.previewId);
-      }
+      await _acceptStep(controller, result);
     } catch (e) {
       if (!mounted) return;
       if (_register && e is ClientError && e.fieldPath == 'invite') {
@@ -294,6 +437,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
       _confirm.clear();
       setState(() {
         _busy = false;
+        if (_notice != null) _notice = '账号已创建，请重新登录，无需再次注册。';
         _error = e is ClientError
             ? e.userMessage
             : _register
@@ -314,6 +458,7 @@ class _PortalLoginFormState extends State<PortalLoginForm> {
 
   @override
   Widget build(BuildContext context) {
+    if (_waiting case final waiting?) return _progress(waiting);
     final t = context.orbit;
     final refresh = widget.profile != null;
     final canSwitchMode = !refresh;

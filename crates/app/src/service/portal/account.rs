@@ -115,9 +115,7 @@ impl AppService {
             .map_err(network)?;
         match response.status() {
             StatusCode::FORBIDDEN => return Err(error("账号服务尚未开启，请联系管理员")),
-            StatusCode::NOT_FOUND => {
-                return Err(error("暂无可用邀请码，请稍后再试或联系管理员"))
-            }
+            StatusCode::NOT_FOUND => return Err(error("暂无可用邀请码，请稍后再试或联系管理员")),
             _ => (),
         }
         let mut result: Invitation = serde_json::from_slice(&read_response(response, false).await?)
@@ -161,14 +159,17 @@ impl AppService {
             .map_err(network)?;
         match response.status() {
             StatusCode::FORBIDDEN => {
-                return Err(error("邀请码无效、已过期或已被使用，请重新获取后再提交")
-                    .with_field("invite"))
+                return Err(
+                    error("邀请码无效、已过期或已被使用，请重新获取后再提交").with_field("invite")
+                )
             }
             StatusCode::CONFLICT => {
                 return Err(error("该用户名已被使用或系统保留，请换一个用户名"))
             }
             StatusCode::BAD_REQUEST => return Err(error("请检查用户名、昵称、密码和邀请码格式")),
-            StatusCode::PAYLOAD_TOO_LARGE => return Err(error("服务器注册人数已达上限，请联系管理员")),
+            StatusCode::PAYLOAD_TOO_LARGE => {
+                return Err(error("服务器注册人数已达上限，请联系管理员"))
+            }
             _ => (),
         }
         let result: Registration = serde_json::from_slice(&read_response(response, false).await?)
@@ -278,7 +279,9 @@ impl AppService {
                     && !self
                         .store
                         .read_portal_session::<Session>(&profile.id)
-                        .is_ok_and(|s| s.origin == session.origin && s.user_name == session.user_name)
+                        .is_ok_and(|s| {
+                            s.origin == session.origin && s.user_name == session.user_name
+                        })
                 {
                     return true;
                 }
@@ -329,7 +332,7 @@ impl AppService {
             // The index may already be published when a locked file fails to
             // delete. Still revoke that detached session, and surface the error.
             if self.inner.lock().unwrap().portal_profile_id.as_deref() != Some(id) {
-                session.revoke_unused().await;
+                self.revoke_portal_sessions(vec![session]).await;
             }
             return Err(err);
         }

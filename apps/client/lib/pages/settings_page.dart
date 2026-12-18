@@ -7,6 +7,7 @@ import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
 import '../widgets/import_dialogs.dart';
+import '../widgets/ip_routing_dialog.dart';
 import '../widgets/orbit_ui.dart';
 import '../widgets/update_dialog.dart';
 
@@ -110,7 +111,7 @@ class SettingsPage extends StatelessWidget {
                           snap.effectiveRoutingMode ==
                               LocalProxyRoutingMode.global
                           ? '全局模式：除局域网外，所有经本地代理的网络流量都走当前节点'
-                          : '规则模式：国内网站直连，海外网站自动走代理',
+                          : '规则模式：按自定义 IP 规则和当前配置分流',
                       showTopBorder: true,
                       trailing: OrbitSegmentedControl<LocalProxyRoutingMode>(
                         value: snap.effectiveRoutingMode,
@@ -137,6 +138,23 @@ class SettingsPage extends StatelessWidget {
                             icon: LucideIcons.earth,
                           ),
                         ],
+                      ),
+                    ),
+                    OrbitRowLine(
+                      title: '自定义 IP 分流',
+                      subtitle: prefs.ipRouting.rules.isEmpty
+                          ? '按 IP 或网段选择直连或代理，适用于 TUN 和本地代理规则模式'
+                          : '${prefs.ipRouting.rules.length} 条规则 · '
+                                '${prefs.ipRouting.fallbackLabel} · 本机全部配置',
+                      showTopBorder: true,
+                      trailing: OrbitButton(
+                        label: '管理规则',
+                        compact: true,
+                        onPressed: () => showIpRoutingDialog(
+                          context,
+                          prefs.ipRouting,
+                          controller.setIpRouting,
+                        ),
                       ),
                     ),
                     OrbitRowLine(
@@ -174,7 +192,7 @@ class SettingsPage extends StatelessWidget {
                     OrbitRowLine(
                       title: '局域网和本机地址直连',
                       subtitle:
-                          '访问本机、公司内网、路由器等局域网地址时不走代理（建议保持开启）',
+                          '仅控制 Windows 系统代理绕过本机和局域网地址，不影响 TUN 分流',
                       showTopBorder: true,
                       trailing: OrbitSwitch(
                         value: prefs.bypassLocalAddresses,
@@ -208,7 +226,7 @@ class SettingsPage extends StatelessWidget {
                   OrbitRowLine(
                     title: '修改配置后自动重连',
                     subtitle:
-                        '更新配置、更换端口或开关局域网直连后自动重连（可能短暂断网几秒）；若启动失败会自动恢复原连接。',
+                        '更新配置、IP 分流、端口或局域网直连后自动重连，可能短暂断网。启动失败时尝试恢复原连接。',
                     showTopBorder: true,
                     trailing: OrbitSwitch(
                       value: prefs.autoApplyConfig,

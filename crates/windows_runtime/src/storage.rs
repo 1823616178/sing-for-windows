@@ -265,21 +265,41 @@ impl ProfileStore {
     }
 
     pub fn load_preferences(&self) -> UserPreferences {
-        let path = self.prefs_path();
-        fs::read(&path)
+        let Some(mut prefs) = fs::read(self.prefs_path())
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        else {
+            return UserPreferences::default();
+        };
+        let routing = prefs
+            .as_object_mut()
+            .and_then(|obj| obj.remove("ip_routing_dpapi"))
+            .and_then(|value| hex::decode(value.as_str()?).ok())
+            .and_then(|data| unprotect_current_user(&data).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok());
+        let mut settings: UserPreferences = serde_json::from_value(prefs).unwrap_or_default();
+        settings.ip_routing = routing.unwrap_or_default();
+        settings
     }
 
     pub fn save_preferences(&self, prefs: &UserPreferences) -> Result<(), AppError> {
-        let bytes = serde_json::to_vec_pretty(prefs).map_err(|_| {
+        let invalid = |_| {
             AppError::new(
                 ErrorCode::Storage,
                 ErrorStage::Storage,
                 "无法序列化界面偏好设置",
             )
-        })?;
+        };
+        // Keep IPs out of the plaintext preferences and commit both parts atomically.
+        let mut stored = serde_json::to_value(prefs).map_err(invalid)?;
+        let obj = stored.as_object_mut().expect("preferences are an object");
+        obj.remove("ip_routing");
+        if !prefs.ip_routing.rules.is_empty() {
+            let bytes = serde_json::to_vec(&prefs.ip_routing).map_err(invalid)?;
+            let encrypted = protect_current_user(&bytes)?;
+            obj.insert("ip_routing_dpapi".into(), hex::encode(encrypted).into());
+        }
+        let bytes = serde_json::to_vec_pretty(&stored).map_err(invalid)?;
         atomic_write(&self.prefs_path(), &bytes)
     }
 
@@ -727,6 +747,24 @@ mod tests {
             .unwrap();
         atomic_write(&path, b"new").unwrap();
         drop(locked_same);
+    }
+
+    #[test]
+    fn local_ip_rules_survive_restart_without_plaintext_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::new(dir.path().to_path_buf()).unwrap();
+        let mut prefs = UserPreferences::default();
+        prefs.ip_routing.rules.push(chengliu_contract::IpRule {
+            cidr: "203.0.113.10/32".into(),
+            target: chengliu_contract::IpTarget::Proxy,
+        });
+        store.save_preferences(&prefs).unwrap();
+        assert!(!fs::read_to_string(store.prefs_path())
+            .unwrap()
+            .contains("203.0.113.10"));
+        assert_eq!(store.load_preferences(), prefs);
+        store.save_preferences(&UserPreferences::default()).unwrap();
+        assert_eq!(store.load_preferences(), UserPreferences::default());
     }
 
     #[test]

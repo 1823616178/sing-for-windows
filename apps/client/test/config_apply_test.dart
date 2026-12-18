@@ -9,6 +9,7 @@ import 'fake_client_backend.dart';
 class ConfigBackend extends FakeClientBackend {
   final events = StreamController<Map<String, dynamic>>.broadcast(sync: true);
   var prefs = const UserPreferences();
+  var activeIpRouting = const IpRouting();
   int seq = 0, saved = 1, running = 1, stops = 0, rollbacks = 0;
   int port = defaultLocalProxyPort;
   bool bypass = true, service = false, cleanup = false, valid = true;
@@ -43,6 +44,7 @@ class ConfigBackend extends FakeClientBackend {
       'active_proxy_mode': prefs.proxyMode.wire,
       'active_local_proxy_port': port,
       'active_bypass_local_addresses': bypass,
+      'active_ip_routing': activeIpRouting.toJson(),
       if (running != saved) 'running_profile': profile(running),
     },
   };
@@ -84,6 +86,7 @@ class ConfigBackend extends FakeClientBackend {
       running = saved;
       port = prefs.localProxyPort;
       bypass = prefs.bypassLocalAddresses;
+      activeIpRouting = prefs.ipRouting;
       sid = 'session-${starts.length}';
     }
     emit();
@@ -123,6 +126,41 @@ void main() {
   }
 
   const debounce = Duration(seconds: 1);
+  const routing = IpRouting(
+    rules: [(cidr: '203.0.113.10/32', target: IpTarget.proxy)],
+    fallback: IpTarget.direct,
+  );
+  for (final mode in [ProxyMode.tun, ProxyMode.localProxy]) {
+    configTest('IP rules apply once after reconnect in $mode', (tester) async {
+      backend
+        ..service = true
+        ..prefs = UserPreferences(proxyMode: mode);
+      await ctrl.initialize();
+      await ctrl.setIpRouting(routing);
+      expect(ctrl.currentSnapshot.hasPendingConfig, isTrue);
+      await tester.pump(debounce);
+      expect(backend.activeIpRouting, routing);
+      expect(ctrl.currentSnapshot.hasPendingConfig, isFalse);
+      await ctrl.setIpRouting(IpRouting.fromJson(routing.toJson()));
+      await tester.pump(debounce);
+      expect(backend.starts, [1]);
+    });
+
+    configTest('failed IP rule change restores running rules in $mode', (
+      tester,
+    ) async {
+      backend
+        ..service = true
+        ..prefs = UserPreferences(proxyMode: mode)
+        ..outcomes.add('failed');
+      await ctrl.initialize();
+      await ctrl.setIpRouting(routing);
+      await tester.pump(debounce);
+      expect(backend.starts, [1, 1]);
+      expect(backend.prefs.ipRouting, const IpRouting());
+      expect(ctrl.currentSnapshot.hasPendingConfig, isFalse);
+    });
+  }
   configTest('proxy mode failure restores local proxy once', (tester) async {
     backend.outcomes.add('failed');
     await ctrl.initialize();

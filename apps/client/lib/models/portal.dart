@@ -185,7 +185,7 @@ class PortalOverview {
       routingRevision;
   final bool? configReady;
   final bool rulesReady;
-  final PortalRulesManifest? rulesManifest;
+  PortalRulesManifest? rulesManifest;
   bool get supportsRouting =>
       serverRouting != null || rulesReady || routingRevision != null;
   String get effectiveRouting => selectedRouting ?? serverRouting ?? 'global';
@@ -219,6 +219,26 @@ class PortalOverview {
   bool get unlimited => limit == BigInt.zero;
   double? get usage => unlimited ? null : (used / limit).clamp(0.0, 1.0);
   int get readyCount => nodes.where((n) => n.ready).length;
+  int get enabledCount => nodes.where((n) => n.enabled).length;
+  int get appliedCount =>
+      nodes.where((n) => n.enabled && n.status == 'applied').length;
+  bool get provisioning => blocked == 'node_pending';
+  bool canExportServer(String id) {
+    if (id == 'all' ||
+        !const {
+          null,
+          'node_pending',
+          'node_failed',
+          'node_stale',
+          'rollback_failed',
+        }.contains(blocked)) {
+      return false;
+    }
+    final selected = nodes.where(
+      (n) => n.enabled && n.supported && n.serverId == id,
+    );
+    return selected.isNotEmpty && selected.every((n) => n.ready);
+  }
 
   String? get accountIssue => switch (blocked) {
     'expired' => '账号已到期，请续费后再使用',
@@ -229,6 +249,8 @@ class PortalOverview {
     'node_pending' => '节点正在下发配置，稍后将自动重试',
     'node_stale' => '节点状态同步超时，请联系管理员',
     'node_failed' => '节点配置异常，请联系管理员',
+    'rollback_failed' => '节点配置回滚失败，请联系管理员',
+    _ when blocked != null => '服务器暂不允许导出配置，请检查账号状态',
     _ when configReady == false => '服务器暂未准备好可用配置，请稍后重试',
     _ when effectiveRouting == 'cn' && !rulesReady => '分流规则尚未准备好，可先切换为「全局代理」',
     _ => null,

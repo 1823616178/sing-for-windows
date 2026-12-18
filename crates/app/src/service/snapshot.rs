@@ -157,6 +157,7 @@ pub(super) fn build_snapshot(inner: &AppInner) -> AppSnapshot {
         active_routing_mode: inner.active_routing_mode,
         active_local_proxy_port: inner.active_local_proxy_port,
         active_bypass_local_addresses: inner.active_bypass_local_addresses,
+        active_ip_routing: inner.active_ip_routing.clone(),
         cleanup_required: state.cleanup_required,
         system_proxy_active: inner.system_proxy_active,
         control_api_healthy: inner.control_api_healthy,

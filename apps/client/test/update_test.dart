@@ -1,13 +1,86 @@
+import 'dart:async';
+
+import 'package:chengliu/desktop/desktop_host.dart';
 import 'package:chengliu/main.dart';
 import 'package:chengliu/models/client_models.dart';
 import 'package:chengliu/state/client_controller.dart';
+import 'package:chengliu/widgets/update_dialog.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_client_backend.dart';
 
+class _DelayedInstaller extends FakeClientBackend {
+  _DelayedInstaller()
+    : super(
+        initial: FakeClientBackend.createSampleConnectedSnapshot(
+          preferences: const UserPreferences(autoCheckUpdates: false),
+        ),
+      );
+
+  final launch = Completer<String>();
+
+  @override
+  Future<String> launchAppUpdateInstaller() {
+    updateLaunchCount++;
+    return launch.future;
+  }
+}
+
 void main() {
+  for (final success in [true, false]) {
+    testWidgets('MSI handoff keeps exit state only on success: $success', (
+      tester,
+    ) async {
+      final backend = _DelayedInstaller();
+      await backend.downloadAppUpdate();
+      final key = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [clientBackendProvider.overrideWithValue(backend)],
+          child: MaterialApp(navigatorKey: key, home: const Scaffold()),
+        ),
+      );
+      final context = key.currentState!.overlay!.context;
+      final ctrl = ProviderScope.containerOf(
+        context,
+      ).read(clientControllerProvider.notifier);
+      await ctrl.initialize();
+      final host = DesktopHost(controller: ctrl, navigatorKey: key);
+      final calls = <String>[];
+      const channel = MethodChannel('window_manager');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      unawaited(
+        showAppUpdateDialog(context, onExitForUpdate: host.exitForUpdate),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('断开并安装更新'));
+      await tester.pump();
+      expect(backend.updateLaunchCount, 1);
+      expect(ctrl.currentSnapshot.readyToExit, isTrue);
+      expect(calls, isEmpty);
+      await tester.binding.handlePopRoute();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(Dialog), findsOneWidget);
+      if (success) {
+        backend.launch.complete('verified.msi');
+      } else {
+        backend.launch.completeError(StateError('launch failed'));
+      }
+      await tester.pumpAndSettle();
+      expect(calls, success ? ['destroy'] : isEmpty);
+      expect(ctrl.stoppingForExit, success);
+      expect(find.byType(Dialog), success ? findsNothing : findsOneWidget);
+    });
+  }
+
   testWidgets(
     'App update check, banner, download, and disconnect-before-install flow',
     (tester) async {

@@ -50,6 +50,39 @@ async fn setup_service(
 }
 
 #[tokio::test]
+async fn ip_routing_snapshot_tracks_the_session_independently_of_saved_edits() {
+    use chengliu_contract::{IpRule, IpTarget};
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _, id) = setup_service(&dir).await;
+    let mut prefs = svc.get_snapshot().preferences;
+    prefs.proxy_mode = ProxyMode::Tun;
+    prefs.ip_routing.rules.push(IpRule {
+        cidr: "203.0.113.10".into(),
+        target: IpTarget::Proxy,
+    });
+    prefs.ip_routing.fallback = Some(IpTarget::Direct);
+    let saved = svc.update_preferences(prefs).unwrap();
+    assert_eq!(saved.ip_routing.rules[0].cidr, "203.0.113.10/32");
+    svc.connect(id, 1).await.unwrap();
+    wait_connected(&svc).await;
+    let mut changed = saved.clone();
+    changed.ip_routing.rules[0].cidr = "invalid".into();
+    assert!(svc.update_preferences(changed.clone()).is_err());
+    assert_eq!(svc.get_snapshot().preferences, saved);
+    changed.ip_routing = Default::default();
+    svc.update_preferences(changed).unwrap();
+    let snap = svc.get_snapshot();
+    assert_eq!(snap.active_ip_routing, Some(saved.ip_routing));
+    assert!(snap.preferences.ip_routing.rules.is_empty());
+    assert!(svc
+        .disconnect(None)
+        .await
+        .unwrap()
+        .active_ip_routing
+        .is_none());
+}
+
+#[tokio::test]
 async fn local_proxy_connect_live_routing_and_system_proxy_lifecycle() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, rt, id) = setup_service(&dir).await;

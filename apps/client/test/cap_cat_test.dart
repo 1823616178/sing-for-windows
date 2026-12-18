@@ -61,16 +61,16 @@ void main() {
 
     // A second tap can immediately take over an ongoing pass.
     for (final (label, x) in [
-      ('戴领结的小鼠', 60),
+      ('杰瑞鼠', 63),
       ('戴瓶盖帽的小猫', 92),
-      ('戴金牌的斗牛犬', 172),
+      ('戴红色钉圈的斗牛犬', 172),
     ]) {
       await tester.tap(find.bySemanticsLabel(label));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 180));
       _expectCatch(await _pixels(tester), x);
     }
-    for (final x in [92, 60, 172]) {
+    for (final x in [92, 63, 172]) {
       await tester.pump(const Duration(milliseconds: 600));
       _expectCatch(await _pixels(tester), x);
     }
@@ -83,7 +83,7 @@ void main() {
   ) async {
     await _mount(tester);
     var wait = const Duration(milliseconds: 9400);
-    for (final x in [60, 92, 172]) {
+    for (final x in [63, 92, 172]) {
       await tester.pump(wait);
       await tester.pump(const Duration(milliseconds: 180));
       _expectCatch(await _pixels(tester), x);
@@ -91,6 +91,27 @@ void main() {
       expect(tester.binding.hasScheduledFrame, isFalse);
       wait = const Duration(milliseconds: 9400 - 2200);
     }
+  });
+
+  testWidgets('Window visibility pauses and resumes idle play', (tester) async {
+    await _mount(tester);
+    await tester.tap(find.bySemanticsLabel('杰瑞鼠'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 180));
+    _expectCatch(await _pixels(tester), 63);
+
+    final dynamic pet = tester.state(find.byType(CapCat));
+    pet.didChangeAppLifecycleState(AppLifecycleState.hidden);
+    await tester.pump();
+    final hidden = await _pixels(tester);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(await _pixels(tester), orderedEquals(hidden));
+
+    pet.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await tester.tap(find.bySemanticsLabel('杰瑞鼠'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 180));
+    _expectCatch(await _pixels(tester), 63);
   });
 
   testWidgets('Reduced motion disables taps and timed animation', (

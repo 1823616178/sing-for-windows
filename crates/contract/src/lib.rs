@@ -2,11 +2,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Versioned IPC protocol between unprivileged runtime and elevated helper.
-pub const IPC_PROTOCOL_VERSION: u32 = 4;
+pub const IPC_PROTOCOL_VERSION: u32 = 5;
 /// Windows on-demand restricted TUN service name registered by the per-machine MSI.
 pub const TUN_SERVICE_NAME: &str = "ChengliuTunService";
 /// Single-instance restricted Named Pipe hosted by the on-demand TUN service.
-pub const TUN_SERVICE_PIPE_NAME: &str = r"\\.\pipe\chengliu-tun-service-v4";
+pub const TUN_SERVICE_PIPE_NAME: &str = r"\\.\pipe\chengliu-tun-service-v5";
 pub const PROBE_BATCH_LIMIT: usize = 6;
 pub const DEFAULT_LOCAL_PROXY_PORT: u16 = 3067;
 pub const MIN_LOCAL_PROXY_PORT: u16 = 1024;
@@ -553,6 +553,26 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IpTarget {
+    Direct,
+    Proxy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpRule {
+    pub cidr: String,
+    pub target: IpTarget,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpRouting {
+    pub rules: Vec<IpRule>,
+    /// None continues through the profile's original route rules and final.
+    pub fallback: Option<IpTarget>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserPreferences {
     pub high_contrast: bool,
@@ -572,6 +592,8 @@ pub struct UserPreferences {
     pub proxy_mode: ProxyMode,
     #[serde(default)]
     pub local_proxy_routing_mode: LocalProxyRoutingMode,
+    #[serde(default)]
+    pub ip_routing: IpRouting,
     #[serde(default = "default_local_proxy_port")]
     pub local_proxy_port: u16,
     #[serde(default = "default_true")]
@@ -596,6 +618,7 @@ impl Default for UserPreferences {
             auto_apply_config: true,
             proxy_mode: ProxyMode::LocalProxy,
             local_proxy_routing_mode: LocalProxyRoutingMode::Rule,
+            ip_routing: IpRouting::default(),
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: true,
             bypass_local_addresses: true,
@@ -657,6 +680,8 @@ pub struct AppSnapshot {
     pub active_local_proxy_port: Option<u16>,
     #[serde(default)]
     pub active_bypass_local_addresses: Option<bool>,
+    #[serde(default)]
+    pub active_ip_routing: Option<IpRouting>,
     #[serde(default)]
     pub cleanup_required: bool,
     #[serde(default)]
@@ -780,6 +805,7 @@ pub enum HelperRequest {
         proxy_mode: ProxyMode,
         #[serde(default)]
         routing_mode: LocalProxyRoutingMode,
+        ip_routing: IpRouting,
         #[serde(default = "default_local_proxy_port")]
         local_proxy_port: u16,
         #[serde(default)]

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -17,6 +18,7 @@ import '../state/node_probe_controller.dart';
 import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
 import 'cap_cat.dart';
+import 'border_racer.dart';
 import 'import_dialogs.dart';
 import 'node_delay.dart';
 import 'node_title.dart';
@@ -52,9 +54,21 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
   final TextEditingController _searchCtrl = TextEditingController();
   double? _dragWidth;
   bool _resizeHovered = false;
+  bool _connecting = false;
+  Timer? _proxyBoost;
+
+  void _playProxyGesture() {
+    _proxyBoost?.cancel();
+    setState(() {
+      _proxyBoost = Timer(const Duration(milliseconds: 2200), () {
+        if (mounted) setState(() => _proxyBoost = null);
+      });
+    });
+  }
 
   @override
   void dispose() {
+    _proxyBoost?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -102,7 +116,13 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           await showImportConfigFlow(context, ctrl);
           return;
         }
-        await confirmConnection(context, ctrl, profile);
+        if (_connecting) return;
+        setState(() => _connecting = true);
+        try {
+          await confirmConnection(context, ctrl, profile);
+        } finally {
+          if (mounted) setState(() => _connecting = false);
+        }
     }
   }
 
@@ -110,7 +130,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
     ConnectionPhase.connected || ConnectionPhase.controlApiLost => '断开连接',
     ConnectionPhase.preparing ||
     ConnectionPhase.awaitingElevation ||
-    ConnectionPhase.starting => '取消',
+    ConnectionPhase.starting => '连接中 · 取消',
     ConnectionPhase.disconnecting => '正在断开…',
     ConnectionPhase.missingCore => '安装核心',
     ConnectionPhase.missingProfile => '添加配置',
@@ -162,12 +182,16 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(clientControllerProvider.select((s) => s.snapshot.portalProfileId),
-        (previous, next) {
-      if (previous != null && next == null) _searchCtrl.clear();
-    });
-    ref.listen(clientControllerProvider.select((s) => s.searchQuery),
-        (_, next) {
+    ref.listen(
+      clientControllerProvider.select((s) => s.snapshot.portalProfileId),
+      (previous, next) {
+        if (previous != null && next == null) _searchCtrl.clear();
+      },
+    );
+    ref.listen(clientControllerProvider.select((s) => s.searchQuery), (
+      _,
+      next,
+    ) {
       if (next.isEmpty && _searchCtrl.text.isNotEmpty) _searchCtrl.clear();
     });
     // Keep the current account in sync even while other pages are open.
@@ -224,6 +248,9 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
     final t = context.orbit;
     final snap = uiState.snapshot;
     final prefs = snap.preferences;
+    final starting =
+        snap.phase.isBusyStarting ||
+        (_connecting && snap.phase != ConnectionPhase.connected);
 
     return CallbackShortcuts(
       bindings: {
@@ -275,7 +302,9 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                               ),
                         onOpenDrawer: welcomeMode
                             ? null
-                            : () => ctrl.setMobileDrawer(!uiState.mobileDrawerOpen),
+                            : () => ctrl.setMobileDrawer(
+                                !uiState.mobileDrawerOpen,
+                              ),
                         onCloseWindow: widget.onWindowCloseRequested,
                       ),
 
@@ -380,109 +409,134 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                       controller: ctrl,
                                     )
                                   : LayoutBuilder(
-                                builder: (ctx, mainBox) {
-                                  final narrow = mainBox.maxWidth < 640;
-                                  final pad = narrow ? 14.0 : 24.0;
-                                  final content = _buildPage(
-                                    uiState,
-                                    ctrl,
-                                    narrow,
-                                  );
-                                  final header = Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      _PageHeader(
-                                        page: uiState.page,
-                                        snap: snap,
-                                        compact: compact,
-                                        narrow: mainBox.maxWidth < 520,
-                                        statusColor: _statusColor(
-                                          t,
-                                          snap.phase,
-                                        ),
-                                        powerLabel: _primaryPowerLabel(
-                                          snap.phase,
-                                        ),
-                                        powerDisabled:
-                                            snap.phase ==
-                                            ConnectionPhase.disconnecting,
-                                        onPower: () =>
-                                            _handlePrimaryPowerAction(
-                                              uiState,
-                                              ctrl,
-                                            ),
-                                        onImport: () =>
-                                            showImportConfigFlow(context, ctrl),
-                                      ),
-                                      if (uiState.modeRestore case final previous?) ...[
-                                        const SizedBox(height: 12),
-                                        _modeRestoreBanner(ctrl, previous, narrow),
-                                      ],
-                                      if (snap.appUpdate.hasUpdate &&
-                                          !uiState.updateBannerDismissed) ...[
-                                        const SizedBox(height: 12),
-                                        _updateAvailableBanner(
-                                          context,
+                                      builder: (ctx, mainBox) {
+                                        final narrow = mainBox.maxWidth < 640;
+                                        final pad = narrow ? 14.0 : 24.0;
+                                        final content = _buildPage(
+                                          uiState,
                                           ctrl,
-                                          snap.appUpdate,
                                           narrow,
-                                        ),
-                                      ],
-                                      const SizedBox(height: 18),
-                                    ],
-                                  );
-                                  return Align(
-                                    alignment: Alignment.topCenter,
-                                    child: ConstrainedBox(
-                                      constraints: const BoxConstraints(
-                                        maxWidth: 1408,
-                                      ),
-                                      child: AnimatedSwitcher(
-                                        duration: OrbitMotion.durationOf(
-                                          context,
-                                          OrbitMotion.page,
-                                        ),
-                                        switchInCurve: OrbitMotion.out,
-                                        layoutBuilder: (current, previous) =>
-                                            Stack(
-                                              alignment: Alignment.topCenter,
-                                              children: [...previous, ?current],
-                                            ),
-                                        child: uiState.page == NavPage.logs
-                                            ? Padding(
-                                                key: const ValueKey(
-                                                  NavPage.logs,
-                                                ),
-                                                padding: EdgeInsets.all(pad),
-                                                child: Column(
-                                                  crossAxisAlignment:
-                                                      CrossAxisAlignment
-                                                          .stretch,
-                                                  children: [
-                                                    header,
-                                                    Expanded(child: content),
-                                                  ],
-                                                ),
-                                              )
-                                            : SingleChildScrollView(
-                                                key: PageStorageKey(
-                                                  uiState.page,
-                                                ),
-                                                primary: false,
-                                                padding: EdgeInsets.all(pad),
-                                                child: Column(
-                                                  crossAxisAlignment:
-                                                      CrossAxisAlignment
-                                                          .stretch,
-                                                  children: [header, content],
-                                                ),
+                                        );
+                                        final header = Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            _PageHeader(
+                                              page: uiState.page,
+                                              snap: snap,
+                                              compact: compact,
+                                              narrow: mainBox.maxWidth < 520,
+                                              statusColor: _statusColor(
+                                                t,
+                                                snap.phase,
                                               ),
-                                      ),
+                                              powerLabel: _primaryPowerLabel(
+                                                snap.phase,
+                                              ),
+                                              powerDisabled:
+                                                  snap.phase ==
+                                                  ConnectionPhase.disconnecting,
+                                              starting: starting,
+                                              playGesture: _proxyBoost != null,
+                                              onPower: () =>
+                                                  _handlePrimaryPowerAction(
+                                                    uiState,
+                                                    ctrl,
+                                                  ),
+                                              onImport: () =>
+                                                  showImportConfigFlow(
+                                                    context,
+                                                    ctrl,
+                                                  ),
+                                            ),
+                                            if (uiState.modeRestore
+                                                case final previous?) ...[
+                                              const SizedBox(height: 12),
+                                              _modeRestoreBanner(
+                                                ctrl,
+                                                previous,
+                                                narrow,
+                                              ),
+                                            ],
+                                            if (snap.appUpdate.hasUpdate &&
+                                                !uiState
+                                                    .updateBannerDismissed) ...[
+                                              const SizedBox(height: 12),
+                                              _updateAvailableBanner(
+                                                context,
+                                                ctrl,
+                                                snap.appUpdate,
+                                                narrow,
+                                              ),
+                                            ],
+                                            const SizedBox(height: 18),
+                                          ],
+                                        );
+                                        return Align(
+                                          alignment: Alignment.topCenter,
+                                          child: ConstrainedBox(
+                                            constraints: const BoxConstraints(
+                                              maxWidth: 1408,
+                                            ),
+                                            child: AnimatedSwitcher(
+                                              duration: OrbitMotion.durationOf(
+                                                context,
+                                                OrbitMotion.page,
+                                              ),
+                                              switchInCurve: OrbitMotion.out,
+                                              layoutBuilder:
+                                                  (current, previous) => Stack(
+                                                    alignment:
+                                                        Alignment.topCenter,
+                                                    children: [
+                                                      ...previous,
+                                                      ?current,
+                                                    ],
+                                                  ),
+                                              child:
+                                                  uiState.page == NavPage.logs
+                                                  ? Padding(
+                                                      key: const ValueKey(
+                                                        NavPage.logs,
+                                                      ),
+                                                      padding: EdgeInsets.all(
+                                                        pad,
+                                                      ),
+                                                      child: Column(
+                                                        crossAxisAlignment:
+                                                            CrossAxisAlignment
+                                                                .stretch,
+                                                        children: [
+                                                          header,
+                                                          Expanded(
+                                                            child: content,
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    )
+                                                  : SingleChildScrollView(
+                                                      key: PageStorageKey(
+                                                        uiState.page,
+                                                      ),
+                                                      primary: false,
+                                                      padding: EdgeInsets.all(
+                                                        pad,
+                                                      ),
+                                                      child: Column(
+                                                        crossAxisAlignment:
+                                                            CrossAxisAlignment
+                                                                .stretch,
+                                                        children: [
+                                                          header,
+                                                          content,
+                                                        ],
+                                                      ),
+                                                    ),
+                                            ),
+                                          ),
+                                        );
+                                      },
                                     ),
-                                  );
-                                },
-                              ),
                             ),
                           ],
                         ),
@@ -506,6 +560,14 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                           onSelectPage: ctrl.setPage,
                         ),
                     ],
+                  ),
+
+                  Positioned.fill(
+                    child: BorderRacer(
+                      animate: widget.enableWindowChrome,
+                      starting: starting || _proxyBoost != null,
+                      connected: snap.phase == ConnectionPhase.connected,
+                    ),
                   ),
 
                   // Compact overlay node drawer + scrim
@@ -546,7 +608,10 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                   ],
 
                   if (uiState.signingOut) ...[
-                    const ModalBarrier(dismissible: false, color: Color(0x88000000)),
+                    const ModalBarrier(
+                      dismissible: false,
+                      color: Color(0x88000000),
+                    ),
                     const Center(child: CircularProgressIndicator()),
                   ],
                   // Floating toast
@@ -678,6 +743,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
   Widget _buildPage(ClientUiState uiState, ClientController ctrl, bool narrow) {
     return switch (uiState.page) {
       NavPage.overview => OverviewPage(
+        onProxyTap: _playProxyGesture,
         uiState: uiState,
         controller: ctrl,
         narrow: narrow,

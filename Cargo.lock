@@ -292,6 +292,7 @@ version = "0.3.11"
 dependencies = [
  "chengliu-contract",
  "hex",
+ "ipnet",
  "regex",
  "serde",
  "serde_json",

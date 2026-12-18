@@ -32,6 +32,67 @@ async fn ensure_cached_official_zip() -> PathBuf {
 }
 
 #[tokio::test]
+async fn ip_routing_passes_real_kernel_check_without_starting_network() {
+    use chengliu_contract::{IpRouting, IpRule, IpTarget};
+    let official_zip = ensure_cached_official_zip().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let verified = verify_and_extract_zip(
+        &SING_BOX_1_14_9_WINDOWS_AMD64,
+        &official_zip,
+        &tmp.path().join("cores"),
+    )
+    .unwrap();
+    let config = analyze_config_bytes(VALID_MINIMAL.as_bytes(), false).unwrap();
+    for proxy_mode in [ProxyMode::Tun, ProxyMode::LocalProxy] {
+        for fallback in [None, Some(IpTarget::Direct), Some(IpTarget::Proxy)] {
+            let runtime = materialize_runtime_config(
+                &config,
+                &RuntimeMaterializePlan {
+                    rule_local_paths: Default::default(),
+                    cache_db_path: tmp.path().join("check.db").to_string_lossy().into_owned(),
+                    clash_api_port: 19099,
+                    clash_api_secret: "check-only".into(),
+                    preferred_node: None,
+                    tun_interface_override: None,
+                    proxy_mode,
+                    routing_mode: LocalProxyRoutingMode::Rule,
+                    ip_routing: IpRouting {
+                        rules: vec![
+                            IpRule {
+                                cidr: "203.0.113.10".into(),
+                                target: IpTarget::Direct,
+                            },
+                            IpRule {
+                                cidr: "2001:db8::/32".into(),
+                                target: IpTarget::Proxy,
+                            },
+                        ],
+                        fallback,
+                    },
+                    local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
+                    test_no_tun: false,
+                },
+            )
+            .unwrap();
+            let doc: serde_json::Value = serde_json::from_str(&runtime.json_text).unwrap();
+            let rules = &doc["route"]["rules"];
+            let start = if proxy_mode == ProxyMode::LocalProxy {
+                assert_eq!(rules[2]["clash_mode"], "global");
+                assert_eq!(rules[5]["outbound"], doc["route"]["final"]);
+                3
+            } else {
+                2
+            };
+            assert_eq!(rules[start]["ip_cidr"][0], "203.0.113.10/32");
+            assert_eq!(rules[start + 1]["outbound"], "节点 选择");
+            let file = tmp.path().join("check.json");
+            std::fs::write(&file, runtime.json_text).unwrap();
+            run_kernel_check(&verified.exe_path, &file).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
     // 1. Download/reuse official sing-box v1.14.9 x64 ZIP, verify SHA-256, extract, verify version, and check structure-only.json.
     let official_zip = ensure_cached_official_zip().await;
@@ -74,6 +135,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
                 tun_interface_override: None,
                 proxy_mode,
                 routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
                 local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                 test_no_tun: false,
             },
@@ -154,6 +216,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             preferred_node: None,
             proxy_mode: ProxyMode::Tun,
             routing_mode: LocalProxyRoutingMode::Rule,
+            ip_routing: Default::default(),
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: false,
             bypass_local_addresses: true,
@@ -183,6 +246,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             preferred_node: Some("香港 01".to_string()),
             proxy_mode: ProxyMode::Tun,
             routing_mode: LocalProxyRoutingMode::Rule,
+            ip_routing: Default::default(),
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: false,
             bypass_local_addresses: true,
@@ -291,6 +355,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             preferred_node: None,
             proxy_mode: ProxyMode::Tun,
             routing_mode: LocalProxyRoutingMode::Rule,
+            ip_routing: Default::default(),
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: false,
             bypass_local_addresses: true,
@@ -341,6 +406,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             preferred_node: Some("香港 01".to_string()),
             proxy_mode: ProxyMode::LocalProxy,
             routing_mode: LocalProxyRoutingMode::Rule,
+            ip_routing: Default::default(),
             local_proxy_port: proxy_port,
             auto_set_system_proxy: true,
             bypass_local_addresses: true,
@@ -524,6 +590,7 @@ async fn real_wintun_crash_cleans_adapter_routes_dns_and_process() {
             preferred_node: None,
             proxy_mode: ProxyMode::Tun,
             routing_mode: LocalProxyRoutingMode::Rule,
+            ip_routing: Default::default(),
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: false,
             bypass_local_addresses: true,

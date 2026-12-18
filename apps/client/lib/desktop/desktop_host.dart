@@ -132,7 +132,7 @@ class DesktopHost with WindowListener, TrayListener {
   }
 
   Future<void> syncTrayMenu(AppSnapshot snap) async {
-    if (!_trayReady) return;
+    if (!_trayReady || _quitting) return;
     final connected = snap.phase.isConnectedOrDegraded;
     final busy =
         snap.phase.isBusyStarting ||
@@ -342,8 +342,9 @@ class DesktopHost with WindowListener, TrayListener {
       if (_trayReady) {
         try {
           await trayManager.destroy().timeout(limit);
-        } finally {
           _trayReady = false;
+        } catch (_) {
+          // Tray cleanup is best effort. Still release the application files.
         }
       }
       // destroy() posts WM_QUIT directly. Keep WM_CLOSE interception active

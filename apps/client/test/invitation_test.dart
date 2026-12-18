@@ -109,9 +109,10 @@ void main() {
       expect(field(2), 'test-code-2');
       await press('提交注册');
       expect(backend.invitation, 'test-code-2');
-      expect(find.textContaining('注册成功，现在即可登录'), findsOneWidget);
+      // The gateway accepts registration but rejects the separate login.
+      expect(find.textContaining('账号已创建'), findsOneWidget);
       expect(find.textContaining('等待管理员审核'), findsNothing);
-      expect(backend.loginCount, 0);
+      expect(backend.loginCount, 1);
       expect(field(1), isEmpty);
     },
   );

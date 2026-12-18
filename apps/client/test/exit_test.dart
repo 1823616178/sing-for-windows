@@ -22,6 +22,15 @@ class ShutdownBackend extends FakeClientBackend {
   final String kind;
   final gate = Completer<void>();
   int count = 0;
+  int exitCleanupCount = 0;
+  bool exitCleanupConfirmed = true;
+
+  @override
+  Future<bool> cleanupUnusedPortalLogins() async {
+    exitCleanupCount++;
+    return exitCleanupConfirmed;
+  }
+
   @override
   Future<String> connect(String profileId, int expectedRevision) async {
     if (kind == 'submitting') await gate.future;
@@ -58,6 +67,18 @@ void main() {
       expect(ctrl.currentSnapshot.readyToExit, isTrue);
     },
   );
+
+  testWidgets('quit awaits temporary portal cleanup and reports failure', (
+    tester,
+  ) async {
+    final backend = ShutdownBackend('normal')..exitCleanupConfirmed = false;
+    final ctrl = ClientController(backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    final reason = await ctrl.prepareForExit();
+    expect(reason, contains('临时登录'));
+    expect(backend.exitCleanupCount, 1);
+  });
 
   test('network residuals and active system proxy block a clean exit', () {
     for (final flags in [

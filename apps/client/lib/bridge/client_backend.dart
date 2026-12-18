@@ -42,6 +42,8 @@ abstract class ClientBackend {
   Future<void> portalRevokeDevice(String profileId, String deviceId);
   Future<PortalHistory> portalTraffic(String profileId, int days);
   Future<PortalOverview> portalOverview(String profileId);
+  Future<PortalOverview> portalReadiness(String profileId);
+  Future<PortalLoginStep> resumePortalLogin(String waitingId, String? server);
   Future<PortalUpdate> syncPortalConfig(String profileId, int revision);
   Future<AppSnapshot> initApp({String? dataDir});
   Future<AppSnapshot> getSnapshot();
@@ -55,7 +57,7 @@ abstract class ClientBackend {
     String filePath, {
     String? suggestedName,
   });
-  Future<ImportPreview> previewPortalLogin({
+  Future<PortalLoginStep> previewPortalLogin({
     required String baseUrl,
     required String userName,
     required String password,
@@ -63,7 +65,8 @@ abstract class ClientBackend {
     String? server,
     String? routing,
   });
-  Future<void> discardPortalLogin(String candidateId);
+  Future<bool> discardPortalLogin(String candidateId);
+  Future<bool> cleanupUnusedPortalLogins();
   Future<ImportPreview> previewPortalScope(String profileId, String? server);
   Future<ImportPreview> previewPortalRouting(
     String profileId, {
@@ -356,7 +359,7 @@ class RustClientBackend implements ClientBackend {
       displayName: displayName,
       invite: invite,
     ),
-    (j) => j['pending'] as bool,
+    (j) => j['pending'] == true,
   );
 
   @override
@@ -406,7 +409,7 @@ class RustClientBackend implements ClientBackend {
       );
 
   @override
-  Future<ImportPreview> previewPortalLogin({
+  Future<PortalLoginStep> previewPortalLogin({
     required String baseUrl,
     required String userName,
     required String password,
@@ -422,13 +425,32 @@ class RustClientBackend implements ClientBackend {
       server: server,
       routing: routing,
     ),
-    ImportPreview.fromJson,
+    PortalLoginStep.fromJson,
   );
 
   @override
-  Future<void> discardPortalLogin(String candidateId) => _call<void>(
+  Future<PortalLoginStep> resumePortalLogin(String waitingId, String? server) =>
+      _call(
+        () => rust_api.resumePortalLogin(waitingId: waitingId, server: server),
+        PortalLoginStep.fromJson,
+      );
+
+  @override
+  Future<PortalOverview> portalReadiness(String profileId) => _call(
+    () => rust_api.portalReadiness(profileId: profileId),
+    PortalOverview.fromJson,
+  );
+
+  @override
+  Future<bool> discardPortalLogin(String candidateId) => _call(
     () => rust_api.discardPortalLogin(candidateId: candidateId),
-    (_) {},
+    (json) => json['revoked'] == true,
+  );
+
+  @override
+  Future<bool> cleanupUnusedPortalLogins() => _call(
+    rust_api.cleanupUnusedPortalLogins,
+    (json) => json['revoked'] == true,
   );
 
   @override

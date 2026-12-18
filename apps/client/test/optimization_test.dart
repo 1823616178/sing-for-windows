@@ -277,7 +277,9 @@ void main() {
         await ProviderScope.containerOf(
           t.element(find.byType(WorkbenchShell)),
         ).read(clientControllerProvider.notifier).initialize();
-        await t.pumpAndSettle();
+        // The desktop frame has a continuously moving car.
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 350));
         expect(find.byTooltip('关闭'), findsOneWidget);
         expect(find.byTooltip('最小化'), findsOneWidget);
         if (portal) {
@@ -310,40 +312,42 @@ void main() {
       }
     });
   }
-  testWidgets(
-    'unauthenticated welcome view renders and switches modes cleanly',
-    (t) async {
-      final b = FakeClientBackend(initial: AppSnapshot.empty());
-      await start(t, b);
-      expect(find.text('账号登录'), findsOneWidget);
-      expect(find.text('本机故障记录'), findsOneWidget);
-      expect(find.text('登录并获取配置'), findsOneWidget);
-      expect(find.text('中心地址'), findsNothing);
+  testWidgets('unauthenticated welcome view renders and switches modes cleanly', (
+    t,
+  ) async {
+    final b = FakeClientBackend(initial: AppSnapshot.empty());
+    await start(t, b);
+    expect(find.text('账号登录'), findsOneWidget);
+    expect(find.text('本机故障记录'), findsOneWidget);
+    expect(find.text('登录并获取配置'), findsOneWidget);
+    expect(find.text('中心地址'), findsNothing);
+    expect(find.byType(Scrollbar), findsAtLeastNWidgets(1));
+    expect(find.text('实时流量'), findsNothing);
+    expect(find.text('节点列表'), findsNothing);
+    // Switch to register mode via segmented control
+    await press(t, find.text('注册账号'));
+    expect(find.text('提交注册'), findsOneWidget);
+    // Toggle password visibility
+    await press(t, find.byTooltip('显示密码').first);
+    expect(find.byTooltip('隐藏密码'), findsOneWidget);
+    // Responsive short desktop & narrow large text check on welcome view (with Scrollbar)
+    for (final size in [const Size(1080, 420), const Size(390, 480)]) {
+      t.view.physicalSize = size;
+      await t.pumpAndSettle();
       expect(find.byType(Scrollbar), findsAtLeastNWidgets(1));
-      expect(find.text('实时流量'), findsNothing);
-      expect(find.text('节点列表'), findsNothing);
-      // Switch to register mode via segmented control
-      await press(t, find.text('注册账号'));
-      expect(find.text('提交注册'), findsOneWidget);
-      // Toggle password visibility
-      await press(t, find.byTooltip('显示密码').first);
-      expect(find.byTooltip('隐藏密码'), findsOneWidget);
-      // Responsive short desktop & narrow large text check on welcome view (with Scrollbar)
-      for (final size in [const Size(1080, 420), const Size(390, 480)]) {
-        t.view.physicalSize = size;
-        await t.pumpAndSettle();
-        expect(find.byType(Scrollbar), findsAtLeastNWidgets(1));
-        await t.drag(find.byType(SingleChildScrollView).first, const Offset(0, -180));
-        await t.pumpAndSettle();
-        expect(t.takeException(), isNull);
-      }
-      t.view.physicalSize = const Size(390, 844);
-      t.platformDispatcher.textScaleFactorTestValue = 1.5;
-      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await t.drag(
+        find.byType(SingleChildScrollView).first,
+        const Offset(0, -180),
+      );
       await t.pumpAndSettle();
       expect(t.takeException(), isNull);
-    },
-  );
+    }
+    t.view.physicalSize = const Size(390, 844);
+    t.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
   testWidgets(
     'logs page supports keyword filtering, counts and diagnostic history badge',
     (t) async {
@@ -533,38 +537,39 @@ void main() {
     expect(nodeInk.mouseCursor, SystemMouseCursors.click);
   });
 
-  testWidgets('tun service capability and dns recovery category drive UI copy', (
-    t,
-  ) async {
-    final base = FakeClientBackend.createSampleConnectedSnapshot();
-    final withService = AppSnapshot(
-      seq: base.seq + 1,
-      phase: ConnectionPhase.recoveryPending,
-      reachability: base.reachability,
-      core: base.core,
-      activeProfileId: base.activeProfileId,
-      profiles: base.profiles,
-      controlApiHealthy: false,
-      elapsedSecs: 0,
-      trafficHistory: const [],
-      logs: const [],
-      recoveryItems: const [
-        RecoveryItem(
-          category: 'dns',
-          identifier: 'nrpt:sing-box-1',
-          description: '检测到残留的 Windows NRPT 隧道 DNS 策略规则',
-          ownedBySession: true,
-          modifiedExternally: false,
-        ),
-      ],
-      preferences: base.preferences.copyWith(proxyMode: ProxyMode.tun),
-      capabilities: const PlatformCapabilities(tunServiceInstalled: true),
-    );
-    await start(t, FakeClientBackend(initial: withService));
-    expect(find.text('已免弹窗授权'), findsOneWidget);
-    await press(t, find.text('查看详情').first);
-    expect(find.textContaining('无需弹窗授权'), findsOneWidget);
-    expect(find.text('授权并检查'), findsNothing);
-    await press(t, find.text('关闭').last);
-  });
+  testWidgets(
+    'tun service capability and dns recovery category drive UI copy',
+    (t) async {
+      final base = FakeClientBackend.createSampleConnectedSnapshot();
+      final withService = AppSnapshot(
+        seq: base.seq + 1,
+        phase: ConnectionPhase.recoveryPending,
+        reachability: base.reachability,
+        core: base.core,
+        activeProfileId: base.activeProfileId,
+        profiles: base.profiles,
+        controlApiHealthy: false,
+        elapsedSecs: 0,
+        trafficHistory: const [],
+        logs: const [],
+        recoveryItems: const [
+          RecoveryItem(
+            category: 'dns',
+            identifier: 'nrpt:sing-box-1',
+            description: '检测到残留的 Windows NRPT 隧道 DNS 策略规则',
+            ownedBySession: true,
+            modifiedExternally: false,
+          ),
+        ],
+        preferences: base.preferences.copyWith(proxyMode: ProxyMode.tun),
+        capabilities: const PlatformCapabilities(tunServiceInstalled: true),
+      );
+      await start(t, FakeClientBackend(initial: withService));
+      expect(find.text('已免弹窗授权'), findsOneWidget);
+      await press(t, find.text('查看详情').first);
+      expect(find.textContaining('无需弹窗授权'), findsOneWidget);
+      expect(find.text('授权并检查'), findsNothing);
+      await press(t, find.text('关闭').last);
+    },
+  );
 }

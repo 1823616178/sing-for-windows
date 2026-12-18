@@ -9,6 +9,8 @@ class _PageHeader extends StatelessWidget {
     required this.statusColor,
     required this.powerLabel,
     required this.powerDisabled,
+    required this.starting,
+    required this.playGesture,
     required this.onPower,
     required this.onImport,
   });
@@ -20,6 +22,8 @@ class _PageHeader extends StatelessWidget {
   final Color statusColor;
   final String powerLabel;
   final bool powerDisabled;
+  final bool starting;
+  final bool playGesture;
   final OrbitCallback onPower;
   final OrbitCallback onImport;
 
@@ -56,6 +60,7 @@ class _PageHeader extends StatelessWidget {
           ? 68
           : 104,
       connected: snap.phase == ConnectionPhase.connected,
+      starting: starting || playGesture,
     );
     final header = Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -100,6 +105,7 @@ class _PageHeader extends StatelessWidget {
             key: ValueKey(snap.phase.isBusyStarting),
             label: powerLabel,
             loading: powerDisabled,
+            showProgress: starting,
             icon: LucideIcons.power,
             style: OrbitButtonStyle.primary,
             onPressed: powerDisabled ? null : onPower,

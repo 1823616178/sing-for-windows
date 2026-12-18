@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 23826048;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1947551811;
 
 // Section: executor
 
@@ -180,6 +180,41 @@ fn wire__crate__api__check_app_update_impl(
                 transform_result_sse::<_, String>(
                     (move || async move {
                         let output_ok = crate::api::check_app_update().await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__cleanup_unused_portal_logins_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "cleanup_unused_portal_logins",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, String>(
+                    (move || async move {
+                        let output_ok = crate::api::cleanup_unused_portal_logins().await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -1081,6 +1116,42 @@ fn wire__crate__api__portal_profile_impl(
         },
     )
 }
+fn wire__crate__api__portal_readiness_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "portal_readiness",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_profile_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, String>(
+                    (move || async move {
+                        let output_ok = crate::api::portal_readiness(api_profile_id).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__portal_register_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1708,6 +1779,44 @@ fn wire__crate__api__rename_profile_impl(
         },
     )
 }
+fn wire__crate__api__resume_portal_login_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "resume_portal_login",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_waiting_id = <String>::sse_decode(&mut deserializer);
+            let api_server = <Option<String>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, String>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::resume_portal_login(api_waiting_id, api_server).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__resync_session_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -2240,56 +2349,59 @@ fn pde_ffi_dispatcher_primary_impl(
         1 => wire__crate__api__activate_profile_impl(port, ptr, rust_vec_len, data_len),
         3 => wire__crate__api__cancel_operation_impl(port, ptr, rust_vec_len, data_len),
         4 => wire__crate__api__check_app_update_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__clear_all_data_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__clear_logs_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__commit_profile_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__connect_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__deactivate_profile_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__delete_profile_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__discard_portal_login_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__disconnect_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__download_app_update_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__export_sanitized_logs_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__get_snapshot_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__inspect_core_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__launch_app_update_installer_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__open_release_page_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__portal_activity_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__portal_devices_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__portal_health_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__portal_invitation_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__portal_link_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__portal_logout_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__portal_overview_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__portal_password_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__portal_profile_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__portal_register_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__portal_revoke_device_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__portal_rotate_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__portal_statistics_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__portal_traffic_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__prepare_core_offline_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__api__prepare_core_online_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__api__preview_import_file_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__preview_import_url_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__preview_portal_login_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__preview_portal_routing_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__preview_portal_scope_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__probe_nodes_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__recheck_recovery_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__refresh_profile_preview_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__rename_profile_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__resync_session_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__rollback_profile_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__save_preview_only_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__select_node_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__set_routing_mode_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__set_system_proxy_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__stage_rules_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__subscribe_events_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__sync_portal_config_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__update_preferences_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__cleanup_unused_portal_logins_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__clear_all_data_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__clear_logs_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__commit_profile_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__connect_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__deactivate_profile_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__delete_profile_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__discard_portal_login_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__disconnect_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__download_app_update_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__export_sanitized_logs_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__get_snapshot_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__inspect_core_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__launch_app_update_installer_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__open_release_page_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__portal_activity_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__portal_devices_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__portal_health_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__portal_invitation_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__portal_link_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__portal_logout_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__portal_overview_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__portal_password_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__portal_profile_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__portal_readiness_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__portal_register_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__portal_revoke_device_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__portal_rotate_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__portal_statistics_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__portal_traffic_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__prepare_core_offline_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__api__prepare_core_online_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__preview_import_file_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__preview_import_url_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__preview_portal_login_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__preview_portal_routing_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__preview_portal_scope_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__probe_nodes_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__recheck_recovery_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__refresh_profile_preview_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__rename_profile_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__resume_portal_login_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__resync_session_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__rollback_profile_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__save_preview_only_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__select_node_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__set_routing_mode_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__set_system_proxy_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__stage_rules_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__subscribe_events_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__sync_portal_config_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__update_preferences_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

@@ -149,95 +149,131 @@ void cat(inout Hit h, vec3 ro, vec3 rd) {
     cap(h,ro,rd);
 }
 
-const vec3 rose = vec3(1.,.49,.52);
-const vec3 mint = vec3(.08,.73,.65);
+// A rotated ellipsoid lets the eyebrows, folded ears and limbs move in 3D.
+void slant(inout Hit h, vec3 ro, vec3 rd, vec3 c, vec3 r, float a, vec3 color) {
+    ro -= c;
+    ro.xy = rotate2(-a)*ro.xy;
+    rd.xy = rotate2(-a)*rd.xy;
+    oval(h,ro,rd,vec3(0.),r,color,.045);
+}
 
-void beadEye(inout Hit h, vec3 ro, vec3 rd, vec3 eye, float radius) {
-    float open = 1. - .9*blink;
-    oval(h,ro,rd,eye,vec3(radius,1.32*radius*open,.09),ink,.16);
-    if (blink < .82) {
-        oval(h,ro,rd,eye+vec3(-.029,.047*open,.083),vec3(.037,.039*open,.016),vec3(1.),.3);
+const vec3 chestnut = vec3(.73,.365,.155);
+const vec3 caramel = vec3(1.,.695,.405);
+const vec3 shellPink = vec3(1.,.545,.43);
+
+void mouseHead(inout Hit h, vec3 ro, vec3 rd) {
+    oval(h,ro,rd,vec3(0.),vec3(.555,.528,.486),chestnut,.045);
+    slant(h,ro,rd,vec3(-.045,.49,-.02),vec3(.099,.19,.095),.48,chestnut);
+    slant(h,ro,rd,vec3(.084,.48,.002),vec3(.091,.151,.093),-.15,chestnut);
+    float open = 1.-.96*blink;
+    for(int i=0;i<2;++i) {
+        float s = float(i)*2.-1.;
+        vec3 ear = vec3(.614*s,.251+.045*hop,-.143);
+        oval(h,ro,rd,ear,vec3(.463,.477,.19),chestnut*.85,.055);
+        oval(h,ro,rd,ear+vec3(.022*s,.006,.078),vec3(.383,.397,.14),shellPink,.045);
+        oval(h,ro,rd,ear+vec3(-.109*s,-.155,.153),vec3(.084,.124,.065),chestnut,.045);
+        vec3 e = vec3(s*.148,.108,.436);
+        slant(h,ro,rd,e,vec3(.136,.26*open+.012,.077),s*.13,ink);
+        if(blink<.93) {
+            slant(h,ro,rd,e+vec3(0.,0.,.01),vec3(.122,.25*open,.088),s*.13,cream);
+            vec3 pupil=e+vec3(-s*.032+.032*yaw,-.062*open,.084);
+            oval(h,ro,rd,pupil,vec3(.069,.136*open,.038),ink,.15);
+            oval(h,ro,rd,pupil+vec3(-.021,.064*open,.034),vec3(.026,.03*open,.012),vec3(1.),.28);
+        }
+        slant(h,ro,rd,vec3(s*.189,.384,.312),vec3(.094,.018,.03),-.26*s,ink);
+    }
+    oval(h,ro,rd,vec3(0.,-.272,.326),vec3(.419,.25,.24),caramel,.03);
+    oval(h,ro,rd,vec3(.012,-.265,.536),vec3(.244,.12+.025*hop,.05),vec3(.22,.064,.052),.01);
+    oval(h,ro,rd,vec3(.009,-.348,.563),vec3(.104,.039,.016),shellPink,.045);
+    for(int i=0;i<2;++i) {
+        float s = float(i)*2.-1.;
+        oval(h,ro,rd,vec3(s*.137,-.171,.492),vec3(.221,.152,.18),caramel,.035);
+    }
+    oval(h,ro,rd,vec3(0.,-.104,.674),vec3(.122,.079,.083),ink,.37);
+    oval(h,ro,rd,vec3(-.032,-.075,.749),vec3(.03,.014,.012),cream,.1);
+    float t=(ro.z-.565)/-rd.z;
+    vec2 q=(ro+rd*t).xy;
+    float x=abs(q.x)-.266;
+    if(t<h.depth && x>0. && x<.46 &&
+        min(abs(q.y+.14-.28*x+.36*x*x),abs(q.y+.20+.13*x+.38*x*x))<.014-.012*x) {
+        h.depth=t;
+        h.color=ink;
     }
 }
 
 void mousePet(inout Hit h, vec3 ro, vec3 rd) {
-    vec3 coat = vec3(.63,.61,.87);
-    // A curled tail tucked behind the haunch.
-    vec2 q = ro.xy - vec2(-.68,-.72);
-    float d = length(q) - .31;
-    if (abs(d) < .046 && (q.x < 0. || q.y < 0.)) {
-        h.depth = 3.16;
-        h.color = light(vec3(normalize(q)*d/.046,sqrt(1.-d*d/(.046*.046))),rd,rose,.08);
+    // A slim, upturned tail behind the belly.
+    float u=-ro.x-.26;
+    float d=ro.y+.825-.194*sin(5.*u-.83);
+    float w=.039-.034*u;
+    if(u>0. && u<.78 && abs(d)<w) {
+        h.depth=3.23;
+        h.color=chestnut*(.76+.24*d/w);
     }
-    oval(h,ro,rd,vec3(-.68,-.41,-.16),vec3(.047),rose,.08);
-    oval(h,ro,rd,vec3(0.,-.66,-.08),vec3(.49,.46,.43),coat*.85,.05);
-    oval(h,ro,rd,vec3(0.,-.77,.21),vec3(.31,.32,.22),cream,.03);
-    for (int i=0; i<2; ++i) {
-        float s = float(i)*2.-1.;
-        float lift = max(0.,s*paw);
-        oval(h,ro,rd,vec3(s*.31,-1.02,.21),vec3(.23,.115,.18),rose,.06);
-        oval(h,ro,rd,vec3(s*(.38+.15*lift),-.64+.18*lift,.24),vec3(.15,.21,.17),coat,.04);
-        oval(h,ro,rd,vec3(s*(.36+.3*lift),-.755+.46*lift,.4+.23*lift),vec3(.14,.13,.12),cream,.04);
-        oval(h,ro,rd,vec3(s*.135,-.51,.49),vec3(.16,.128,.093),mint,.15);
+    oval(h,ro,rd,vec3(0.,-.542,-.04),vec3(.36,.474,.31),chestnut,.042);
+    oval(h,ro,rd,vec3(-.015,-.552,.149),vec3(.27,.363,.154),caramel,.025);
+    for(int i=0;i<2;++i) {
+        float s=float(i)*2.-1.;
+        float lift=max(0.,s*paw);
+        slant(h,ro,rd,vec3(.324*s,-.437+.204*lift,-.08+.32*lift),vec3(.108,.25,.12),.29*s+.92*lift,chestnut*.92);
+        oval(h,ro,rd,vec3(s*(.279+.38*lift),-.578+.422*lift,-.196+.58*lift),vec3(.126,.113,.104),chestnut,.05);
+        oval(h,ro,rd,vec3(.154*s,-.94,0.),vec3(.123,.188,.151),chestnut,.03);
+        oval(h,ro,rd,vec3(.239*s,-1.051,.097),vec3(.234,.104,.218),chestnut,.05);
     }
-    oval(h,ro,rd,vec3(0.,-.51,.56),vec3(.097),mint*.8,.17);
-    turnHead(ro,rd,.14);
-    oval(h,ro,rd,vec3(0.),vec3(.64,.591,.56),coat,.055);
-    for (int i=0; i<2; ++i) {
-        float s = float(i)*2.-1.;
-        vec3 ear = vec3(s*.605,.424+.058*hop,-.09);
-        oval(h,ro,rd,ear,vec3(.45,.46,.205),coat,.05);
-        oval(h,ro,rd,ear+vec3(0.,0.,.09),vec3(.35,.355,.157),rose,.055);
-        beadEye(h,ro,rd,vec3(s*.237,.051,.506),.114);
-        oval(h,ro,rd,vec3(s*.403,-.146,.394),vec3(.115,.069,.055),rose,.04);
-        oval(h,ro,rd,vec3(s*.062,-.374,.572),vec3(.061,.103,.049),vec3(1.),.075);
-        oval(h,ro,rd,vec3(s*.124,-.242,.51),vec3(.214,.148,.176),cream,.04);
-    }
-    oval(h,ro,rd,vec3(0.,-.134,.681),vec3(.121,.09,.099),vec3(.48,.19,.3),.38);
+    turnHead(ro,rd,.385);
+    mouseHead(h,ro,rd);
 }
 
 void bulldog(inout Hit h, vec3 ro, vec3 rd) {
-    vec3 biscuit = vec3(.91,.56,.28);
-    vec3 cocoa = vec3(.41,.205,.14);
-    oval(h,ro,rd,vec3(0.,-.63,-.14),vec3(.79,.5,.55),biscuit*.78,.03);
-    oval(h,ro,rd,vec3(0.,-.72,.17),vec3(.47,.404,.27),cream*.91,.05);
-    oval(h,ro,rd,vec3(0.,-.555,.16),vec3(.67,.16,.47),mint,.09);
-    oval(h,ro,rd,vec3(0.,-.74,.61),vec3(.133,.143,.06),vec3(1.,.68,.09),.42);
-    for (int i=0; i<2; ++i) {
-        float s = float(i)*2.-1.;
-        float lift = max(0.,s*paw);
-        oval(h,ro,rd,vec3(s*(.49+.08*lift),-.755+.14*lift,.28),vec3(.23,.316,.25),biscuit,.035);
-        oval(h,ro,rd,vec3(s*(.48+.19*lift),-.99+.53*lift,.414+.34*lift),vec3(.265,.148+.08*lift,.235),cream,.05);
+    vec3 grey=vec3(.521,.481,.464);
+    vec3 jaw=vec3(1.,.807,.532);
+    vec3 bib=vec3(.91,.638,.522);
+    // Wide shoulders taper to a narrow waist. Elbows angle out, fists on hips.
+    oval(h,ro,rd,vec3(0.,-.352,-.08),vec3(.702,.464,.391),grey,.035);
+    oval(h,ro,rd,vec3(0.,-.596,-.04),vec3(.437,.38,.294),grey,.025);
+    oval(h,ro,rd,vec3(0.,-.443,.183),vec3(.312,.402,.183),bib,.035);
+    for(int i=0;i<2;++i) {
+        float s=float(i)*2.-1.;
+        float lift=max(0.,s*paw);
+        slant(h,ro,rd,vec3(s*.654,-.248+.055*lift,-.02),vec3(.39,.212,.25),-s*.402,grey);
+        slant(h,ro,rd,vec3(s*(.736+.12*lift),-.469+.21*lift,.021+.21*lift),vec3(.307,.145,.162),s*(.76+.92*lift),grey);
+        oval(h,ro,rd,vec3(s*(.556+.225*lift),-.602+.47*lift,.15+.321*lift),vec3(.177,.137,.133),grey,.04);
+        slant(h,ro,rd,vec3(s*.221,-.875,-.061),vec3(.163,.22,.164),s*.33,grey*.89);
+        oval(h,ro,rd,vec3(s*.311,-1.058,.05),vec3(.236,.103,.23),grey,.045);
+        oval(h,ro,rd,vec3(s*.461,-1.08,.105),vec3(.118,.078,.186),grey,.04);
     }
-    turnHead(ro,rd,.20-.065*hop);
-    // Paint the blaze directly on the forehead so it follows the skull.
-    float bodyDepth = h.depth;
-    oval(h,ro,rd,vec3(0.),vec3(.867,.735,.64),biscuit,.04);
-    if (h.depth < bodyDepth) {
-        vec3 face = ro + h.depth*rd;
-        float width = .086 + .104*(1.-smoothstep(-.1,.32,face.y));
-        float blaze = 1.-smoothstep(width-.01,width+.01,abs(face.x));
-        h.color *= mix(vec3(1.),cream/biscuit,blaze);
+    oval(h,ro,rd,vec3(0.,.014,.083),vec3(.555,.143,.464),vec3(.88,.05,.092),.09);
+    for(int i=-2;i<=2;++i) {
+        float x=float(i)*.218;
+        oval(h,ro,rd,vec3(x,-.014,.548-.84*x*x),vec3(.045,.081,.055),vec3(1.,.735,.128),.33);
     }
-    oval(h,ro,rd,vec3(.378,.133,.418),vec3(.355,.369,.208),cocoa,.035);
-    oval(h,ro,rd,vec3(0.,-.419,.586),vec3(.41,.188,.14),ink,.025);
-    oval(h,ro,rd,vec3(0.,-.535-.08*hop,.698),vec3(.16,.152+.078*hop,.075),rose,.12);
-    for (int i=0; i<2; ++i) {
-        float s = float(i)*2.-1.;
-        vec3 p = ro-vec3(s*.718,.424+.12*hop,.035);
-        vec3 v = rd;
-        p.xy = rotate2(-s*(.52+.51*hop))*p.xy;
-        v.xy = rotate2(-s*(.52+.51*hop))*v.xy;
-        oval(h,p,v,vec3(0.),vec3(.239,.371,.25),cocoa,.075);
-        oval(h,ro,rd,vec3(s*.367,.315,.588),vec3(.126,.058,.062),biscuit,.055);
-        beadEye(h,ro,rd,vec3(s*.347,.104,.609),.103);
-        oval(h,ro,rd,vec3(s*.225,-.237,.578),vec3(.32,.26,.235),cream,.04);
-        oval(h,ro,rd,vec3(s*.31,-.231,.801),vec3(.024),cocoa,.01);
-        oval(h,ro,rd,vec3(s*.225,-.304,.804),vec3(.023),cocoa,.01);
+    turnHead(ro,rd,.586-.05*hop);
+    oval(h,ro,rd,vec3(0.),vec3(.54,.478,.469),grey,.035);
+    oval(h,ro,rd,vec3(0.,-.237,.159),vec3(.616,.275,.444),jaw,.038);
+    float open=1.-.95*blink;
+    for(int i=0;i<2;++i) {
+        float s=float(i)*2.-1.;
+        slant(h,ro,rd,vec3(s*.432,.346,.0),vec3(.12,.23,.144),-s*.833,grey);
+        slant(h,ro,rd,vec3(s*.474,.368,.086),vec3(.078,.146,.083),-s*.83,shellPink);
+        slant(h,ro,rd,vec3(s*.591,.399+.084*hop,.05),vec3(.181,.083,.089),-s*.469,grey*.84);
+        vec3 e=vec3(s*.123,.058,.447);
+        oval(h,ro,rd,e,vec3(.118,.142*open+.014,.069),ink,.01);
+        oval(h,ro,rd,e+vec3(0.,0.,.02),vec3(.11,.139*open,.06),cream,.08);
+        vec3 iris=e+vec3(-s*.032+yaw*.039,-.014*open,.078);
+        oval(h,ro,rd,iris,vec3(.053,.081*open,.028),ink,.13);
+        oval(h,ro,rd,iris+vec3(-.019,.025*open,.027),vec3(.016,.017*open,.012),cream,.1);
+        slant(h,ro,rd,vec3(s*.181,.195,.484),vec3(.235,.085,.082),s*.397,grey*.74);
+        oval(h,ro,rd,vec3(s*.179,-.191,.53),vec3(.281,.163,.177),jaw,.04);
+        slant(h,ro,rd,vec3(s*.358,-.31,.581),vec3(.045,.095,.044),s*.308,cream);
     }
-    oval(h,ro,rd,vec3(0.,-.083,.778),vec3(.224,.145,.127),ink,.29);
+    oval(h,ro,rd,vec3(0.,-.089,.685),vec3(.145,.091,.078),ink,.29);
+    float t=(ro.z-.67)/-rd.z;
+    vec2 q=(ro+t*rd).xy;
+    if(t<h.depth && abs(q.x)<.376 && abs(q.y+.319+q.x*q.x*.32)<.022) {
+        h.color=ink;
+        h.depth=t;
+    }
 }
-
 void main() {
     vec2 uv = (FlutterFragCoord().xy / size - .5) * vec2(2.56, -2.56);
     vec3 ro = vec3(uv * (1. + .08*hop), 3.);
@@ -247,8 +283,12 @@ void main() {
     Hit h = Hit(10., vec3(0.));
     if (species < .5) mousePet(h,ro,rd);
     else if (species < 1.5) cat(h,ro,rd);
-    else bulldog(h,ro,rd);
+    else if (species < 2.5) bulldog(h,ro,rd);
+    else {
+        turnHead(ro,rd,-.06);
+        mouseHead(h,ro,rd);
+    }
     vec2 ground = (uv - vec2(0.,-1.092)) / vec2(.82,.13);
-    float shadow = .44 * max(0., 1. - dot(ground,ground)) * (1. - .6*hop);
+    float shadow = species > 2.5 ? 0. : .44 * max(0., 1. - dot(ground,ground)) * (1. - .6*hop);
     fragColor = h.depth < 10. ? vec4(h.color, 1.) : vec4(0.,0.,0.,shadow);
 }

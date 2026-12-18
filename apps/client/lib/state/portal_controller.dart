@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../bridge/client_backend.dart';
@@ -53,19 +54,27 @@ final portalProvider = StateNotifierProvider<PortalController, PortalState>((
   return controller;
 });
 
-class PortalController extends StateNotifier<PortalState> {
-  PortalController(this._backend, this._client, this._id, this._revision, {bool poll = true})
-    : super(
-        _id == null
-            ? const PortalState(expired: true, message: '当前未登录账号。')
-            : const PortalState(),
-      ) {
+class PortalController extends StateNotifier<PortalState>
+    with WidgetsBindingObserver {
+  PortalController(
+    this._backend,
+    this._client,
+    this._id,
+    this._revision, {
+    bool poll = true,
+  }) : super(
+         _id == null
+             ? const PortalState(expired: true, message: '当前未登录账号。')
+             : const PortalState(),
+       ) {
     if (_id == null) return;
     unawaited(refresh());
     if (!poll) return;
-    _timer = Timer.periodic(const Duration(minutes: 15), (_) {
-      if (!state.expired) unawaited(refresh());
-    });
+    _poll = true;
+    WidgetsBinding.instance.addObserver(this);
+    didChangeAppLifecycleState(
+      WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed,
+    );
   }
   final ClientBackend _backend;
   final ClientController _client;
@@ -73,6 +82,91 @@ class PortalController extends StateNotifier<PortalState> {
   int? _revision;
   Timer? _timer;
   Timer? _afterRotation;
+  Timer? _readiness;
+  bool _poll = false, _visible = false, _reading = false;
+  int _generation = 0;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final visible =
+        state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    if (_visible == visible) return;
+    _visible = visible;
+    _readiness?.cancel();
+    _timer?.cancel();
+    if (!_visible) return;
+    _timer = Timer.periodic(const Duration(minutes: 15), (_) {
+      if (!this.state.expired) unawaited(refresh());
+    });
+    _scheduleReadiness();
+  }
+
+  void _scheduleReadiness() {
+    _readiness?.cancel();
+    if (!mounted || !_visible || state.expired || !_poll) return;
+    _readiness = Timer(
+      Duration(seconds: state.data?.provisioning == true ? 3 : 15),
+      _readStatus,
+    );
+  }
+
+  // Poll receipts without downloading the profile or the rules manifest.
+  // A manual sync, rotation or logout always wins over an older poll.
+  Future<void> _readStatus() async {
+    final generation = _generation;
+    final id = _id;
+    if (!mounted || id == null || !_visible || state.expired) return;
+    if (_reading || state.busy) {
+      _scheduleReadiness();
+      return;
+    }
+    _reading = true;
+    try {
+      final account = await _backend.portalReadiness(id);
+      if (!mounted ||
+          state.busy ||
+          state.expired ||
+          generation != _generation) {
+        return;
+      }
+      final previous = state.data;
+      if (account.downloadable && previous?.downloadable != true) {
+        await refresh();
+        return;
+      }
+      if (account.rulesReady &&
+          account.routingRevision == previous?.routingRevision) {
+        account.rulesManifest = previous?.rulesManifest;
+      }
+      state = PortalState(
+        data: account,
+        synced: state.synced,
+        update: state.update,
+        message: account.accountIssue,
+      );
+    } catch (e) {
+      if (!mounted ||
+          state.busy ||
+          generation != _generation ||
+          state.expired) {
+        return;
+      }
+      if (_authError(e)) {
+        state = PortalState(expired: true, message: e.toString());
+      } else {
+        state = PortalState(
+          data: state.data,
+          synced: state.synced,
+          update: state.update,
+          message: e is ClientError ? e.userMessage : '暂时无法刷新节点状态',
+        );
+      }
+    } finally {
+      _reading = false;
+      if (mounted) _scheduleReadiness();
+    }
+  }
 
   void onRevision(int next) {
     if (!mounted || next == _revision) return;
@@ -134,7 +228,7 @@ class PortalController extends StateNotifier<PortalState> {
           timer.cancel();
           return;
         }
-        if (state.busy) return;
+        if (state.busy || (_poll && !_visible)) return;
         await refresh();
         if (!mounted || state.expired || state.update != null) timer.cancel();
       });
@@ -179,6 +273,7 @@ class PortalController extends StateNotifier<PortalState> {
 
   Future<String?> logout() async {
     if (!mounted || _id == null || state.busy) return null;
+    _generation++;
     state = PortalState(busy: true, data: state.data);
     try {
       final revoked = await _client.runPortalSignOut(
@@ -197,6 +292,7 @@ class PortalController extends StateNotifier<PortalState> {
     final id = _id;
     final revision = _revision;
     if (!mounted || id == null || revision == null || state.busy) return;
+    _generation++;
     state = PortalState(data: state.data, synced: state.synced, busy: true);
     PortalOverview? account;
     try {
@@ -233,11 +329,15 @@ class PortalController extends StateNotifier<PortalState> {
         expired: expired,
         message: e is ClientError ? e.userMessage : '暂时无法同步账号信息，请稍后重试',
       );
+    } finally {
+      if (mounted) _scheduleReadiness();
     }
   }
 
   @override
   void dispose() {
+    if (_poll) WidgetsBinding.instance.removeObserver(this);
+    _readiness?.cancel();
     _timer?.cancel();
     _afterRotation?.cancel();
     super.dispose();

@@ -114,6 +114,7 @@ struct AppInner {
     active_routing_mode: Option<LocalProxyRoutingMode>,
     active_local_proxy_port: Option<u16>,
     active_bypass_local_addresses: Option<bool>,
+    active_ip_routing: Option<chengliu_contract::IpRouting>,
     system_proxy_active: bool,
     control_api_healthy: bool,
     connected_since_ms: Option<i64>,
@@ -130,6 +131,8 @@ struct AppInner {
     app_update: AppUpdateInfo,
     tun_service_installed: bool,
     previews: HashMap<String, Arc<PendingPreview>>,
+    waiting_login: Option<portal::WaitingLogin>,
+    pending_portal_revocations: Vec<portal::Session>,
     staged: HashMap<String, Arc<PendingStaged>>,
 }
 
@@ -148,7 +151,8 @@ fn fallback_cleanup_item(mode: ProxyMode) -> RecoveryItem {
         ProxyMode::Tun => RecoveryItem {
             category: "tun_ledger".into(),
             identifier: "cleanup".into(),
-            description: "未能确认全局网卡（TUN）是否已清理干净，请检查虚拟网卡、路由和 DNS 设置".into(),
+            description: "未能确认全局网卡（TUN）是否已清理干净，请检查虚拟网卡、路由和 DNS 设置"
+                .into(),
             owned_by_session: true,
             modified_externally: false,
         },
@@ -181,6 +185,7 @@ impl AppInner {
         self.active_routing_mode = None;
         self.active_local_proxy_port = None;
         self.active_bypass_local_addresses = None;
+        self.active_ip_routing = None;
         self.system_proxy_active = false;
         self.control_api_healthy = false;
         self.connected_since_ms = None;
@@ -257,6 +262,7 @@ impl AppService {
             active_routing_mode: None,
             active_local_proxy_port: None,
             active_bypass_local_addresses: None,
+            active_ip_routing: None,
             system_proxy_active: false,
             control_api_healthy: false,
             connected_since_ms: None,
@@ -273,6 +279,8 @@ impl AppService {
             app_update: AppUpdateInfo::idle(app_version, release_page_url),
             tun_service_installed,
             previews: HashMap::new(),
+            waiting_login: None,
+            pending_portal_revocations: Vec::new(),
             staged: HashMap::new(),
         };
         recompute_prerequisites(&mut inner);
@@ -313,7 +321,11 @@ mod session;
 pub use session::ProbeBatch;
 mod update;
 impl AppService {
-    pub fn update_preferences(&self, prefs: UserPreferences) -> Result<UserPreferences, AppError> {
+    pub fn update_preferences(
+        &self,
+        mut prefs: UserPreferences,
+    ) -> Result<UserPreferences, AppError> {
+        prefs.ip_routing = chengliu_domain::config::normalize_ip_routing(&prefs.ip_routing)?;
         let local_proxy_port = if prefs.local_proxy_port < MIN_LOCAL_PROXY_PORT {
             DEFAULT_LOCAL_PROXY_PORT
         } else {

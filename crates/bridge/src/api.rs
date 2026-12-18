@@ -250,6 +250,14 @@ pub async fn portal_overview(profile_id: String) -> Result<String, String> {
     serialize_ok(&overview)
 }
 
+pub async fn portal_readiness(profile_id: String) -> Result<String, String> {
+    let overview = get_service()?
+        .portal_readiness(&profile_id)
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&overview)
+}
+
 pub async fn sync_portal_config(
     profile_id: String,
     expected_revision: u64,
@@ -270,15 +278,31 @@ pub async fn preview_portal_login(
     routing: Option<String>,
 ) -> Result<String, String> {
     let preview = get_service()?
-        .preview_login_with_routing(base_url, user_name, password, profile_id, server, routing)
+        .begin_portal_login(base_url, user_name, password, profile_id, server, routing)
         .await
         .map_err(serialize_err)?;
     serialize_ok(&preview)
 }
 
+pub async fn resume_portal_login(
+    waiting_id: String,
+    server: Option<String>,
+) -> Result<String, String> {
+    let step = get_service()?
+        .resume_portal_login(waiting_id, server)
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&step)
+}
+
 pub async fn discard_portal_login(candidate_id: String) -> Result<String, String> {
-    get_service()?.discard_portal_login(&candidate_id).await;
-    serialize_ok(&serde_json::json!({"ok": true}))
+    let revoked = get_service()?.discard_portal_login(&candidate_id).await;
+    serialize_ok(&serde_json::json!({"ok": true, "revoked": revoked}))
+}
+
+pub async fn cleanup_unused_portal_logins() -> Result<String, String> {
+    let revoked = get_service()?.cleanup_unused_portal_logins().await;
+    serialize_ok(&serde_json::json!({"ok": true, "revoked": revoked}))
 }
 
 pub async fn preview_portal_scope(
@@ -494,7 +518,10 @@ pub async fn clear_logs() -> Result<String, String> {
 
 pub async fn clear_all_data(clear_core: bool) -> Result<String, String> {
     let svc = get_service()?;
-    let result = svc.clear_all_data(clear_core).await.map_err(serialize_err)?;
+    let result = svc
+        .clear_all_data(clear_core)
+        .await
+        .map_err(serialize_err)?;
     serialize_ok(&result)
 }
 

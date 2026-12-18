@@ -87,6 +87,23 @@ pub enum SyncResult {
 }
 
 impl Overview {
+    pub(super) fn available_servers(&self) -> BTreeMap<String, String> {
+        let mut servers = BTreeMap::new();
+        for node in self.nodes.iter().filter(|n| n.selected(None)) {
+            if node.status == "applied" && node.server_id != "all" {
+                servers.insert(node.server_id.clone(), node.server_name.clone());
+            }
+        }
+        for node in self
+            .nodes
+            .iter()
+            .filter(|n| n.selected(None) && n.status != "applied")
+        {
+            servers.remove(&node.server_id);
+        }
+        servers
+    }
+
     pub(super) fn check_ready(&self) -> Result<(), AppError> {
         let effective_routing = self
             .routing
@@ -106,6 +123,8 @@ impl Overview {
             Some("node_pending") => "节点正在下发配置，请稍后再试",
             Some("node_stale") => "节点状态同步超时，请联系管理员检查",
             Some("node_failed") => "节点配置异常，请联系管理员检查",
+            Some("rollback_failed") => "节点配置回滚失败，请联系管理员检查",
+            Some(_) => "服务器暂不允许导出配置，请检查账号状态",
             _ if self.account.config_ready == Some(false) => "服务器暂未准备好可用配置，请稍后重试",
             _ if !self
                 .nodes
@@ -116,16 +135,22 @@ impl Overview {
             }
             _ => return Ok(()),
         };
-        if self.server.is_none() && matches!(self.account.config_blocked_reason.as_deref(),
-            Some("node_pending" | "node_stale" | "node_failed"))
+        if self.server.is_none()
+            && matches!(
+                self.account.config_blocked_reason.as_deref(),
+                Some("node_pending" | "node_stale" | "node_failed" | "rollback_failed")
+            )
         {
-            let ready = self.nodes.iter().filter(|n| n.selected(None) && n.status == "applied")
-                .map(|n| n.server_id.as_str()).collect::<std::collections::BTreeSet<_>>();
-            let blocked = self.nodes.iter().filter(|n| n.selected(None) && n.status != "applied")
-                .map(|n| n.server_id.as_str()).collect::<std::collections::BTreeSet<_>>();
-            let ids = ready.difference(&blocked).copied().take(5).collect::<Vec<_>>();
+            let ids = self
+                .available_servers()
+                .into_keys()
+                .take(5)
+                .collect::<Vec<_>>();
             if !ids.is_empty() {
-                return Err(error(&format!("{reason}。如需先连接，可在登录时点「仅选单个地区」并填写：{}", ids.join("、"))));
+                return Err(error(&format!(
+                    "{reason}。如需先连接，可在登录时点「仅选单个地区」并填写：{}",
+                    ids.join("、")
+                )));
             }
         }
         Err(error(reason))
@@ -149,6 +174,14 @@ impl Portal<'_> {
     }
 
     pub(super) async fn overview(&self, session: &Session) -> Result<Overview, AppError> {
+        self.read_overview(session, true).await
+    }
+
+    pub(super) async fn read_overview(
+        &self,
+        session: &Session,
+        include_rules: bool,
+    ) -> Result<Overview, AppError> {
         let mut account: Account = self.get(session, "me").await?;
         if account.user_name != session.user_name {
             return Err(invalid_response());
@@ -160,37 +193,65 @@ impl Portal<'_> {
         // Both endpoints report account-wide readiness. Export checks node
         // receipts only for the requested server and protocols. Keep account
         // restrictions and unknown denials intact, even across racing reads.
-        let node_issue = |r: &str| matches!(r, "node_pending" | "node_stale" | "node_failed");
+        let node_issue = |r: &str| {
+            matches!(
+                r,
+                "node_pending" | "node_stale" | "node_failed" | "rollback_failed"
+            )
+        };
         if account.config_blocked_reason.is_none()
             || (account
                 .config_blocked_reason
                 .as_deref()
                 .is_some_and(node_issue)
-                && nodes
-                    .config_blocked_reason
-                    .as_deref()
-                    .is_some_and(|r| !node_issue(r)))
+                && nodes.config_blocked_reason.as_deref().is_some_and(|r| {
+                    !node_issue(r)
+                        || (r != "node_pending"
+                            && account.config_blocked_reason.as_deref() == Some("node_pending"))
+                }))
         {
             account.config_blocked_reason = nodes.config_blocked_reason;
+        }
+        let selected = |n: &&Node| n.selected(session.server.as_deref());
+        let mut scoped = nodes.items.iter().filter(selected).peekable();
+        let has_targets = scoped.peek().is_some();
+        let mut issue = None;
+        for n in scoped {
+            match n.status.as_str() {
+                "applied" => (),
+                "rollback_failed" => {
+                    issue = Some("rollback_failed");
+                    break;
+                }
+                "failed" => issue = Some("node_failed"),
+                "stale" if issue != Some("node_failed") => issue = Some("node_stale"),
+                "pending" if issue.is_none() => issue = Some("node_pending"),
+                _ if issue.is_none() => issue = Some("node_failed"),
+                _ => (),
+            }
         }
         if account
             .config_blocked_reason
             .as_deref()
-            .is_some_and(node_issue)
+            .is_none_or(node_issue)
         {
-            let selected = |n: &&Node| n.selected(session.server.as_deref());
-            let mut scoped = nodes.items.iter().filter(selected).peekable();
-            if scoped.peek().is_some()
-                && scoped.all(|n| n.status == "applied")
-                && nodes.items.iter().any(|n| {
-                    n.enabled && !n.selected(session.server.as_deref()) && n.status != "applied"
-                })
+            if let Some(reason) = issue {
+                if reason != "node_pending" || account.config_blocked_reason.is_none() {
+                    account.config_blocked_reason = Some(reason.into());
+                }
+                account.config_ready = Some(false);
+            } else if has_targets
+                && session.server.is_some()
+                && account
+                    .config_blocked_reason
+                    .as_deref()
+                    .is_some_and(node_issue)
             {
                 account.config_ready = Some(true);
                 account.config_blocked_reason = None;
             }
         }
-        let rules_manifest = if account.rules_ready == Some(true) {
+        let rules_manifest = if include_rules && account.rules_ready == Some(true) {
             self.rules_manifest().await
         } else {
             None
@@ -224,6 +285,11 @@ impl AppService {
     pub async fn portal_overview(&self, id: &str) -> Result<Overview, AppError> {
         let (portal, session, _) = self.portal_context(id).await?;
         portal.overview(&session).await
+    }
+
+    pub async fn portal_readiness(&self, id: &str) -> Result<Overview, AppError> {
+        let (portal, session, _) = self.portal_context(id).await?;
+        portal.read_overview(&session, false).await
     }
 
     fn saved_rule_hashes(&self, id: &str, revision: u64) -> Vec<RuleHashEntry> {
@@ -262,7 +328,9 @@ impl AppService {
     ) -> Result<SyncResult, AppError> {
         self.sync_portal_config_inner(id, revision)
             .await
-            .inspect_err(|err| self.push_log(LogLevel::Warn, Diagnostic::PortalSyncFailure(err.code)))
+            .inspect_err(|err| {
+                self.push_log(LogLevel::Warn, Diagnostic::PortalSyncFailure(err.code))
+            })
     }
 
     async fn sync_portal_config_inner(
@@ -290,7 +358,7 @@ impl AppService {
                 },
             );
         }
-        let raw = portal.read(&session, response).await?;
+        let raw = portal.read_config(&session, response).await?;
         if hex::encode(Sha256::digest(&raw)) == profile.raw_sha256 {
             return Ok(
                 if self.rules_manifest_changed(&portal, id, revision).await {

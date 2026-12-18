@@ -53,12 +53,16 @@ class OrbitButton extends StatefulWidget {
     this.style = OrbitButtonStyle.secondary,
     this.expand = false,
     this.loading = false,
+    this.showProgress = false,
     this.compact = false,
   });
 
   final String label;
   final OrbitCallback? onPressed;
   final bool loading;
+
+  /// A cancellable action can show progress while remaining clickable.
+  final bool showProgress;
   final IconData? icon;
   final OrbitButtonStyle style;
   final bool expand;
@@ -227,7 +231,8 @@ class _OrbitButtonState extends State<OrbitButton> {
                           ),
                           switchInCurve: OrbitMotion.out,
                           child:
-                              busy && ModalRoute.isCurrentOf(context) != false
+                              (busy || widget.showProgress) &&
+                                  ModalRoute.isCurrentOf(context) != false
                               ? OrbitLoadingIndicator(color: fg, round: true)
                               : Icon(widget.icon, size: 15, color: fg),
                         ),
@@ -1065,9 +1070,7 @@ Future<T?> showOrbitModal<T>({
                 ),
                 Divider(height: 1, thickness: 1, color: t.borderSubtle),
                 // Body
-                Flexible(
-                  child: _OrbitModalScrollBody(child: body),
-                ),
+                Flexible(child: _OrbitModalScrollBody(child: body)),
                 if (actions.isNotEmpty)
                   Divider(height: 1, thickness: 1, color: t.borderSubtle),
                 // Footer

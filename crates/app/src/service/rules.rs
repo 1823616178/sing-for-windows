@@ -92,6 +92,8 @@ impl AppService {
         }
 
         // Run controlled `sing-box check` if core is installed & verified.
+        // Validate the entire subscription here. A local whitelist could hide
+        // invalid profile rules. The helper checks the final merged copy at start.
         let (core_verified, exe_path) = {
             let inner = self.inner.lock().unwrap();
             let manifest = current_manifest();
@@ -114,6 +116,7 @@ impl AppService {
                     preferred_node: analyzed.default_node.clone(),
                     proxy_mode: ProxyMode::LocalProxy,
                     routing_mode: LocalProxyRoutingMode::Global,
+                    ip_routing: Default::default(),
                     local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                     tun_interface_override: None,
                     test_no_tun: self.cfg.test_no_tun,
@@ -129,6 +132,7 @@ impl AppService {
                     preferred_node: analyzed.default_node.clone(),
                     proxy_mode: ProxyMode::Tun,
                     routing_mode: LocalProxyRoutingMode::Rule,
+                    ip_routing: Default::default(),
                     local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                     tun_interface_override: None,
                     test_no_tun: self.cfg.test_no_tun,

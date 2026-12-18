@@ -67,6 +67,7 @@ pub struct RuntimeMaterializePlan {
     pub proxy_mode: ProxyMode,
     /// Routing mode for LocalProxy (`rule` or `global`).
     pub routing_mode: LocalProxyRoutingMode,
+    pub ip_routing: chengliu_contract::IpRouting,
     /// Loopback TCP port for the mixed HTTP+SOCKS5 inbound in LocalProxy mode.
     pub local_proxy_port: u16,
     /// Test-only switch: strips TUN inbound so non-elevated tests can run sing-box Clash API.
@@ -309,6 +310,9 @@ pub fn materialize_runtime_config(
         }
     }
 
+    // Local global mode must take precedence over the custom IP rules.
+    super::ip_routing::apply(&mut root, &selector_tag, &plan.ip_routing)?;
+
     // 4b. In LocalProxy mode, wire `clash_mode` rules so `rule` and `global` modes can be
     //     selected at launch and switched live via Clash API PATCH /configs without restarting.
     if plan.proxy_mode == ProxyMode::LocalProxy {
@@ -373,7 +377,7 @@ pub fn materialize_runtime_config(
     })
 }
 
-fn is_leading_infra_route_rule(rule: &Value) -> bool {
+pub(super) fn is_leading_infra_route_rule(rule: &Value) -> bool {
     let Some(obj) = rule.as_object() else {
         return false;
     };

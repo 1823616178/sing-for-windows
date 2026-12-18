@@ -1,6 +1,9 @@
 import 'dart:convert';
 
 import 'country_names.dart';
+import 'ip_routing.dart';
+
+export 'ip_routing.dart';
 
 const int defaultLocalProxyPort = 3067;
 const int minLocalProxyPort = 1024;
@@ -628,7 +631,33 @@ class ProfileSummary {
   );
 }
 
-class ImportPreview {
+sealed class PortalLoginStep {
+  const PortalLoginStep();
+
+  String get candidateId;
+
+  factory PortalLoginStep.fromJson(Map<String, dynamic> json) =>
+      json['waiting_id'] == null
+      ? ImportPreview.fromJson(json)
+      : LoginWaiting.fromJson(json);
+}
+
+class LoginWaiting extends PortalLoginStep {
+  LoginWaiting.fromJson(Map<String, dynamic> json)
+    : candidateId = json['waiting_id'] as String,
+      applied = json['applied'] as int,
+      enabled = json['enabled'] as int,
+      reason = json['reason'] as String,
+      servers = (json['servers'] as Map).cast<String, String>();
+
+  @override
+  final String candidateId;
+  final int applied, enabled;
+  final String reason;
+  final Map<String, String> servers;
+}
+
+class ImportPreview extends PortalLoginStep {
   const ImportPreview({
     required this.previewId,
     required this.suggestedName,
@@ -641,6 +670,8 @@ class ImportPreview {
   });
 
   final String previewId;
+  @override
+  String get candidateId => previewId;
   final String suggestedName;
   final String sourceKind;
   final bool sourceIsHttp;
@@ -743,6 +774,7 @@ class UserPreferences {
     this.localProxyPort = defaultLocalProxyPort,
     this.autoSetSystemProxy = true,
     this.bypassLocalAddresses = true,
+    this.ipRouting = const IpRouting(),
     this.autoCheckUpdates = true,
   });
 
@@ -760,6 +792,7 @@ class UserPreferences {
   final int localProxyPort;
   final bool autoSetSystemProxy;
   final bool bypassLocalAddresses;
+  final IpRouting ipRouting;
   final bool autoCheckUpdates;
 
   UserPreferences copyWith({
@@ -777,6 +810,7 @@ class UserPreferences {
     int? localProxyPort,
     bool? autoSetSystemProxy,
     bool? bypassLocalAddresses,
+    IpRouting? ipRouting,
     bool? autoCheckUpdates,
   }) => UserPreferences(
     highContrast: highContrast ?? this.highContrast,
@@ -793,6 +827,7 @@ class UserPreferences {
     localProxyPort: localProxyPort ?? this.localProxyPort,
     autoSetSystemProxy: autoSetSystemProxy ?? this.autoSetSystemProxy,
     bypassLocalAddresses: bypassLocalAddresses ?? this.bypassLocalAddresses,
+    ipRouting: ipRouting ?? this.ipRouting,
     autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
   );
 
@@ -813,6 +848,7 @@ class UserPreferences {
     'local_proxy_port': localProxyPort,
     'auto_set_system_proxy': autoSetSystemProxy,
     'bypass_local_addresses': bypassLocalAddresses,
+    'ip_routing': ipRouting.toJson(),
     'auto_check_updates': autoCheckUpdates,
   };
 
@@ -836,6 +872,7 @@ class UserPreferences {
         (j['local_proxy_port'] as num?)?.toInt() ?? defaultLocalProxyPort,
     autoSetSystemProxy: (j['auto_set_system_proxy'] as bool?) ?? true,
     bypassLocalAddresses: (j['bypass_local_addresses'] as bool?) ?? true,
+    ipRouting: IpRouting.fromJson(j['ip_routing'] ?? const <String, dynamic>{}),
     autoCheckUpdates: (j['auto_check_updates'] as bool?) ?? true,
   );
 }
@@ -890,6 +927,7 @@ class AppSnapshot {
     this.activeRoutingMode,
     this.activeLocalProxyPort,
     this.activeBypassLocalAddresses,
+    this.activeIpRouting,
     this.cleanupRequired = false,
     this.systemProxyActive = false,
     required this.controlApiHealthy,
@@ -926,6 +964,7 @@ class AppSnapshot {
   final LocalProxyRoutingMode? activeRoutingMode;
   final int? activeLocalProxyPort;
   final bool? activeBypassLocalAddresses;
+  final IpRouting? activeIpRouting;
   final bool cleanupRequired;
   final bool systemProxyActive;
   final bool controlApiHealthy;
@@ -973,6 +1012,8 @@ class AppSnapshot {
   bool get hasPendingConfig =>
       phase == ConnectionPhase.connected &&
       (runningProfile != null ||
+          (activeIpRouting != null &&
+              activeIpRouting != preferences.ipRouting) ||
           (effectiveProxyMode == ProxyMode.localProxy &&
               (effectiveLocalProxyPort != preferences.localProxyPort ||
                   (activeBypassLocalAddresses != null &&
@@ -1046,6 +1087,7 @@ class AppSnapshot {
     activeRoutingMode: activeRoutingMode,
     activeLocalProxyPort: activeLocalProxyPort,
     activeBypassLocalAddresses: activeBypassLocalAddresses,
+    activeIpRouting: activeIpRouting,
     cleanupRequired: cleanupRequired,
     systemProxyActive: systemProxyActive,
     controlApiHealthy: controlApiHealthy,
@@ -1093,6 +1135,9 @@ class AppSnapshot {
         : null,
     activeLocalProxyPort: (j['active_local_proxy_port'] as num?)?.toInt(),
     activeBypassLocalAddresses: j['active_bypass_local_addresses'] as bool?,
+    activeIpRouting: j['active_ip_routing'] == null
+        ? null
+        : IpRouting.fromJson(j['active_ip_routing']),
     cleanupRequired: (j['cleanup_required'] as bool?) ?? false,
     systemProxyActive: (j['system_proxy_active'] as bool?) ?? false,
     controlApiHealthy: (j['control_api_healthy'] as bool?) ?? false,
