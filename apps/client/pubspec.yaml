@@ -1,7 +1,7 @@
 name: chengliu
 description: "澄流 · sing-box Windows 客户端"
 publish_to: 'none'
-version: 0.3.9+18
+version: 0.3.10+19
 
 environment:
   sdk: ^3.10.0
