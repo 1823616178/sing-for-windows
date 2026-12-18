@@ -87,7 +87,7 @@ class DesktopHost with WindowListener, TrayListener {
       minimumSize: Size(720, 560),
       center: true,
       backgroundColor: Color(0xFF080B0A),
-      title: '澄流 · sing-box 客户端',
+      title: '澄流',
       titleBarStyle: TitleBarStyle.hidden,
     );
     await windowManager.waitUntilReadyToShow(options, () async {
@@ -102,7 +102,7 @@ class DesktopHost with WindowListener, TrayListener {
       final iconPath = _resolveTrayIconPath();
       if (iconPath != null) {
         await trayManager.setIcon(iconPath);
-        await trayManager.setToolTip('澄流 · sing-box 客户端');
+        await trayManager.setToolTip('澄流');
         trayManager.addListener(this);
         _trayReady = true;
         await syncTrayMenu(controller.currentSnapshot);
@@ -177,7 +177,7 @@ class DesktopHost with WindowListener, TrayListener {
       ),
       MenuItem.checkbox(
         key: 'mode:tun',
-        label: 'TUN 虚拟网卡模式',
+        label: '全局网卡模式（TUN）',
         checked: mode == ProxyMode.tun,
         disabled: busy,
       ),

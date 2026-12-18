@@ -57,7 +57,7 @@ class PortalController extends StateNotifier<PortalState> {
   PortalController(this._backend, this._client, this._id, this._revision, {bool poll = true})
     : super(
         _id == null
-            ? const PortalState(expired: true, message: '当前未登录 SBM。')
+            ? const PortalState(expired: true, message: '当前未登录账号。')
             : const PortalState(),
       ) {
     if (_id == null) return;
@@ -120,7 +120,7 @@ class PortalController extends StateNotifier<PortalState> {
 
   bool _rotating = false;
   Future<void> rotate(String password) async {
-    if (_rotating) throw StateError('已在提交轮换');
+    if (_rotating) throw StateError('正在重置密钥，请稍候');
     _rotating = true;
     try {
       await _authenticated((id) => _backend.portalRotate(id, password));
@@ -184,7 +184,7 @@ class PortalController extends StateNotifier<PortalState> {
       final revoked = await _client.runPortalSignOut(
         () => _backend.portalLogout(_id),
       );
-      final message = revoked ? '已退出 SBM 登录' : '本机已退出。中心未确认撤销，请在门户检查登录设备。';
+      final message = revoked ? '已退出登录' : '本机已退出登录；服务器未能确认下线，建议稍后在设备列表中检查。';
       if (mounted) state = PortalState(expired: true, message: message);
       return message;
     } catch (e) {
@@ -207,7 +207,7 @@ class PortalController extends StateNotifier<PortalState> {
         state = PortalState(
           data: account,
           synced: updated,
-          message: account.accountIssue ?? '当前范围没有已生效的兼容节点，请核对授权和回执',
+          message: account.accountIssue ?? '当前没有可用节点，请联系管理员检查账号权限或节点状态',
         );
         return;
       }
@@ -231,7 +231,7 @@ class PortalController extends StateNotifier<PortalState> {
         data: expired ? null : account ?? state.data,
         synced: expired ? null : state.synced,
         expired: expired,
-        message: e is ClientError ? e.userMessage : '无法同步 SBM，请稍后重试',
+        message: e is ClientError ? e.userMessage : '暂时无法同步账号信息，请稍后重试',
       );
     }
   }

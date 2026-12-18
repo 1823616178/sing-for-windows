@@ -10,6 +10,7 @@ pub use elevation::{
     try_connect_tun_service, HelperLaunchMode, LaunchedHelper,
 };
 pub use pipe_client::HelperPipeClient;
+pub use chengliu_windows_helper::session::purge_profile_caches_in_dir;
 pub use chengliu_windows_helper::win_sec::ensure_supported_windows10;
 pub use storage::{
     EphemeralHandoffFile, ProfileRevisionRecord, ProfileStore, StoredIndex, StoredProfileRecord,

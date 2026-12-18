@@ -103,15 +103,15 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                           children: [
                             Text(
                               showNodes
-                                  ? 'SBM 授权节点'
-                                  : 'SBM · ${data?.title ?? profile.sourceHost ?? profile.name}',
+                                  ? '账号可用节点'
+                                  : '账号 · ${data?.title ?? profile.name}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: OrbitFonts.heading(context, size: 14.5),
                             ),
                             if (state.expired)
                               OrbitTag(
-                                label: signedOutManually ? '已退出' : '会话失效',
+                                label: signedOutManually ? '已退出' : '登录已过期',
                                 muted: signedOutManually,
                                 warning: !signedOutManually,
                               )
@@ -183,7 +183,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                   ? OrbitBannerTone.notice
                   : OrbitBannerTone.warning,
               message:
-                  '${state.message ?? "当前登录会话已失效。"} 本地已保存的节点配置与运行中连接不受影响，重新登录后恢复自动同步。',
+                  '${state.message ?? "当前登录已过期。"} 已保存的节点配置和当前连接不会中断，重新登录后即可继续自动同步。',
             ),
           ],
 
@@ -247,7 +247,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                             compact: true,
                             icon: LucideIcons.server,
                             label:
-                                '授权节点 ${data.readyCount}/${data.nodes.length}',
+                                '可用节点 ${data.readyCount}/${data.nodes.length}',
                             style: OrbitButtonStyle.link,
                             onPressed: () => controller.setPage(NavPage.nodes),
                           ),
@@ -313,7 +313,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                               color: t.accentPrimary,
                             ),
                             Text(
-                              '${profile.isActive && running != null ? '已保存策略（待重连）' : '分流策略'} · ${data.routingDisplayLabel}',
+                              '${profile.isActive && running != null ? '已保存分流（重连生效）' : '分流方式'} · ${data.routingDisplayLabel}',
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w500,
@@ -321,7 +321,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                               ),
                             ),
                             OrbitTag(
-                              label: data.rulesReady ? '规则集已就绪' : '规则集未就绪',
+                              label: data.rulesReady ? '分流规则可用' : '分流规则未就绪',
                               muted: data.rulesReady,
                               warning: !data.rulesReady,
                             ),
@@ -347,8 +347,8 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                       runSpacing: 6,
                       children: [
                         for (final opt in [
-                          (null, '跟随分组', true),
-                          ('cn', '中外分流', data.rulesReady),
+                          (null, '默认分流', true),
+                          ('cn', '智能分流', data.rulesReady),
                           ('global', '全局代理', true),
                           ('direct', '全局直连', true),
                         ])
@@ -375,7 +375,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                     if (!data.rulesReady) ...[
                       const SizedBox(height: 6),
                       Text(
-                        '中心尚未同步分流规则集，暂不可切换为中外分流。',
+                        '服务器尚未准备好分流规则，暂不可切换为「智能分流」。',
                         style: TextStyle(fontSize: 11.5, color: t.textMuted),
                       ),
                     ],
@@ -394,13 +394,13 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  '已生效且兼容 ${data.readyCount} / ${data.nodes.length} · ${profile.isActive ? '下方本地节点可用于切换' : '启用配置后可切换节点'}',
+                  '当前可用 ${data.readyCount} / ${data.nodes.length} · ${profile.isActive ? '在下方点击任意节点即可切换' : '启用此配置后可切换节点'}',
                   style: detail,
                 ),
                 if (data.server != null) ...[
-                  OrbitTag(label: '单服务器 · ${data.server!}', muted: true),
+                  OrbitTag(label: '仅此地区 · ${data.server!}', muted: true),
                   OrbitButton(
-                    label: '恢复全部服务器',
+                    label: '恢复全部地区',
                     compact: true,
                     onPressed: state.busy ? null : () => showPortalScopeFlow(
                       context, controller, profile, null,
@@ -413,7 +413,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
               const SizedBox(height: 8),
               OrbitBanner(
                 tone: OrbitBannerTone.warning,
-                message: '中心授权与本地节点不同，请核对发布状态和配置版本。',
+                message: '服务器上的节点列表与本机不同，建议点击「预览更新」同步最新节点。',
                 trailing: data.downloadable
                     ? OrbitButton(
                         compact: true,
@@ -494,7 +494,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                           ],
                           if (n.ready && n.serverId != data.server) ...[
                             _CompactIconAction(
-                              tooltip: '仅导入此服务器 · ${n.serverName}',
+                              tooltip: '仅使用此地区节点 · ${n.serverName}',
                               icon: LucideIcons.download,
                               onPressed: state.busy
                                   ? null
@@ -601,14 +601,14 @@ Future<void> _showRulesManifestDialog(
   final t = context.orbit;
   return showOrbitModal<void>(
     context: context,
-    title: '中心分流规则集',
+    title: '分流规则明细',
     icon: LucideIcons.listChecks,
     body: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (manifest.successAt != null) ...[
           Text(
-            '中心最近同步于 ${PortalOverview.dateText(manifest.successAt!)}',
+            '服务器最近更新于 ${PortalOverview.dateText(manifest.successAt!)}',
             style: TextStyle(fontSize: 12, color: t.textSecondary),
           ),
           const SizedBox(height: 10),
@@ -625,9 +625,8 @@ Future<void> _showRulesManifestDialog(
                   title: PortalOverview.ruleTagLabel(manifest.files[i].tag),
                   subtitle:
                       '${PortalOverview.bytes(BigInt.from(manifest.files[i].bytes))}'
-                      '${manifest.files[i].updatedAt != null ? " · 更新于 ${PortalOverview.dateText(manifest.files[i].updatedAt!)}" : ""}'
-                      '${manifest.files[i].sha256.length >= 8 ? " · ${manifest.files[i].sha256.substring(0, 8)}" : ""}',
-                  trailing: const OrbitTag(label: 'SRS', muted: true),
+                      '${manifest.files[i].updatedAt != null ? " · 更新于 ${PortalOverview.dateText(manifest.files[i].updatedAt!)}" : ""}',
+                  trailing: const OrbitTag(label: '规则', muted: true),
                 ),
             ],
           ),

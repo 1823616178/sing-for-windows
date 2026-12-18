@@ -182,28 +182,28 @@ void main() {
           .descendant(of: find.byType(Dialog), matching: find.byTooltip('关闭'))
           .last,
     );
-    await tap('账号活动');
-    expect(find.text('轮换代理凭据'), findsOneWidget);
+    await tap('账号记录');
+    expect(find.text('重置节点密钥'), findsOneWidget);
     expect(find.textContaining('每 30 秒刷新'), findsOneWidget);
     await close();
-    await tap('轮换凭据');
+    await tap('重置密钥');
     final field = find.descendant(
       of: find.byType(Dialog),
       matching: find.byType(TextField),
     );
-    await tap('轮换全部代理凭据');
+    await tap('重置全部节点密钥');
     expect(b.rotations, 0);
     expect(t.widget<TextField>(field).obscureText, isTrue);
     await t.enterText(field, 'test-password');
-    await tap('轮换全部代理凭据');
+    await tap('重置全部节点密钥');
     await tap('取消');
     expect(b.rotations, 0);
     expect(t.widget<TextField>(field).controller!.text, isEmpty);
     await t.enterText(field, 'test-password');
-    await tap('轮换全部代理凭据');
-    await tap('确认轮换');
+    await tap('重置全部节点密钥');
+    await tap('确认重置');
     expect(b.rotations, 1);
-    expect(find.textContaining('已提交轮换'), findsOneWidget);
+    expect(find.textContaining('已提交密钥重置'), findsOneWidget);
     await close();
     await t.pump(const Duration(seconds: 35));
     expect(b.rotations, 1);
@@ -223,9 +223,9 @@ void main() {
     expect(find.text('香港 03'), findsOneWidget);
     c.setPage(NavPage.nodes);
     await t.pumpAndSettle();
-    expect(find.textContaining('中心推荐 ·'), findsOneWidget);
-    await press(t, find.byTooltip('仅导入此服务器 · 香港中心'));
-    expect(find.textContaining('单服务器配置 · hk'), findsOneWidget);
+    expect(find.textContaining('推荐线路 ·'), findsOneWidget);
+    await press(t, find.byTooltip('仅使用此地区节点 · 香港中心'));
+    expect(find.textContaining('仅使用此地区节点 · hk'), findsOneWidget);
     expect(b.requestedServer, 'hk');
     expect(find.text('更新预览'), findsOneWidget);
     expect(find.text('密码'), findsNothing);
@@ -315,9 +315,11 @@ void main() {
     (t) async {
       final b = FakeClientBackend(initial: AppSnapshot.empty());
       await start(t, b);
-      expect(find.text('SBM 用户门户'), findsOneWidget);
-      expect(find.text('本地启动诊断'), findsOneWidget);
+      expect(find.text('账号登录'), findsOneWidget);
+      expect(find.text('本机故障记录'), findsOneWidget);
       expect(find.text('登录并获取配置'), findsOneWidget);
+      expect(find.text('中心地址'), findsNothing);
+      expect(find.byType(Scrollbar), findsAtLeastNWidgets(1));
       expect(find.text('实时流量'), findsNothing);
       expect(find.text('节点列表'), findsNothing);
       // Switch to register mode via segmented control
@@ -326,7 +328,15 @@ void main() {
       // Toggle password visibility
       await press(t, find.byTooltip('显示密码').first);
       expect(find.byTooltip('隐藏密码'), findsOneWidget);
-      // Responsive narrow & large text check on welcome view
+      // Responsive short desktop & narrow large text check on welcome view (with Scrollbar)
+      for (final size in [const Size(1080, 420), const Size(390, 480)]) {
+        t.view.physicalSize = size;
+        await t.pumpAndSettle();
+        expect(find.byType(Scrollbar), findsAtLeastNWidgets(1));
+        await t.drag(find.byType(SingleChildScrollView).first, const Offset(0, -180));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+      }
       t.view.physicalSize = const Size(390, 844);
       t.platformDispatcher.textScaleFactorTestValue = 1.5;
       addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
@@ -340,7 +350,7 @@ void main() {
       final c = await start(t, FakeClientBackend());
       c.setPage(NavPage.logs);
       await t.pumpAndSettle();
-      expect(find.text('启动诊断 · 本机保存'), findsOneWidget);
+      expect(find.text('故障记录 · 仅存本机'), findsOneWidget);
       expect(find.text('规则来源含 HTTP，已确认本次快照'), findsOneWidget);
       await t.enterText(find.byType(TextField).last, 'HTTP');
       await t.pumpAndSettle();
@@ -384,7 +394,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('最新运行事件'), findsOneWidget);
       expect(find.text('启动失败记录 16'), findsNothing);
-      await press(t, find.text('启动诊断'));
+      await press(t, find.text('故障记录'));
       expect(find.text('最新运行事件'), findsNothing);
       expect(find.text('2026-12-15'), findsOneWidget);
       await t.enterText(find.byType(TextField).last, '2026-12-16');
@@ -402,18 +412,18 @@ void main() {
       addTearDown(
         () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
       );
-      await press(t, find.text('复制诊断'));
+      await press(t, find.text('复制故障记录'));
       expect(copied, '2026-12-16 09:10:11 [ERROR]\n启动失败记录 16');
       await press(t, find.byTooltip('清除日志筛选'));
       await press(t, find.text('暂停滚动'));
       await press(t, find.text('清空全部日志'));
-      expect(find.textContaining('无法删除本机启动诊断'), findsOneWidget);
+      expect(find.textContaining('故障记录文件被占用'), findsOneWidget);
       expect(find.text('启动失败记录 16'), findsOneWidget);
       expect(find.text('继续滚动'), findsOneWidget);
       backend.locked = false;
       await press(t, find.text('清空全部日志'));
-      expect(find.text('已清空运行日志和本机启动诊断'), findsOneWidget);
-      expect(find.text('暂无启动失败记录'), findsOneWidget);
+      expect(find.text('已清空运行日志和故障记录'), findsOneWidget);
+      expect(find.text('暂无启动故障记录'), findsOneWidget);
       expect(find.text('暂停滚动'), findsOneWidget);
       expect(c.currentSnapshot.logs, isEmpty);
       expect(c.currentSnapshot.startupDiagnostics, isEmpty);
@@ -438,7 +448,7 @@ void main() {
       await t.enterText(find.byType(TextField).last, 'HTTP');
       await t.pumpAndSettle();
       await press(t, find.text('导出日志'));
-      expect(find.text('导出脱敏日志'), findsOneWidget);
+      expect(find.text('导出安全日志'), findsOneWidget);
       expect(find.text(await backend.exportSanitizedLogs()), findsOneWidget);
       await press(t, find.text('取消'));
       expect(calls, 0);
@@ -498,7 +508,7 @@ void main() {
     await start(t, FakeClientBackend());
     await press(t, find.text('添加配置').first);
 
-    for (final label in ['登录 SBM 获取配置', '从本地 JSON 文件导入', '从 URL 导入']) {
+    for (final label in ['登录账号获取配置', '从本地 JSON 文件导入', '从订阅链接导入']) {
       final inkWell = t.widget<InkWell>(
         find
             .ancestor(of: find.text(label), matching: find.byType(InkWell))
@@ -551,7 +561,7 @@ void main() {
       capabilities: const PlatformCapabilities(tunServiceInstalled: true),
     );
     await start(t, FakeClientBackend(initial: withService));
-    expect(find.text('按需服务免 UAC'), findsOneWidget);
+    expect(find.text('已免弹窗授权'), findsOneWidget);
     await press(t, find.text('查看详情').first);
     expect(find.textContaining('无需弹窗授权'), findsOneWidget);
     expect(find.text('授权并检查'), findsNothing);

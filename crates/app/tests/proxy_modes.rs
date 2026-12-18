@@ -160,7 +160,7 @@ async fn tun_network_change_degrades_and_recovers_live_session() {
         .get_snapshot()
         .logs
         .iter()
-        .any(|entry| entry.message.contains("TUN 网卡、路由或 DNS")));
+        .any(|entry| entry.message.contains("全局网卡（TUN）、路由或 DNS")));
     *rt.force_network_unhealthy.lock().unwrap() = false;
     wait_connected(&svc).await;
     svc.disconnect(None).await.unwrap();

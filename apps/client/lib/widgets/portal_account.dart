@@ -52,8 +52,8 @@ Future<String?> confirmPortalLogout(
 ) async {
   final ok = await _confirm(
     context,
-    '退出 SBM 登录？',
-    '将断开当前代理，恢复网络设置，删除「$profileName」所属账号在本机的配置、节点快照、登录令牌和缓存，并请求中心撤销会话。单独导入的本地文件和 URL 订阅会保留。',
+    '退出登录？',
+    '退出后将断开当前代理并恢复网络，同时清除本机保存的「$profileName」账号配置、节点与登录状态。你自己手动导入的本地配置文件和订阅链接会保留。',
     '确认退出',
   );
   if (!ok) return null;
@@ -123,7 +123,7 @@ class _PortalActionsState extends State<PortalActions> {
                     style: OrbitButtonStyle.link,
                     compact: true,
                     onPressed: () => open(
-                      '中心公告',
+                      '系统公告',
                       LucideIcons.megaphone,
                       SelectableText(
                         announcement,
@@ -202,20 +202,20 @@ class _PortalActionsState extends State<PortalActions> {
                 ),
               ),
               OrbitButton(
-                label: '账号活动',
+                label: '账号记录',
                 icon: LucideIcons.history,
                 compact: true,
                 onPressed: () =>
-                    open('账号活动', LucideIcons.history, _Activity(controller)),
+                    open('账号记录', LucideIcons.history, _Activity(controller)),
               ),
               OrbitButton(
-                label: '轮换凭据',
+                label: '重置密钥',
                 icon: LucideIcons.keyRound,
                 compact: true,
                 onPressed: busy
                     ? null
                     : () => open(
-                        '轮换代理凭据',
+                        '重置节点密钥',
                         LucideIcons.keyRound,
                         _Rotate(controller),
                       ),
@@ -289,9 +289,9 @@ class _DevicesState extends State<_Devices> {
   Future<void> _revoke(PortalDevice device) async {
     final ok = await _confirm(
       context,
-      '撤销设备登录？',
-      '「${device.name}」的这次登录将失效。设备上已经下载的配置仍然保留。',
-      '确认撤销',
+      '让此设备下线？',
+      '确认后「${device.name}」将被退出登录（该设备上已保存的本地文件不受影响）。',
+      '确认下线',
     );
     if (!mounted || !ok) return;
     setState(() {
@@ -318,7 +318,7 @@ class _DevicesState extends State<_Devices> {
           children: [
             Expanded(
               child: Text(
-                '每次登录对应一个独立会话',
+                '每台登录过的设备会显示为一条记录',
                 style: TextStyle(fontSize: 12, color: t.textSecondary),
               ),
             ),
@@ -365,9 +365,9 @@ class _DevicesState extends State<_Devices> {
                     subtitle:
                         '登录 ${PortalOverview.dateText(d.last)}\n过期 ${PortalOverview.dateText(d.expires)}',
                     trailing: d.current
-                        ? const OrbitTag(label: '当前会话')
+                        ? const OrbitTag(label: '当前设备')
                         : OrbitButton(
-                            label: '撤销',
+                            label: '下线',
                             style: OrbitButtonStyle.danger,
                             compact: true,
                             onPressed: _busy ? null : () => _revoke(d),
@@ -475,7 +475,7 @@ class _HistoryState extends State<_History> {
                 if (h.partial) ...[
                   const SizedBox(height: 6),
                   Text(
-                    '部分日期超出中心保留范围',
+                    '较早的日期已超出服务器保留时间',
                     style: detail.copyWith(color: t.warning),
                   ),
                 ],
@@ -483,7 +483,7 @@ class _HistoryState extends State<_History> {
                 _DayChart(key: ValueKey(h), history: h),
                 if (h.servers.isNotEmpty) ...[
                   const SizedBox(height: 16),
-                  Text('按服务器统计', style: OrbitFonts.heading(ctx, size: 14)),
+                  Text('按地区统计', style: OrbitFonts.heading(ctx, size: 14)),
                   const SizedBox(height: 6),
                   for (final (i, s) in h.servers.indexed)
                     OrbitRowLine(

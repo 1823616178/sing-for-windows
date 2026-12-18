@@ -135,7 +135,7 @@ fn cleanup_error() -> RecoveryItem {
     RecoveryItem {
         category: "ipc".into(),
         identifier: "cleanup".into(),
-        description: "未能确认助手清理结果，请重新检查网络恢复".into(),
+        description: "未能确认后台助手的清理结果，请重新检查网络设置".into(),
         owned_by_session: true,
         modified_externally: false,
     }
@@ -146,14 +146,14 @@ fn fallback_cleanup_item(mode: ProxyMode) -> RecoveryItem {
         ProxyMode::Tun => RecoveryItem {
             category: "tun_ledger".into(),
             identifier: "cleanup".into(),
-            description: "未能确认 TUN 会话与网络清理结果，请检查虚拟网卡、路由与 DNS 恢复".into(),
+            description: "未能确认全局网卡（TUN）是否已清理干净，请检查虚拟网卡、路由和 DNS 设置".into(),
             owned_by_session: true,
             modified_externally: false,
         },
         ProxyMode::LocalProxy => RecoveryItem {
             category: "system_proxy".into(),
             identifier: "cleanup".into(),
-            description: "未能确认本地代理会话清理结果，请重新检查 Windows 系统代理状态".into(),
+            description: "未能确认本地代理是否已关闭干净，请重新检查 Windows 系统代理设置".into(),
             owned_by_session: true,
             modified_externally: false,
         },
@@ -164,7 +164,7 @@ fn lifecycle_busy() -> AppError {
     AppError::new(
         ErrorCode::Busy,
         ErrorStage::Recovery,
-        "会话正在运行或清理，请稍后重试",
+        "当前正在连接或清理网络中，请稍候再试",
     )
     .retryable(true)
 }
@@ -283,7 +283,7 @@ impl AppService {
             portal_auth: Default::default(),
             startup_failures: Mutex::new(failures),
         });
-        svc.push_log(LogLevel::Info, "客户端已初始化，本机状态已加载");
+        svc.push_log(LogLevel::Info, "澄流已启动，本地配置与状态已加载");
         Ok(svc)
     }
 
@@ -302,6 +302,7 @@ mod monitor;
 mod portal;
 mod preview;
 mod profiles;
+mod reset;
 mod rules;
 mod session;
 mod update;

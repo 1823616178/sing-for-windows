@@ -65,7 +65,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              '登录 SBM 同步授权节点，或导入包含 selector 选择组的 sing-box JSON 后，节点将按组顺序显示在此处。',
+              '登录账号即可同步可用节点，也可以导入本地配置文件或订阅链接。',
               style: TextStyle(
                 fontSize: 13,
                 height: 1.5,
@@ -78,7 +78,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
               runSpacing: 8,
               children: [
                 OrbitButton(
-                  label: '登录 SBM 获取配置',
+                  label: '登录账号获取配置',
                   icon: LucideIcons.userRound,
                   style: OrbitButtonStyle.primary,
                   onPressed: () => showPortalImportFlow(context, controller),
@@ -160,8 +160,8 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                       const SizedBox(width: 6),
                       Tooltip(
                         message: enabled
-                            ? '点击测速将通过各节点访问 www.gstatic.com/generate_204。优选会自动切到最低延迟节点，可能中断现有连接。'
-                            : '建立连接后可手动测试节点延迟与优选。默认不做后台自动测速。',
+                            ? '点击测速会检测每个节点的响应速度；点「测速并优选」会自动切到最快的节点（可能短暂断网）。'
+                            : '连接成功后即可测速并自动选择最快节点，软件不会在后台偷偷测速。',
                         child: Icon(
                           LucideIcons.info,
                           size: 14,
@@ -238,7 +238,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
               ] else if (!enabled) ...[
                 const SizedBox(height: 6),
                 Text(
-                  '建立隧道连接后可手动测速并优选，默认不做后台探测。',
+                  '连接成功后即可一键测速并自动优选最快节点。',
                   style: TextStyle(color: t.textMuted, fontSize: 11.5),
                 ),
               ],
@@ -303,7 +303,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
         ),
         const SizedBox(height: 14),
         Text(
-          connected ? '切换节点可能中断现有连接，切换结果以内核回读为准。' : '选择的节点将在下次连接时作为首选节点生效。',
+          connected ? '切换节点时，正在进行的下载或通话可能会短暂中断。' : '点选的节点会设为首选，下次连接时自动使用。',
           style: TextStyle(fontSize: 12, color: t.textMuted),
         ),
       ],
@@ -447,7 +447,7 @@ class _NodeCardState extends State<_NodeCard> {
                             TextSpan(
                               children: [
                                 TextSpan(
-                                  text: '中心推荐 · ',
+                                  text: '推荐线路 · ',
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,

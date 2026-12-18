@@ -358,9 +358,24 @@ ThemeData buildOrbitTheme({required bool highContrast}) {
       ),
     ),
     scrollbarTheme: ScrollbarThemeData(
-      thumbColor: WidgetStatePropertyAll(tokens.scrollbar),
-      thickness: const WidgetStatePropertyAll(6),
-      radius: const Radius.circular(3),
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.dragged)) {
+          return tokens.accentPrimary;
+        }
+        if (states.contains(WidgetState.hovered)) {
+          return tokens.accentPrimary.withValues(alpha: 0.72);
+        }
+        return tokens.scrollbar;
+      }),
+      thickness: WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.hovered) ||
+            states.contains(WidgetState.dragged)) {
+          return 8;
+        }
+        return 6;
+      }),
+      radius: const Radius.circular(4),
+      interactive: true,
     ),
     tooltipTheme: TooltipThemeData(
       waitDuration: const Duration(milliseconds: 280),

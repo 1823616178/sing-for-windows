@@ -488,6 +488,12 @@ pub async fn clear_logs() -> Result<String, String> {
     serialize_ok(&svc.clear_logs().map_err(serialize_err)?)
 }
 
+pub async fn clear_all_data(clear_core: bool) -> Result<String, String> {
+    let svc = get_service()?;
+    let result = svc.clear_all_data(clear_core).await.map_err(serialize_err)?;
+    serialize_ok(&result)
+}
+
 pub async fn export_sanitized_logs() -> Result<String, String> {
     let svc = get_service()?;
     Ok(svc.export_sanitized_logs())

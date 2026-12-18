@@ -111,11 +111,11 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
     ConnectionPhase.awaitingElevation ||
     ConnectionPhase.starting => '取消',
     ConnectionPhase.disconnecting => '正在断开…',
-    ConnectionPhase.missingCore => '安装内核',
+    ConnectionPhase.missingCore => '安装核心',
     ConnectionPhase.missingProfile => '添加配置',
     ConnectionPhase.profileNeedsReview => '查看详情',
     ConnectionPhase.failed => '重试连接',
-    ConnectionPhase.recoveryPending => '恢复诊断',
+    ConnectionPhase.recoveryPending => '检查网络',
     ConnectionPhase.disconnected => '连接',
   };
 
@@ -140,7 +140,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
       return;
     }
     if (snap.phase == ConnectionPhase.controlApiLost) {
-      ctrl.showToast('控制接口失联，请先重新同步或断开');
+      ctrl.showToast('连接状态异常，请先点击「重新同步」或「断开连接」');
       return;
     }
     await selectWithConsent(context, ctrl, node);
@@ -164,6 +164,10 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
     ref.listen(clientControllerProvider.select((s) => s.snapshot.portalProfileId),
         (previous, next) {
       if (previous != null && next == null) _searchCtrl.clear();
+    });
+    ref.listen(clientControllerProvider.select((s) => s.searchQuery),
+        (_, next) {
+      if (next.isEmpty && _searchCtrl.text.isNotEmpty) _searchCtrl.clear();
     });
     // Keep the current account in sync even while other pages are open.
     final portalState = ref.watch(
@@ -604,8 +608,8 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
         OrbitButton(
           label: previous.mode == ProxyMode.tun
               ? (ctrl.currentSnapshot.capabilities.tunServiceInstalled
-                    ? '恢复 TUN'
-                    : '授权并恢复 TUN')
+                    ? '恢复全局网卡'
+                    : '授权并恢复全局网卡')
               : '恢复原模式',
           icon: previous.mode == ProxyMode.tun ? LucideIcons.shield : null,
           compact: true,
@@ -617,9 +621,9 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
     final banner = OrbitBanner(
       message: previous.mode == ProxyMode.tun
           ? (ctrl.currentSnapshot.capabilities.tunServiceInstalled
-                ? '切换未完成。可通过已安装的按需 TUN 服务重新连接。'
-                : '切换未完成。恢复 TUN 时，澄流助手将申请管理员权限设置虚拟网卡和路由。')
-          : '切换未完成。可用${previous.mode.label}重新连接。',
+                ? '模式切换未完成，可点击按钮通过后台服务重新开启全局网卡（TUN）。'
+                : '模式切换未完成。点击恢复时将申请管理员授权重新开启全局网卡（TUN）。')
+          : '模式切换未完成，可点击按钮以${previous.mode.label}重新连接。',
       trailing: narrow ? null : actions,
     );
     if (!narrow) return banner;

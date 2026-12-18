@@ -211,7 +211,7 @@ fn spawn_direct_helper(
         AppError::new(
             ErrorCode::ElevationFailed,
             ErrorStage::Privilege,
-            "无法启动本地助手进程",
+            "无法启动后台助手程序，请确认安装包完整或安全软件未拦截",
         )
     })
 }
@@ -220,7 +220,7 @@ fn integrity_error() -> AppError {
     AppError::new(
         ErrorCode::CoreIntegrityFailed,
         ErrorStage::Privilege,
-        "澄流助手与当前客户端不匹配，请从官方安装包重新安装。",
+        "后台助手程序版本不匹配，请重新下载安装澄流。",
     )
 }
 
@@ -265,7 +265,7 @@ fn ensure_helper_exists(path: &Path) -> Result<(), AppError> {
         return Err(AppError::new(
             ErrorCode::ElevationFailed,
             ErrorStage::Privilege,
-            "未找到受信任的 chengliu-helper.exe 助手程序，请重新构建或安装应用",
+            "安装目录中缺少后台助手程序（chengliu-helper.exe），请重新安装澄流",
         ));
     }
     Ok(())
@@ -297,14 +297,14 @@ fn spawn_uac_elevated(exe: &Path, params: &str) -> Result<u32, AppError> {
                 return Err(AppError::new(
                     ErrorCode::ElevationDenied,
                     ErrorStage::Privilege,
-                    "已取消管理员授权，本次操作已停止。",
+                    "已取消管理员授权，本次连接已停止。",
                 )
                 .retryable(true));
             }
             return Err(AppError::new(
                 ErrorCode::ElevationFailed,
                 ErrorStage::Privilege,
-                "无法以管理员权限启动澄流助手，请检查 Windows 权限设置。",
+                "无法获取管理员权限启动后台助手，请检查 Windows 权限设置或安全软件拦截。",
             )
             .retryable(true));
         }

@@ -52,8 +52,8 @@ class OverviewPage extends StatelessWidget {
         if (snap.phase == ConnectionPhase.recoveryPending) ...[
           OrbitBanner(
             tone: OrbitBannerTone.warning,
-            title: '恢复待确认',
-            message: '检测到网络设置变化，请核对受影响的网卡。',
+            title: '网络设置待恢复',
+            message: '上次异常退出后，代理或虚拟网卡设置可能未还原，请点击检查并修复。',
             trailing: Wrap(
               spacing: 8,
               children: [
@@ -68,7 +68,7 @@ class OverviewPage extends StatelessWidget {
                 ),
                 OrbitButton(
                   label: needsTunRecovery(snap.recoveryItems)
-                      ? '检查 TUN 残留…'
+                      ? '检查网络残留'
                       : '重新检查',
                   compact: true,
                   style: OrbitButtonStyle.primary,
@@ -81,8 +81,8 @@ class OverviewPage extends StatelessWidget {
         ] else if (snap.phase == ConnectionPhase.controlApiLost) ...[
           OrbitBanner(
             tone: OrbitBannerTone.warning,
-            title: '控制接口失联',
-            message: '已暂停显示速率和节点切换，可重新同步或经助手安全断开。',
+            title: '连接状态异常',
+            message: '暂时无法刷新网速和切换节点，请点击「重新同步」或直接「断开连接」。',
             trailing: OrbitButton(
               label: '重新同步',
               compact: true,
@@ -95,11 +95,11 @@ class OverviewPage extends StatelessWidget {
           OrbitBanner(
             tone: OrbitBannerTone.notice,
             title: snap.runningProfile == null
-                ? '本地代理设置待应用'
-                : '正在使用 v${snap.runningProfile!.revision}，已保存 v${snap.savedProfile?.revision}',
+                ? '代理设置已修改，重连后生效'
+                : '当前使用第 ${snap.runningProfile!.revision} 版，已保存第 ${snap.savedProfile?.revision} 版',
             message: snap.needsTunConsent
-                ? '重连会短暂断网，Windows 可能要求管理员授权。确认前保留当前连接。'
-                : '${controller.configApplyNotice}。重连会短暂中断网络。',
+                ? '点击重连会短暂断网，Windows 会弹出管理员授权确认；确认前原连接保持不变。'
+                : '${controller.configApplyNotice}，重连期间会短暂断网几秒。',
             trailing: OrbitButton(
               label: snap.needsTunConsent ? '授权并重连' : '立即重连',
               compact: true,
@@ -112,9 +112,9 @@ class OverviewPage extends StatelessWidget {
             tone: OrbitBannerTone.warning,
             message: snap.effectiveProxyMode == ProxyMode.tun
                 ? (snap.capabilities.tunServiceInstalled
-                      ? '内核异常退出，网络已清理。${uiState.reconnectSeconds} 秒后将通过按需 TUN 服务尝试重新连接一次。'
-                      : '内核异常退出，${uiState.reconnectSeconds} 秒后将提示确认 TUN 重连，需要管理员权限。')
-                : '内核异常退出，网络已清理。${uiState.reconnectSeconds} 秒后将尝试重新连接一次。',
+                      ? '代理意外断开，网络已还原。${uiState.reconnectSeconds} 秒后将自动尝试重连一次。'
+                      : '代理意外断开，${uiState.reconnectSeconds} 秒后将弹出管理员授权提示以便重连。')
+                : '代理意外断开，网络已还原。${uiState.reconnectSeconds} 秒后将自动尝试重连一次。',
             trailing: OrbitButton(
               label: '取消重连',
               compact: true,
@@ -141,9 +141,9 @@ class OverviewPage extends StatelessWidget {
         if (!snap.core.verified && snap.capabilities.canInstallCore) ...[
           OrbitBanner(
             tone: OrbitBannerTone.warning,
-            title: '尚未准备 sing-box 内核',
+            title: '尚未安装代理核心（sing-box）',
             message:
-                '首版使用官方校验版 v${snap.core.targetVersion} (${snap.core.targetArch})。准备内核前仍可预览和导入配置。',
+                '连接前需先安装代理核心 v${snap.core.targetVersion}；安装前你仍可先登录账号或导入配置。',
             trailing: OrbitButton(
               label: '前往设置安装',
               compact: true,
@@ -167,14 +167,14 @@ class OverviewPage extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '配置已保存，尚未设为当前活动配置',
+                        '配置已保存，但还未设为当前使用',
                         style: OrbitFonts.heading(context, size: 14),
                       ),
                       const SizedBox(height: 3),
                       Text(
                         snap.core.verified
-                            ? '请前往配置管理启用已保存的 SBM 配置，随后即可建立连接。'
-                            : '请先在设置安装官方内核，再前往配置管理完成检查并启用。',
+                            ? '请前往配置管理启用已保存的账号配置，之后即可连接。'
+                            : '请先到设置页一键安装代理核心，再启用配置即可连接。',
                         style: TextStyle(fontSize: 12, color: t.textSecondary),
                       ),
                     ],
@@ -203,7 +203,7 @@ class OverviewPage extends StatelessWidget {
                     const OrbitIconTile(icon: LucideIcons.fileText, lit: true),
                     const SizedBox(width: 10),
                     Text(
-                      snap.profiles.isEmpty ? '还没有配置' : '尚未选用活动配置',
+                      snap.profiles.isEmpty ? '还没有配置' : '尚未选择要使用的配置',
                       style: OrbitFonts.heading(context, size: 15),
                     ),
                   ],
@@ -211,8 +211,8 @@ class OverviewPage extends StatelessWidget {
                 const SizedBox(height: 8),
                 Text(
                   snap.profiles.isEmpty
-                      ? '登录 SBM 获取已分配的节点，或导入本地文件和订阅链接。'
-                      : '本地已保存 ${snap.profiles.length} 份配置，请选择一份设为当前配置或导入新配置。',
+                      ? '登录账号即可同步可用节点，也可以导入本地配置文件或订阅链接。'
+                      : '本机已保存 ${snap.profiles.length} 份配置，请选择一份设为当前使用，或添加新配置。',
                   style: TextStyle(fontSize: 13, color: t.textSecondary),
                 ),
                 const SizedBox(height: 14),
@@ -229,7 +229,7 @@ class OverviewPage extends StatelessWidget {
                       )
                     else
                       OrbitButton(
-                        label: '登录 SBM 获取配置',
+                        label: '登录账号获取配置',
                         icon: LucideIcons.userRound,
                         style: OrbitButtonStyle.primary,
                         onPressed: () =>
@@ -380,9 +380,9 @@ class OverviewPage extends StatelessWidget {
                 child: Text(
                   connected
                       ? (snap.effectiveProxyMode == ProxyMode.localProxy
-                            ? '本地代理已就绪 (:${snap.effectiveLocalProxyPort}) · ${snap.reachability.label}'
-                            : '本机隧道已就绪 · ${snap.reachability.label}')
-                      : '未建立连接',
+                            ? '本地代理已连接 (:${snap.effectiveLocalProxyPort}) · ${snap.reachability.label}'
+                            : '全局网卡已连接 · ${snap.reachability.label}')
+                      : '未连接',
                   style: TextStyle(fontSize: 12, color: t.textSecondary),
                 ),
               ),
@@ -448,7 +448,7 @@ class _ProxyModeCard extends StatelessWidget {
                   ),
                   OrbitSegmentOption(
                     value: ProxyMode.tun,
-                    label: 'TUN 虚拟网卡',
+                    label: '全局网卡（TUN）',
                     icon: LucideIcons.shield,
                   ),
                 ],
@@ -500,18 +500,18 @@ class _ProxyModeCard extends StatelessWidget {
                   muted: !connected,
                 ),
                 OrbitTag(
-                  label: profile.autoRoute ? '自动路由' : '手动路由',
+                  label: profile.autoRoute ? '自动接管流量' : '手动路由',
                   muted: true,
                 ),
                 OrbitTag(
-                  label: profile.strictRoute ? '严格路由开' : '严格路由关',
+                  label: profile.strictRoute ? '严格防泄漏开' : '严格防泄漏关',
                   warning: !profile.strictRoute,
                   muted: profile.strictRoute,
                 ),
                 if (snap.capabilities.tunServiceInstalled)
                   OrbitTag(
                     icon: LucideIcons.shieldCheck,
-                    label: '按需服务免 UAC',
+                    label: '已免弹窗授权',
                     muted: !connected,
                   ),
               ],

@@ -35,7 +35,7 @@ impl AppService {
 
     pub async fn portal_profile(&self, id: &str, display: &str) -> Result<account::Ack, AppError> {
         if display.trim().chars().count() > 64 {
-            return Err(error("昵称最多 64 个字符"));
+            return Err(error("昵称最多 64 个字"));
         }
         let (portal, session, _) = self.portal_context(id).await?;
         let req = portal
@@ -59,7 +59,7 @@ impl AppService {
             || new.contains(['\0', '\n', '\r'])
         {
             return Err(error(
-                "填写原密码，新密码至少 9 个字符，最多 72 个 UTF-8 字节",
+                "请输入原密码；新密码需至少 9 位，且不超过 72 字节（中文约 24 个字）",
             ));
         }
         let (portal, session, _) = self.portal_context(id).await?;
@@ -111,7 +111,7 @@ impl AppService {
                 }
                 portal.client.post(url).json(&body)
             }
-            _ => return Err(error("请检查订阅有效期与访问次数")),
+            _ => return Err(error("请检查订阅链接的有效期（1–365 天）与最大访问次数")),
         };
         let response = req
             .bearer_auth(&session.access_token)
@@ -119,7 +119,7 @@ impl AppService {
             .await
             .map_err(network)?;
         if response.status() == StatusCode::SERVICE_UNAVAILABLE {
-            return Err(error("订阅服务不可用，请检查中心是否已启用 FTP"));
+            return Err(error("服务器暂未开启订阅链接功能，请联系管理员"));
         }
         let link: Link = serde_json::from_slice(&portal.read(&session, response).await?)
             .map_err(|_| invalid_response())?;
@@ -130,7 +130,7 @@ impl AppService {
         // Return the secret only on explicit copy, never in a snapshot or diagnostics.
         if operation == "copy" {
             if !link.active {
-                return Err(error("订阅链接已失效，请刷新"));
+                return Err(error("订阅链接已失效，请刷新后再试"));
             }
             let raw = link.sub_url.ok_or_else(invalid_response)?;
             let url = Url::parse(&raw).map_err(|_| invalid_response())?;
@@ -157,7 +157,7 @@ impl AppService {
 
     pub async fn portal_statistics(&self, id: &str, days: u32) -> Result<Value, AppError> {
         if !matches!(days, 7 | 30) {
-            return Err(error("仅支持 7 天或 30 天"));
+            return Err(error("只支持查看最近 7 天或 30 天的统计"));
         }
         let (portal, session, _) = self.portal_context(id).await?;
         let now = Utc::now().timestamp();

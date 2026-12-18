@@ -26,7 +26,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::ValidationFailed,
                 ErrorStage::Import,
-                "配置名称不能为空",
+                "配置名称不能为空，请输入名称",
             ));
         }
 
@@ -35,7 +35,7 @@ impl AppService {
             AppError::new(
                 ErrorCode::RuleSetConsentStale,
                 ErrorStage::Import,
-                "候选快照已过期，请重新准备规则并检查",
+                "配置检查结果已过期，请重新预览并检查",
             )
         })?;
 
@@ -60,7 +60,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::OperationCancelled,
                     ErrorStage::Import,
-                    "同步已取消",
+                    "自动同步已取消",
                 ));
             }
             let existing = index
@@ -71,7 +71,7 @@ impl AppService {
                     AppError::new(
                         ErrorCode::ProfileNotFound,
                         ErrorStage::Import,
-                        "目标配置已不存在",
+                        "要更新的配置已不存在",
                     )
                 })?;
             if staged.source_kind == ProfileSourceKind::SbmPortal
@@ -87,7 +87,7 @@ impl AppService {
                     return Err(AppError::new(
                         ErrorCode::RevisionConflict,
                         ErrorStage::Import,
-                        "配置版本已发生变更，请重新预览后再提交",
+                        "配置刚刚已被修改，请重新预览后再保存",
                     ));
                 }
             }
@@ -208,7 +208,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::ValidationFailed,
                 ErrorStage::Import,
-                "配置名称不能为空",
+                "配置名称不能为空，请输入名称",
             ));
         }
 
@@ -218,7 +218,7 @@ impl AppService {
             AppError::new(
                 ErrorCode::RuleSetConsentStale,
                 ErrorStage::Import,
-                "预览记录已过期",
+                "配置预览已过期，请重新导入",
             )
         })?;
 
@@ -228,7 +228,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::ValidationFailed,
                 ErrorStage::Import,
-                "SBM 更新无法另存为新的登录配置",
+                "账号配置的更新不能另存为新配置，请直接覆盖更新",
             ));
         }
         self.check_login_candidate(&inner, &preview.source_secret)?;
@@ -274,7 +274,7 @@ impl AppService {
 
         self.push_log(
             LogLevel::Warn,
-            "已仅保存配置（未启用，需先修复白名单或检查项）",
+            "配置已仅保存（暂未启用，存在未通过的安全或格式检查项）",
         );
         self.emit_snapshot();
         Ok(summary)
@@ -290,7 +290,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::ValidationFailed,
                 ErrorStage::Import,
-                "配置名称不能为空",
+                "配置名称不能为空，请输入名称",
             ));
         }
         let mut inner = self.inner.lock().unwrap();
@@ -298,7 +298,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::ProfileNotFound,
                 ErrorStage::Storage,
-                "配置不可读取",
+                "配置不可读取，可能文件已损坏",
             ));
         }
         let mut index = inner.index.clone();
@@ -310,7 +310,7 @@ impl AppService {
                 AppError::new(
                     ErrorCode::ProfileNotFound,
                     ErrorStage::Import,
-                    "未找到指定配置",
+                    "未找到这份配置",
                 )
             })?;
         rec.name = trimmed;
@@ -360,7 +360,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::WhitelistBlocked,
                     ErrorStage::Check,
-                    "仅已完成规则快照和内核检查的配置可设为当前",
+                    "请先对这份配置完成规则下载和可用性检查，再设为当前配置",
                 ));
             }
             if inner.coordinator.state().active_operation_id.is_some()
@@ -376,7 +376,7 @@ impl AppService {
                     return Err(AppError::new(
                         ErrorCode::Busy,
                         ErrorStage::Disconnect,
-                        "当前处于连接状态，确认“断开并应用”后才能切换活动配置",
+                        "当前正在连接中，需要先断开连接才能切换其他配置",
                     ));
                 }
                 inner.coordinator.state().active_session_id.clone()
@@ -404,7 +404,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::RevisionConflict,
                     ErrorStage::Import,
-                    "目标配置已变化，请重新选择",
+                    "目标配置已被修改，请重新选择",
                 ));
             }
             let mut index = inner.index.clone();
@@ -413,7 +413,7 @@ impl AppService {
             inner.index = index;
             recompute_prerequisites(&mut inner);
         }
-        self.push_log(LogLevel::Info, "已切换当前活动配置");
+        self.push_log(LogLevel::Info, "已切换当前使用的配置");
         self.emit_snapshot();
         Ok(self.get_snapshot())
     }
@@ -447,7 +447,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::RevisionConflict,
                     ErrorStage::Import,
-                    "配置或连接已变化，已取消自动回退",
+                    "配置或连接状态已变化，已取消自动恢复上一版本",
                 ));
             }
         }
@@ -458,7 +458,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::Busy,
                 ErrorStage::Disconnect,
-                "请先断开当前连接再回退版本",
+                "请先断开当前连接，再恢复到上一个可用版本",
             ));
         }
         let rec = index
@@ -469,21 +469,21 @@ impl AppService {
                 AppError::new(
                     ErrorCode::ProfileNotFound,
                     ErrorStage::Import,
-                    "未找到指定配置",
+                    "未找到这份配置",
                 )
             })?;
         let good_rev = rec.last_good_revision.ok_or_else(|| {
             AppError::new(
                 ErrorCode::ProfileNotFound,
                 ErrorStage::Import,
-                "该配置没有可恢复的上一成功版本",
+                "这份配置还没有历史可用版本可以恢复",
             )
         })?;
         if !rec.revisions.iter().any(|r| r.revision == good_rev) {
             return Err(AppError::new(
                 ErrorCode::ProfileNotFound,
                 ErrorStage::Storage,
-                "上一成功版本记录缺失，无法恢复",
+                "上一个可用版本的文件已丢失，无法恢复",
             ));
         }
         rec.current_revision = good_rev;
@@ -535,7 +535,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::RevisionConflict,
                     ErrorStage::Import,
-                    "当前配置已变更，请重新确认",
+                    "当前配置已变化，请重新确认",
                 ));
             }
             let mut index = inner.index.clone();
@@ -545,7 +545,7 @@ impl AppService {
             inner.clear_live();
             recompute_prerequisites(&mut inner);
         }
-        self.push_log(LogLevel::Info, "已取消选用配置");
+        self.push_log(LogLevel::Info, "已停用当前配置");
         self.emit_snapshot();
         Ok(self.get_snapshot())
     }
@@ -557,7 +557,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::ProfileActiveCannotDelete,
                 ErrorStage::Import,
-                "当前活动配置在断开并取消选用前不可删除",
+                "当前正在使用的配置不能直接删除，请先断开并停用后再删除",
             ));
         }
         let before_len = index.profiles.len();
@@ -578,7 +578,7 @@ impl AppService {
         self.store.delete_profile_files(&profile_id);
         recompute_prerequisites(&mut inner);
         drop(inner);
-        self.push_log(LogLevel::Info, "已删除非活动配置及其本地版本快照");
+        self.push_log(LogLevel::Info, "已删除配置及其本地缓存");
         self.emit_snapshot();
         Ok(self.get_snapshot())
     }

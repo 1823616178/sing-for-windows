@@ -43,7 +43,7 @@ class ProfilesPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '从 SBM 账号获取授权配置，或导入本地 sing-box JSON 与远程订阅链接。所有配置均先预览校验再保存。',
+                  '登录账号即可自动同步可用节点，也可以导入本地配置文件或订阅链接；保存前都会先预览并检查是否可用。',
                   style: TextStyle(
                     fontSize: 13,
                     height: 1.5,
@@ -56,7 +56,7 @@ class ProfilesPage extends StatelessWidget {
                   runSpacing: 8,
                   children: [
                     OrbitButton(
-                      label: '登录 SBM 获取配置',
+                      label: '登录账号获取配置',
                       icon: LucideIcons.userRound,
                       style: OrbitButtonStyle.primary,
                       onPressed: () =>
@@ -124,7 +124,7 @@ class ProfilesPage extends StatelessWidget {
               OrbitBanner(
                 tone: OrbitBannerTone.notice,
                 message:
-                    '当前连接仍使用 v${snap.runningProfile!.revision}，已保存 v${active.revision}，${controller.configApplyNotice}。',
+                    '当前连接仍在使用第 ${snap.runningProfile!.revision} 版，已保存第 ${active.revision} 版，${controller.configApplyNotice}。',
               ),
             ],
           ],
@@ -145,7 +145,7 @@ class ProfilesPage extends StatelessWidget {
         title: '断开并应用「${profile.name}」？',
         icon: LucideIcons.arrowLeftRight,
         body: Text(
-          '当前处于连接状态。应用新配置前将先断开现有隧道并核查网络恢复，不会自动重新连接。',
+          '当前正在连接中。切换配置会先安全断开并还原网络，切换后需手动点击连接。',
           style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
         ),
         actions: [
@@ -243,8 +243,8 @@ class ProfilesPage extends StatelessWidget {
       icon: LucideIcons.trash2,
       body: Text(
         profile.sourceKind == 'sbm_portal'
-            ? '将删除本地配置、快照和登录令牌。若需撤销中心会话，请先退出登录。'
-            : '删除后会移除本地保存的版本、规则快照关联与首选节点，原本地文件及远端资源保持不变。',
+            ? '将删除本机保存的账号配置、缓存和登录状态。如需同时通知服务器下线，请先点击右上角「退出登录」。'
+            : '将删除本机保存的配置和缓存，不会影响电脑上原来的文件或订阅链接本身。',
         style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
       ),
       actions: [
@@ -298,7 +298,7 @@ class _ProfileRow extends StatelessWidget {
   };
 
   String _sourceBadge() => switch (profile.sourceKind) {
-    'sbm_portal' => 'SBM 门户',
+    'sbm_portal' => '账号配置',
     'remote_url' => profile.sourceIsHttp ? 'HTTP 订阅' : 'HTTPS 订阅',
     _ => '本地文件',
   };
@@ -315,7 +315,7 @@ class _ProfileRow extends StatelessWidget {
     final t = context.orbit;
     final sourceLabel = _sourceBadge();
     final sub =
-        '${profile.nodeCount} 节点 · 规则快照 ${profile.stagedRuleCount}/${profile.ruleSetCount} · v${profile.revision}'
+        '${profile.nodeCount} 个节点 · 分流规则 ${profile.stagedRuleCount}/${profile.ruleSetCount} · 第 ${profile.revision} 版'
         '${profile.sourceHost != null ? " · ${profile.sourceHost}" : ""}'
         '${_updatedText()}';
 
@@ -364,7 +364,7 @@ class _ProfileRow extends StatelessWidget {
                               const OrbitTag(label: '当前')
                             else if (profile.canActivate &&
                                 !profile.checkPassed)
-                              const OrbitTag(label: '待内核检查', warning: true)
+                              const OrbitTag(label: '待检查', warning: true)
                             else if (!profile.canActivate)
                               const OrbitTag(label: '仅保存', warning: true)
                             else
@@ -401,7 +401,7 @@ class _ProfileRow extends StatelessWidget {
                           profile.canActivate &&
                           !profile.checkPassed)
                         OrbitButton(
-                          label: coreReady ? '重新检查' : '安装内核',
+                          label: coreReady ? '重新检查' : '安装核心',
                           style: OrbitButtonStyle.tinted,
                           compact: true,
                           onPressed: coreReady ? onRefresh : install,
@@ -454,7 +454,7 @@ class _ProfileRow extends StatelessWidget {
                                 child: _MenuRow(
                                   icon: LucideIcons.history,
                                   label:
-                                      '恢复上一成功版 (v${profile.lastGoodRevision})',
+                                      '恢复上一个可用版 (v${profile.lastGoodRevision})',
                                 ),
                               ),
                             const PopupMenuItem(
@@ -471,7 +471,7 @@ class _ProfileRow extends StatelessWidget {
                                 enabled: canDeactivate,
                                 child: _MenuRow(
                                   icon: LucideIcons.circleOff,
-                                  label: canDeactivate ? '取消选用' : '断开后可取消选用',
+                                  label: canDeactivate ? '停用配置' : '断开连接后可停用',
                                 ),
                               ),
                             ],
@@ -520,7 +520,7 @@ class _ProfileRow extends StatelessWidget {
                   ),
                   if (profile.hasRollback)
                     OrbitButton(
-                      label: '恢复上一成功版 (v${profile.lastGoodRevision})',
+                      label: '恢复上一个可用版 (v${profile.lastGoodRevision})',
                       icon: LucideIcons.history,
                       compact: true,
                       onPressed: onRollback,

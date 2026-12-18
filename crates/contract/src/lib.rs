@@ -680,6 +680,13 @@ pub struct AppSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClearAllDataResult {
+    pub snapshot: AppSnapshot,
+    pub had_portal_session: bool,
+    pub portal_revoked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AppEvent {
     Snapshot {
@@ -813,6 +820,9 @@ pub enum HelperRequest {
         reason: String,
     },
     CheckRecovery,
+    PurgeCaches {
+        profile_ids: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -903,6 +913,7 @@ pub enum HelperResponse {
         checked_at_ms: i64,
         items: Vec<RecoveryItem>,
     },
+    CachesPurged,
     Error {
         error: AppError,
     },

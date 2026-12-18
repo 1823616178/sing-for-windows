@@ -195,7 +195,7 @@ impl ClashApiClient {
             return Err(AppError::new(
                 ErrorCode::SelectorMemberMissing,
                 ErrorStage::ControlApi,
-                format!("目标节点「{member_tag}」不在当前选择组成员中"),
+                format!("当前配置中没有找到节点「{member_tag}」"),
             ));
         }
 
@@ -214,7 +214,7 @@ impl ClashApiClient {
                 AppError::new(
                     ErrorCode::ControlApiLost,
                     ErrorStage::ControlApi,
-                    "发送节点切换请求失败，原选择保持不变",
+                    "切换节点请求发送失败，已保持当前节点不变",
                 )
                 .retryable(true)
             })?;
@@ -223,7 +223,7 @@ impl ClashApiClient {
             return Err(AppError::new(
                 ErrorCode::ControlApiLost,
                 ErrorStage::ControlApi,
-                format!("节点切换被内核拒绝 ({})", resp.status().as_u16()),
+                format!("切换节点失败，代理核心返回异常 ({})", resp.status().as_u16()),
             ));
         }
 
@@ -233,7 +233,7 @@ impl ClashApiClient {
             return Err(AppError::new(
                 ErrorCode::ControlApiLost,
                 ErrorStage::ControlApi,
-                "内核回读节点与目标不一致，已同步为实际节点",
+                "节点未能成功切换，已同步显示当前实际使用的节点",
             ));
         }
         Ok(after)
@@ -302,7 +302,7 @@ impl ClashApiClient {
                 AppError::new(
                     ErrorCode::ControlApiLost,
                     ErrorStage::ControlApi,
-                    "发送代理分流模式切换请求失败",
+                    "切换分流模式失败，请稍后重试",
                 )
                 .retryable(true)
             })?;
@@ -310,7 +310,7 @@ impl ClashApiClient {
             return Err(AppError::new(
                 ErrorCode::ControlApiLost,
                 ErrorStage::ControlApi,
-                format!("代理分流模式切换被内核拒绝 ({})", resp.status().as_u16()),
+                format!("切换分流模式被拒绝 ({})", resp.status().as_u16()),
             ));
         }
         let after = self.get_mode().await?;
@@ -318,7 +318,7 @@ impl ClashApiClient {
             return Err(AppError::new(
                 ErrorCode::ControlApiLost,
                 ErrorStage::ControlApi,
-                "内核回读的分流模式与目标不一致",
+                "分流模式未能生效，已恢复显示当前实际模式",
             ));
         }
         Ok(mode)

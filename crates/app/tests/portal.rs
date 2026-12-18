@@ -493,7 +493,7 @@ async fn login_preview_commit_restart_refresh_and_reauthenticate() {
         )
         .await
         .unwrap_err();
-    assert!(err.user_message.contains("原中心"));
+    assert!(err.user_message.contains("原来的服务器和账号"));
     let retry = svc
         .preview_portal_login(base, "alice".into(), " test ".into(), Some(id.clone()))
         .await
@@ -565,7 +565,7 @@ async fn reject_unsafe_urls_redirects_failed_login_and_unavailable_nodes() {
         (vec![(CHECK, 302, "{}".into())], "跳转"),
         (
             vec![(CHECK, 200, STATUS.replace("true", "false"))],
-            "未启用",
+            "尚未开启",
         ),
         (
             vec![(CHECK, 200, STATUS.into()), (LOGIN, 401, TOKEN.into())],
@@ -580,7 +580,7 @@ async fn reject_unsafe_urls_redirects_failed_login_and_unavailable_nodes() {
                 (CONFIG, 409, TOKEN.into()),
                 ("POST /api/v1/portal/logout HTTP/1.1", 200, "{}".into()),
             ],
-            "用户组",
+            "权限",
         ),
     ] {
         let (origin, server) = mock(script).await;
@@ -605,7 +605,7 @@ async fn registration_omits_empty_invite_and_respects_retry_after() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let svc = service(&dir);
-    for msg in ["未启用", "300 秒"] {
+    for msg in ["尚未开启", "300 秒"] {
         let err = svc
             .portal_register(&base, "alice", " example9! ", "Alice", " ")
             .await
@@ -636,7 +636,7 @@ async fn login_rejects_unpublished_before_config() {
         .preview_portal_login(base, "alice".into(), " test ".into(), None)
         .await
         .unwrap_err();
-    assert!(err.user_message.contains("发布"));
+    assert!(err.user_message.contains("下发配置"));
     task.await.unwrap();
 }
 
@@ -1003,7 +1003,7 @@ async fn portal_routing_rules_manifest_switch_and_trusted_origin() {
         .preview_portal_routing(saved.id.clone(), Some("cn".into()))
         .await
         .unwrap_err();
-    assert!(err.user_message.contains("规则集尚未就绪"));
+    assert!(err.user_message.contains("分流规则尚未准备好"));
 
     // Creating a subscription link with explicit routing passes `"routing": "cn"`.
     let link_res = svc
@@ -1092,7 +1092,7 @@ async fn scoped_routing_respects_account_denials_and_excludes_unrelated_receipts
         )
         .await
         .unwrap_err();
-    assert!(err.user_message.contains("发布"));
+    assert!(err.user_message.contains("下发配置"));
     assert!(err.user_message.contains("hk"));
     assert!(!err.user_message.contains("jp"));
     task.await.unwrap();

@@ -93,11 +93,11 @@ class PortalNode {
     if (!enabled) return '已停用';
     if (!supported) return '暂不支持';
     return switch (status) {
-      'applied' => '已生效',
-      'pending' => '等待发布',
-      'stale' => '回执过期',
-      'failed' => '发布失败',
-      'rollback_failed' => '回滚失败',
+      'applied' => '可用',
+      'pending' => '配置中',
+      'stale' => '状态超时',
+      'failed' => '配置异常',
+      'rollback_failed' => '恢复异常',
       _ => '状态未知',
     };
   }
@@ -190,7 +190,7 @@ class PortalOverview {
       serverRouting != null || rulesReady || routingRevision != null;
   String get effectiveRouting => selectedRouting ?? serverRouting ?? 'global';
   String get routingDisplayLabel => selectedRouting == null
-      ? '跟随分组（${routingLabel(effectiveRouting)}）'
+      ? '默认分流（${routingLabel(effectiveRouting)}）'
       : routingLabel(selectedRouting!);
   bool inScope(PortalNode n) => server == null || n.serverId == server;
   bool get downloadable =>
@@ -201,7 +201,7 @@ class PortalOverview {
   final List<PortalNode> nodes;
 
   static String routingLabel(String mode) => switch (mode) {
-    'cn' => '中外分流',
+    'cn' => '智能分流',
     'direct' => '全局直连',
     _ => '全局代理',
   };
@@ -221,16 +221,16 @@ class PortalOverview {
   int get readyCount => nodes.where((n) => n.ready).length;
 
   String? get accountIssue => switch (blocked) {
-    'expired' => '账号已到期',
+    'expired' => '账号已到期，请续费后再使用',
     'quota' => '本期流量已用完',
-    'disabled' => '账号已停用',
+    'disabled' => '账号已被停用，请联系管理员',
     'retired' || 'retiring' => '账号已停用或正在注销',
-    'no_profiles' => '尚未分配可用节点，请核对用户组授权',
-    'node_pending' => '节点正在发布，稍后将重新检查',
-    'node_stale' => '节点回执过期，请联系管理员',
-    'node_failed' => '节点发布失败，请联系管理员',
-    _ when configReady == false => '中心暂未准备好可下载配置',
-    _ when effectiveRouting == 'cn' && !rulesReady => '中心分流规则尚未就绪，可切换到全局代理',
+    'no_profiles' => '尚未分配可用节点，请联系管理员',
+    'node_pending' => '节点正在下发配置，稍后将自动重试',
+    'node_stale' => '节点状态同步超时，请联系管理员',
+    'node_failed' => '节点配置异常，请联系管理员',
+    _ when configReady == false => '服务器暂未准备好可用配置，请稍后重试',
+    _ when effectiveRouting == 'cn' && !rulesReady => '分流规则尚未准备好，可先切换为「全局代理」',
     _ => null,
   };
   static DateTime? _date(Object? seconds) => seconds == null

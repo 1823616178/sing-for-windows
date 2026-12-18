@@ -364,8 +364,8 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                         OrbitBanner(
                           tone: OrbitBannerTone.notice,
                           message: snap.phase.isConnectedOrDegraded
-                              ? '安装前会先断开并恢复网络设置。Windows 安装程序可能请求管理员权限。'
-                              : 'Windows 安装程序可能请求管理员权限。',
+                              ? '安装更新前会先安全断开代理并还原网络；接下来 Windows 安装向导可能会请求管理员授权。'
+                              : '接下来 Windows 安装向导可能会请求管理员授权。',
                         ),
                       ],
                     ],
@@ -400,7 +400,7 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                       OrbitButton(
                         label: uiState.downloadingUpdate
                             ? '下载中…'
-                            : '下载 MSI 安装包',
+                            : '下载更新安装包',
                         icon: LucideIcons.download,
                         style: OrbitButtonStyle.primary,
                         onPressed: busy ? null : ctrl.downloadAppUpdate,

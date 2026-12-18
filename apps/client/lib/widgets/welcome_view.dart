@@ -10,7 +10,7 @@ import 'orbit_ui.dart';
 import 'portal_login.dart';
 
 /// Standalone sign-in page for first launch and explicit logout.
-class UnauthenticatedWelcomeView extends StatelessWidget {
+class UnauthenticatedWelcomeView extends StatefulWidget {
   const UnauthenticatedWelcomeView({
     super.key,
     required this.uiState,
@@ -21,8 +21,25 @@ class UnauthenticatedWelcomeView extends StatelessWidget {
   final ClientController controller;
 
   @override
+  State<UnauthenticatedWelcomeView> createState() =>
+      _UnauthenticatedWelcomeViewState();
+}
+
+class _UnauthenticatedWelcomeViewState
+    extends State<UnauthenticatedWelcomeView> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final t = context.orbit;
+    final uiState = widget.uiState;
+    final controller = widget.controller;
     final snap = uiState.snapshot;
 
     return LayoutBuilder(
@@ -64,92 +81,103 @@ class UnauthenticatedWelcomeView extends StatelessWidget {
                 ),
               ),
             ),
-            Align(
-              alignment: Alignment.topCenter,
-              child: SingleChildScrollView(
-                padding: EdgeInsets.symmetric(
-                  horizontal: wide ? 36 : 16,
-                  vertical: wide ? 36 : 16,
-                ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 880),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (uiState.coreProgress != null) ...[
-                        OrbitBanner(
-                          tone: OrbitBannerTone.notice,
-                          message: uiState.coreProgress!.label,
-                        ),
-                        const SizedBox(height: 14),
-                      ],
-                      if (uiState.ruleStageProgress != null) ...[
-                        OrbitBanner(
-                          tone: OrbitBannerTone.notice,
-                          message: uiState.ruleStageProgress!.label,
-                        ),
-                        const SizedBox(height: 14),
-                      ],
-                      if (snap.phase == ConnectionPhase.recoveryPending) ...[
-                        OrbitBanner(
-                          tone: OrbitBannerTone.warning,
-                          title: '恢复待确认',
-                          message: '检测到网络设置变化，请核对受影响的网卡。',
-                          trailing: Wrap(
-                            spacing: 8,
-                            children: [
-                              OrbitButton(
-                                label: '查看详情',
-                                compact: true,
-                                onPressed: () => showRecoveryDialog(
-                                  context,
-                                  controller,
-                                  snap.recoveryItems,
-                                ),
-                              ),
-                              OrbitButton(
-                                label: needsTunRecovery(snap.recoveryItems)
-                                    ? '检查 TUN 残留…'
-                                    : '重新检查',
-                                compact: true,
-                                style: OrbitButtonStyle.primary,
-                                onPressed: () =>
-                                    requestRecoveryCheck(context, controller),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                      ],
-                      if (wide)
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              flex: 10,
-                              child: Padding(
-                                padding: const EdgeInsets.only(
-                                  top: 8,
-                                  right: 28,
-                                ),
-                                child: _BrandColumn(
-                                  snap: snap,
-                                  controller: controller,
-                                ),
-                              ),
+            Positioned.fill(
+              child: Scrollbar(
+                controller: _scrollController,
+                thumbVisibility: true,
+                interactive: true,
+                child: SingleChildScrollView(
+                  controller: _scrollController,
+                  primary: false,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: wide ? 36 : 16,
+                    vertical: wide ? 36 : 16,
+                  ),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 880),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (uiState.coreProgress != null) ...[
+                            OrbitBanner(
+                              tone: OrbitBannerTone.notice,
+                              message: uiState.coreProgress!.label,
                             ),
-                            Expanded(
-                              flex: 11,
-                              child: _AuthCard(controller: controller),
-                            ),
+                            const SizedBox(height: 14),
                           ],
-                        )
-                      else ...[
-                        _CompactBrandHeader(snap: snap, controller: controller),
-                        const SizedBox(height: 16),
-                        _AuthCard(controller: controller),
-                      ],
-                    ],
+                          if (uiState.ruleStageProgress != null) ...[
+                            OrbitBanner(
+                              tone: OrbitBannerTone.notice,
+                              message: uiState.ruleStageProgress!.label,
+                            ),
+                            const SizedBox(height: 14),
+                          ],
+                          if (snap.phase == ConnectionPhase.recoveryPending) ...[
+                            OrbitBanner(
+                              tone: OrbitBannerTone.warning,
+                              title: '网络设置待恢复',
+                              message: '上次异常退出后，代理或虚拟网卡设置可能未还原，请点击检查并修复。',
+                              trailing: Wrap(
+                                spacing: 8,
+                                children: [
+                                  OrbitButton(
+                                    label: '查看详情',
+                                    compact: true,
+                                    onPressed: () => showRecoveryDialog(
+                                      context,
+                                      controller,
+                                      snap.recoveryItems,
+                                    ),
+                                  ),
+                                  OrbitButton(
+                                    label: needsTunRecovery(snap.recoveryItems)
+                                        ? '检查网络残留'
+                                        : '重新检查',
+                                    compact: true,
+                                    style: OrbitButtonStyle.primary,
+                                    onPressed: () =>
+                                        requestRecoveryCheck(context, controller),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                          ],
+                          if (wide)
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  flex: 10,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(
+                                      top: 8,
+                                      right: 28,
+                                    ),
+                                    child: _BrandColumn(
+                                      snap: snap,
+                                      controller: controller,
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  flex: 11,
+                                  child: _AuthCard(controller: controller),
+                                ),
+                              ],
+                            )
+                          else ...[
+                            _CompactBrandHeader(
+                              snap: snap,
+                              controller: controller,
+                            ),
+                            const SizedBox(height: 16),
+                            _AuthCard(controller: controller),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -212,7 +240,7 @@ class _BrandColumn extends StatelessWidget {
                     ],
                   ),
                   Text(
-                    'sing-box Windows 桌面客户端',
+                    '轻巧安全的 Windows 代理客户端',
                     style: TextStyle(fontSize: 12.5, color: t.textSecondary),
                   ),
                 ],
@@ -234,26 +262,26 @@ class _BrandColumn extends StatelessWidget {
         ),
         const SizedBox(height: 14),
         Text(
-          '欢迎使用澄流。登录 SBM 同步节点和流量额度，或导入本地配置和订阅链接。',
+          '欢迎使用澄流。登录账号即可自动同步节点和流量额度，也可以导入自己的配置文件或订阅链接。',
           style: TextStyle(fontSize: 13, height: 1.65, color: t.textSecondary),
         ),
         const SizedBox(height: 22),
         const _FeatureItem(
           icon: LucideIcons.shieldCheck,
-          title: '受控安全边界',
-          subtitle: '配置白名单审阅、规则集本地快照与 DPAPI 本机加密存储',
+          title: '安全可靠',
+          subtitle: '自动检查配置安全，分流规则本地缓存，登录状态在本机加密保存',
         ),
         const SizedBox(height: 14),
         const _FeatureItem(
           icon: LucideIcons.zap,
-          title: '多协议与实测优选',
-          subtitle: '原生支持 TUIC / VLESS / Hysteria2，一键测速切换低延迟线路',
+          title: '多协议与一键测速',
+          subtitle: '支持主流高速代理协议，一键测延迟并切换到更快的节点',
         ),
         const SizedBox(height: 14),
         const _FeatureItem(
           icon: LucideIcons.hardDrive,
-          title: '本地启动诊断',
-          subtitle: '仅在本机保存最近 20 次启动失败的脱敏记录，可随时清空',
+          title: '本机故障记录',
+          subtitle: '仅在本机保存最近 20 次启动失败记录，方便排查问题，可随时清空',
         ),
         if (snap.capabilities.canInstallCore) ...[
           const SizedBox(height: 24),
@@ -308,7 +336,7 @@ class _CompactBrandHeader extends StatelessWidget {
                     ],
                   ),
                   Text(
-                    '登录 SBM 获取授权节点，或导入本地 sing-box 配置',
+                    '登录账号同步节点，或导入本地配置',
                     style: TextStyle(fontSize: 12, color: t.textSecondary),
                   ),
                 ],
@@ -412,8 +440,8 @@ class _CoreStatusPill extends StatelessWidget {
               children: [
                 Text(
                   verified
-                      ? '官方内核 v${snap.core.targetVersion} 已校验就绪'
-                      : '尚未安装 sing-box 官方内核',
+                      ? '代理核心 v${snap.core.targetVersion} 已就绪'
+                      : '尚未安装代理核心（sing-box）',
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
@@ -422,7 +450,7 @@ class _CoreStatusPill extends StatelessWidget {
                 ),
                 if (!verified)
                   Text(
-                    '现在可先登录预览配置，启用前再前往设置安装',
+                    '可先登录预览配置，连接前再去设置页一键安装即可',
                     style: TextStyle(fontSize: 11.5, color: t.textSecondary),
                   ),
               ],
@@ -431,7 +459,7 @@ class _CoreStatusPill extends StatelessWidget {
           if (!verified) ...[
             const SizedBox(width: 8),
             OrbitButton(
-              label: '安装内核',
+              label: '前往安装',
               compact: true,
               style: OrbitButtonStyle.secondary,
               onPressed: () => controller.setPage(NavPage.settings),
@@ -496,11 +524,10 @@ class _AuthCard extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'SBM 用户门户',
+                        '账号登录',
                         style: OrbitFonts.heading(context, size: 16),
                       ),
                     ),
-                    const OrbitTag(label: 'HTTP / HTTPS', muted: true),
                   ],
                 ),
                 const SizedBox(height: 14),
@@ -539,7 +566,7 @@ class _AuthCard extends StatelessWidget {
                   children: [
                     Expanded(
                       child: OrbitButton(
-                        label: '本地 JSON',
+                        label: '本地配置文件',
                         icon: LucideIcons.fileCode,
                         compact: true,
                         onPressed: () =>
@@ -549,7 +576,7 @@ class _AuthCard extends StatelessWidget {
                     const SizedBox(width: 8),
                     Expanded(
                       child: OrbitButton(
-                        label: 'URL 订阅',
+                        label: '订阅链接导入',
                         icon: LucideIcons.globe,
                         compact: true,
                         onPressed: () => importFromUrlFlow(context, controller),

@@ -277,8 +277,8 @@ class _NodeSidebar extends ConsumerWidget {
                           const SizedBox(height: 4),
                           Text(
                             allNodes.isEmpty
-                                ? '登录 SBM 或导入配置后显示'
-                                : '尝试更换搜索词或筛选条件',
+                                ? '登录账号或导入配置后即可显示节点'
+                                : '换个关键词或筛选条件试试',
                             textAlign: TextAlign.center,
                             style: TextStyle(fontSize: 11.5, color: t.textMuted),
                           ),
@@ -444,8 +444,8 @@ class _SidebarProbeButton extends StatelessWidget {
     final completed = results.delays.length;
     final total = probe.tags.length;
     final hint = !probe.enabled
-        ? '连接后可测试 TUIC、VLESS 和 Hysteria2 节点的延迟'
-        : '通过全部支持的节点访问 www.gstatic.com/generate_204 测试延迟，不切换当前节点';
+        ? '连接成功后，可一键测试全部节点的网络延迟'
+        : '逐个测试所有节点的响应速度（仅测速，不会切换你正在用的节点）';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

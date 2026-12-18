@@ -15,14 +15,14 @@ impl AppService {
                 AppError::new(
                     ErrorCode::RuleSetConsentStale,
                     ErrorStage::RuleStage,
-                    "导入预览已过期，请重新预览配置",
+                    "预览已过期，请重新导入或刷新配置",
                 )
             })?;
             if p.analyzed.raw_sha256 != consent_raw_sha256 {
                 return Err(AppError::new(
                     ErrorCode::RuleSetConsentStale,
                     ErrorStage::RuleStage,
-                    "配置摘要已变化，需要重新确认后再准备规则",
+                    "配置内容已变化，请重新预览后再检查",
                 ));
             }
             if !p.analyzed.can_activate() {
@@ -142,7 +142,7 @@ impl AppService {
                     AppError::new(
                         ErrorCode::Storage,
                         ErrorStage::Check,
-                        "无法写入待检查配置副本",
+                        "无法创建临时检查文件，请检查磁盘空间和权限",
                     )
                 })?;
                 let check_res = self.runtime.check_config(&exe_path, &check_cfg_path).await;
@@ -150,11 +150,11 @@ impl AppService {
                 let _ = fs::remove_file(&plan.cache_db_path);
                 check_res?;
             }
-            (true, "内核 check 已通过（兼容本地代理与 TUN 模式）".to_string())
+            (true, "配置检查通过，可直接用于本地代理和全局网卡（TUN）模式".to_string())
         } else {
             (
                 false,
-                "规则已备齐，但尚未安装官方内核，安装内核后可完成 check".to_string(),
+                "分流规则已准备好，但尚未安装代理核心（sing-box），安装后即可连接".to_string(),
             )
         };
 
@@ -207,9 +207,9 @@ impl AppService {
                         Vec::new()
                     };
                     if !changed.is_empty() {
-                        diffs.push(format!("{} 个规则集内容已更新", changed.len()));
+                        diffs.push(format!("{} 份分流规则已更新", changed.len()));
                     } else if !rule_hashes.is_empty() {
-                        diffs.push("全部规则集摘要与当前版本一致".to_string());
+                        diffs.push("所有分流规则均为最新，无变化".to_string());
                     }
                     (changed, diffs)
                 } else {
@@ -236,7 +236,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::RuleSetConsentStale,
                     ErrorStage::RuleStage,
-                    "导入预览已过期，请重新预览配置",
+                    "预览已过期，请重新导入或刷新配置",
                 ));
             }
             inner.staged.insert(

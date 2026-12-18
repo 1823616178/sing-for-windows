@@ -219,7 +219,7 @@ where
             AppError::new(
                 ErrorCode::CoreIntegrityFailed,
                 ErrorStage::Core,
-                "下载官方内核包失败，请检查网络连接或改用“选择官方 ZIP”离线导入",
+                "下载官方代理核心失败，请检查网络，或改用「离线导入压缩包」",
             )
             .retryable(true)
         })?;
@@ -297,7 +297,7 @@ where
         return Err(AppError::new(
             ErrorCode::CoreIntegrityFailed,
             ErrorStage::Core,
-            "下载的内核包 SHA-256 与受信清单不匹配，已拒绝",
+            "下载的代理核心文件校验未通过（可能被损坏或篡改），已自动放弃",
         ));
     }
 
@@ -336,7 +336,7 @@ pub fn verify_and_extract_zip(
         return Err(AppError::new(
             ErrorCode::CoreIntegrityFailed,
             ErrorStage::Core,
-            "内核压缩包 SHA-256 校验失败（可能版本、架构不匹配或文件被篡改）",
+            "所选代理核心压缩包校验未通过（版本不对或文件已损坏）",
         ));
     }
 
@@ -779,9 +779,9 @@ pub fn run_kernel_check(exe_path: &Path, config_path: &Path) -> Result<(), AppEr
             ErrorCode::KernelCheckFailed,
             ErrorStage::Check,
             if short.is_empty() {
-                "内核 check 未通过，请检查配置字段".to_string()
+                "配置检查未通过，请确认配置文件内容无误".to_string()
             } else {
-                format!("内核 check 未通过：{short}")
+                format!("配置检查未通过：{short}")
             },
         ));
     }

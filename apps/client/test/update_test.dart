@@ -73,7 +73,12 @@ void main() {
       expect(find.textContaining('自动更新检测与 MSI 升级支持'), findsOneWidget);
       expect(find.text('Chengliu-0.3.0-x64.msi'), findsOneWidget);
 
-      await tester.tap(find.text('下载 MSI 安装包'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.text('下载更新安装包'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(backend.updateDownloadCount, 1);
       expect(find.text('断开并安装更新'), findsOneWidget);

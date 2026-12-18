@@ -11,11 +11,11 @@ class _ActivityState extends State<_Activity> {
   static const labels = {
     'user_register': '注册账号',
     'user_login': '登录',
-    'user_revoke': '撤销设备登录',
-    'user_download': '下载配置',
-    'user_group': '用户组变更',
+    'user_revoke': '设备下线',
+    'user_download': '同步配置',
+    'user_group': '分组变更',
     'provision_login': '登录设置变更',
-    'provision_rotate': '轮换代理凭据',
+    'provision_rotate': '重置节点密钥',
     'provision_status': '账号状态变更',
     'provision_quota': '调整额度',
     'quota_add': '追加流量',
@@ -71,7 +71,7 @@ class _ActivityState extends State<_Activity> {
         if (!received) {
           setState(() {
             refreshing = false;
-            error = '账号活动连接中断，稍后重试';
+            error = '账号记录连接中断，稍后自动重试';
           });
         }
         retry = Timer(
@@ -128,7 +128,7 @@ class _ActivityState extends State<_Activity> {
         else if (snapshot == null)
           const LinearProgressIndicator(),
         if (snapshot != null && snapshot.items.isEmpty)
-          const OrbitBanner(message: '暂无账号活动', tone: OrbitBannerTone.notice),
+          const OrbitBanner(message: '暂无操作记录', tone: OrbitBannerTone.notice),
         if (snapshot != null)
           for (final (i, item) in snapshot.items.indexed)
             OrbitRowLine(
@@ -163,7 +163,7 @@ class _RotateState extends State<_Rotate> {
   Future<void> submit() async {
     if (busy || done) return;
     if (password.text.isEmpty) {
-      setState(() => error = '请填写当前登录密码');
+      setState(() => error = '请输入当前登录密码');
       return;
     }
     setState(() {
@@ -172,9 +172,9 @@ class _RotateState extends State<_Rotate> {
     });
     final ok = await _confirm(
       context,
-      '确认轮换全部代理凭据？',
-      '此操作影响该账号的所有设备和授权节点，包括当前配置以外的节点。原订阅链接将被撤销，旧配置会在节点更新后失效。',
-      '确认轮换',
+      '确认重置全部节点密钥？',
+      '重置后所有节点会更换新密钥，旧配置和旧订阅链接都会失效，需要重新同步配置才能连接。账号登录密码保持不变。',
+      '确认重置',
     );
     if (!mounted) return;
     if (!ok) {
@@ -198,7 +198,7 @@ class _RotateState extends State<_Rotate> {
   Widget build(BuildContext context) {
     if (done) {
       return const OrbitBanner(
-        message: '已提交轮换。客户端会检查节点发布进度。生效后请在各设备更新配置并重新连接，使用订阅的设备需重新生成链接。',
+        message: '已提交密钥重置，正在等待节点更新生效。生效后请点击「同步」更新配置并重新连接；使用订阅链接的设备请重新生成链接。',
         tone: OrbitBannerTone.notice,
       );
     }
@@ -206,7 +206,7 @@ class _RotateState extends State<_Rotate> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const OrbitBanner(
-          message: '如果代理配置泄露，可轮换全部节点凭据。旧配置和订阅将失效，当前连接可能中断。登录密码不会改变。',
+          message: '如果怀疑配置泄露，可在此一键重置所有节点密钥。旧配置和订阅链接会失效，当前连接可能短暂中断；登录密码不会改变。',
           tone: OrbitBannerTone.warning,
         ),
         const SizedBox(height: 14),
@@ -215,6 +215,7 @@ class _RotateState extends State<_Rotate> {
           controller: password,
           enabled: !busy,
           obscureText: true,
+          showPasswordToggle: true,
           prefixIcon: LucideIcons.lock,
           textInputAction: TextInputAction.done,
         ),
@@ -224,7 +225,7 @@ class _RotateState extends State<_Rotate> {
         ],
         const SizedBox(height: 14),
         OrbitButton(
-          label: busy ? '正在确认…' : '轮换全部代理凭据',
+          label: busy ? '正在确认…' : '重置全部节点密钥',
           style: OrbitButtonStyle.danger,
           expand: true,
           onPressed: busy ? null : submit,

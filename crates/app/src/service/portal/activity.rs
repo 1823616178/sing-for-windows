@@ -43,7 +43,7 @@ impl AppService {
             .send();
         let mut response = tokio::time::timeout(DEFAULT_FETCH_TIMEOUT, response)
             .await
-            .map_err(|_| error("账号活动请求超时").retryable(true))?
+            .map_err(|_| error("获取账号记录超时，请重试").retryable(true))?
             .map_err(|e| network(e).retryable(true))?;
         if response.status() != StatusCode::OK
             || !response
@@ -62,7 +62,7 @@ impl AppService {
         let mut line = Vec::new();
         while let Some(chunk) = tokio::time::timeout(Duration::from_secs(20), response.chunk())
             .await
-            .map_err(|_| error("账号活动连接超时").retryable(true))?
+            .map_err(|_| error("账号记录连接超时").retryable(true))?
             .map_err(|e| network(e).retryable(true))?
         {
             for b in chunk {
@@ -88,7 +88,7 @@ impl AppService {
 
     pub async fn portal_rotate(&self, id: &str, password: &str) -> Result<account::Ack, AppError> {
         if password.is_empty() || password.len() > 72 {
-            return Err(error("请填写登录密码"));
+            return Err(error("请输入当前登录密码"));
         }
         let (portal, session, _) = self.portal_context(id).await?;
         let response = portal
@@ -98,10 +98,10 @@ impl AppService {
             .json(&json!({"password":password}))
             .send()
             .await
-            .map_err(|_| error("未确认轮换结果，请先查看账号活动和节点状态，避免重复提交"))?;
+            .map_err(|_| error("未能确认密钥重置结果，请先查看账号记录与节点状态，避免重复操作"))?;
         match response.status() {
-            StatusCode::FORBIDDEN => return Err(error("请核对登录密码和账号状态")),
-            StatusCode::CONFLICT => return Err(error("请等待全部授权节点生效后再轮换")),
+            StatusCode::FORBIDDEN => return Err(error("密码不正确或账号状态异常，请核对后重试")),
+            StatusCode::CONFLICT => return Err(error("请等所有节点恢复正常可用后再重置密钥")),
             _ => (),
         }
         let result = management::ack(&portal.read(&session, response).await?)?;

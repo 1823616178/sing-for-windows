@@ -260,6 +260,9 @@ Future<String> updatePreferences({required String prefsJson}) => ChengliuRustLib
 
 Future<String> clearLogs() => ChengliuRustLib.instance.api.crateApiClearLogs();
 
+Future<String> clearAllData({required bool clearCore}) =>
+    ChengliuRustLib.instance.api.crateApiClearAllData(clearCore: clearCore);
+
 Future<String> exportSanitizedLogs() =>
     ChengliuRustLib.instance.api.crateApiExportSanitizedLogs();
 

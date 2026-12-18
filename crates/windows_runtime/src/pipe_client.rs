@@ -22,7 +22,7 @@ fn disconnected() -> AppError {
     AppError::new(
         ErrorCode::IpcDisconnected,
         ErrorStage::ControlApi,
-        "助手控制通道已断开或超时",
+        "与后台助手通信断开或超时，请稍后重试",
     )
     .retryable(true)
 }
@@ -119,7 +119,7 @@ impl HelperPipeClient {
             return Err(AppError::new(
                 ErrorCode::IpcAuthFailed,
                 ErrorStage::Privilege,
-                "助手进程身份不匹配，已停止连接",
+                "后台助手身份核验失败，已中止连接，建议重新安装澄流",
             ));
         }
         let mut client = Self { tx };
@@ -140,7 +140,7 @@ impl HelperPipeClient {
             _ => Err(AppError::new(
                 ErrorCode::IpcAuthFailed,
                 ErrorStage::Privilege,
-                "提权助手握手响应异常，已中止连接",
+                "管理员助手启动响应异常，已中止连接，请重试",
             )),
         }
     }

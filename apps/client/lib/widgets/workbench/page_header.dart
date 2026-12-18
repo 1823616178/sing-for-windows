@@ -38,17 +38,17 @@ class _PageHeader extends StatelessWidget {
     final desc = switch (page) {
       NavPage.overview =>
         prof == null
-            ? '尚未选择活动配置 · ${snap.modeBadgeText}'
+            ? '尚未选择配置 · ${snap.modeBadgeText}'
             : (compact
-                  ? '${prof.name} · ${snap.effectiveProxyMode == ProxyMode.tun ? "TUN" : "本地代理 ${snap.effectiveRoutingMode.shortLabel}"} · ${snap.reachability.label}'
+                  ? '${prof.name} · ${snap.effectiveProxyMode == ProxyMode.tun ? "全局网卡" : "本地代理 ${snap.effectiveRoutingMode.shortLabel}"} · ${snap.reachability.label}'
                   : (snap.effectiveProxyMode == ProxyMode.localProxy
                         ? '${prof.name} · 本地代理（${snap.effectiveRoutingMode.label}） · 127.0.0.1:${snap.effectiveLocalProxyPort}'
-                        : '${prof.name} · TUN 虚拟网卡 · 按规则分流')),
+                        : '${prof.name} · 全局网卡（TUN） · 智能分流')),
       NavPage.nodes =>
-        prof == null ? '尚未加载节点选择组' : '${prof.name} · ${prof.nodeCount} 个可选节点',
-      NavPage.profiles => '管理本地 JSON 与远程配置快照',
-      NavPage.logs => '查看当前会话的脱敏运行事件',
-      NavPage.settings => '代理模式、主题对比度、官方内核与桌面行为',
+        prof == null ? '暂未加载可用节点' : '${prof.name} · ${prof.nodeCount} 个可选节点',
+      NavPage.profiles => '管理账号配置、本地文件和订阅链接',
+      NavPage.logs => '查看运行记录与启动故障排查信息',
+      NavPage.settings => '代理方式、界面风格、代理核心、更新与数据管理',
     };
 
     final pets = CapCat(

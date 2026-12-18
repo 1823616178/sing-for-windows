@@ -12,21 +12,21 @@ impl AppService {
             AppError::new(
                 ErrorCode::ValidationFailed,
                 ErrorStage::Import,
-                "无法访问所选本地配置文件",
+                "无法打开所选配置文件，请检查文件是否存在及权限",
             )
         })?;
         if meta.len() as usize > MAX_CONFIG_BYTES {
             return Err(AppError::new(
                 ErrorCode::InputTooLarge,
                 ErrorStage::Import,
-                "配置文件超过 2 MiB 上限",
+                "配置文件过大（超过 2 MiB 上限）",
             ));
         }
         let raw_bytes = fs::read(&path).map_err(|_| {
             AppError::new(
                 ErrorCode::ValidationFailed,
                 ErrorStage::Import,
-                "读取本地配置文件失败",
+                "读取配置文件失败，请确认文件未被其他程序占用",
             )
         })?;
 
@@ -103,7 +103,7 @@ impl AppService {
                     AppError::new(
                         ErrorCode::ProfileNotFound,
                         ErrorStage::Import,
-                        "未找到要刷新的配置",
+                        "找不到要更新的配置",
                     )
                 })?;
             (rec.name.clone(), rec.source_kind, rec.current_revision)
@@ -131,7 +131,7 @@ impl AppService {
             AppError::new(
                 ErrorCode::ProfileNotFound,
                 ErrorStage::Import,
-                "该配置没有保存远程来源地址",
+                "这份配置没有保存订阅地址，无法在线更新",
             )
         })?;
         let redacted = redact_url_for_display(&raw_url);
@@ -180,13 +180,13 @@ impl AppService {
         let mut risks = Vec::new();
         if analyzed.tun_interface_name.is_some() {
             risks.push(
-                "选择 TUN 模式启动时将申请管理员权限创建虚拟网卡；本地代理模式无需管理员权限"
+                "如选择「全局网卡（TUN）」模式，连接时需要点击系统的管理员授权确认；使用「本地代理」模式则无需管理员权限"
                     .to_string(),
             );
         }
         for issue in &analyzed.blocking_issues {
             risks.push(format!(
-                "阻止启用 [{}]：{}",
+                "不可用项 [{}]：{}",
                 issue.field_path, issue.message
             ));
         }

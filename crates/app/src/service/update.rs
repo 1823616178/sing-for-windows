@@ -616,19 +616,19 @@ impl AppService {
 
         let message = match status {
             UpdateCheckStatus::Downloaded => {
-                Some(format!("新版本 v{latest_canonical} 安装包已下载并校验就绪"))
+                Some(format!("新版本 v{latest_canonical} 安装包已下载完成，点击即可安装"))
             }
             UpdateCheckStatus::UpdateAvailable => {
                 if !allow_msi {
                     Some(format!("发现新版本 v{latest_canonical}。请点击「手动更新」，下载与当前版本相同格式的文件"))
                 } else if asset_sha256.is_none() {
                     Some(format!(
-                        "发现新版本 v{latest_canonical}，但发布元数据缺少有效 SHA-256，已阻止自动下载和安装"
+                        "发现新版本 v{latest_canonical}，但缺少安全校验信息（SHA-256），已暂停自动下载"
                     ))
                 } else if asset_download_url.is_some() {
-                    Some(format!("发现新版本 v{latest_canonical}，可下载 MSI 安装包升级"))
+                    Some(format!("发现新版本 v{latest_canonical}，可一键下载安装包升级"))
                 } else {
-                    Some(format!("发现新版本 v{latest_canonical}，请前往发布页获取安装包"))
+                    Some(format!("发现新版本 v{latest_canonical}，请前往发布页手动下载"))
                 }
             }
             UpdateCheckStatus::UpToDate => Some(format!("当前 v{current_raw} 已是最新版本")),
@@ -918,7 +918,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::UpdateIntegrityFailed,
                 ErrorStage::Update,
-                "下载的安装包 SHA-256 校验不通过，已删除",
+                "下载的安装包安全校验未通过（文件可能损坏），已自动删除",
             ));
         }
 
@@ -940,12 +940,12 @@ impl AppService {
         updated.asset_size_bytes = Some(downloaded);
         updated.downloaded_path = Some(final_path.to_string_lossy().into_owned());
         updated.message = Some(format!(
-            "新版本 v{} 安装包已下载并校验通过",
+            "新版本 v{} 安装包已下载完成，点击即可安装",
             updated.latest_version.as_deref().unwrap_or("")
         ));
 
         self.store_update_info(updated.clone());
-        self.push_log(LogLevel::Info, "新版本 MSI 安装包已下载并校验通过");
+        self.push_log(LogLevel::Info, "新版本安装包已下载完成并通过安全校验");
         Ok(updated)
     }
 
@@ -1054,7 +1054,7 @@ impl AppService {
                 )
             })?;
 
-        self.push_log(LogLevel::Info, "已启动 MSI 安装程序，请按向导完成升级");
+        self.push_log(LogLevel::Info, "已打开新版本安装向导，请按提示完成升级");
         Ok(clean_path)
     }
 

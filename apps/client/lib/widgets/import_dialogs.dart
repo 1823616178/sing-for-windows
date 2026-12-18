@@ -35,8 +35,8 @@ Future<void> showImportConfigFlow(
       children: [
         Text(
           canLogin
-              ? '登录 SBM 获取节点，或导入 sing-box JSON。确认预览前不会启用配置。'
-              : '已登录 SBM。如需更换账号，请先退出当前登录。仍可导入本地文件或订阅链接。',
+              ? '登录账号即可同步节点，也可以导入本地配置文件或订阅链接；确认预览前不会修改当前连接。'
+              : '当前已登录账号。如需换号，请先退出当前登录；你仍可继续导入本地配置文件或订阅链接。',
           style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
         ),
         const SizedBox(height: 14),
@@ -46,8 +46,8 @@ Future<void> showImportConfigFlow(
               if (canLogin) ...[
                 _SourceChoiceRow(
                   icon: LucideIcons.userRound,
-                  title: '登录 SBM 获取配置',
-                  subtitle: '使用用户门户账号获取 Windows TUN 配置',
+                  title: '登录账号获取配置',
+                  subtitle: '登录你的澄流账号，自动同步可用节点与流量额度',
                   onTap: () => Navigator.of(context).pop('portal'),
                 ),
                 Divider(height: 1, color: context.orbit.border),
@@ -55,14 +55,14 @@ Future<void> showImportConfigFlow(
               _SourceChoiceRow(
                 icon: LucideIcons.fileCode,
                 title: '从本地 JSON 文件导入',
-                subtitle: '选择本机 sing-box 配置文件（上限 2 MiB）',
+                subtitle: '选择电脑上的 sing-box 配置文件（最大 2 MiB）',
                 onTap: () => Navigator.of(context).pop('file'),
               ),
               Divider(height: 1, color: context.orbit.border),
               _SourceChoiceRow(
                 icon: LucideIcons.globe,
-                title: '从 URL 导入',
-                subtitle: '支持 HTTP / HTTPS 远程配置链接',
+                title: '从订阅链接导入',
+                subtitle: '输入 HTTP 或 HTTPS 配置文件链接',
                 onTap: () => Navigator.of(context).pop('url'),
               ),
             ],
@@ -125,7 +125,7 @@ Future<void> showPortalImportFlow(
   ProfileSummary? profile,
 }) async {
   if (!_canLogin(context, controller)) {
-    controller.showToast('请先退出当前 SBM 登录');
+    controller.showToast('请先退出当前账号再重新登录');
     return;
   }
   final preview = await showPortalLogin(context, controller, profile: profile);
@@ -149,13 +149,13 @@ Future<void> _showUrlInputModal(
   var url = '';
   final rawUrl = await showOrbitModal<String>(
     context: context,
-    title: '从 URL 导入配置',
+    title: '从订阅链接导入配置',
     icon: LucideIcons.globe,
     body: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          '请输入 sing-box JSON 地址，支持 HTTP 或 HTTPS 链接；禁止在链接中携带用户名或密码。',
+          '请输入配置文件链接（支持 HTTP 或 HTTPS，链接中不能包含用户名或密码）。',
           style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
         ),
         const SizedBox(height: 12),
@@ -200,7 +200,7 @@ Future<void> showPortalScopeFlow(
       controller,
       preview,
       expectedRevision: profile.revision,
-      scopeLabel: server == null ? '恢复全部服务器' : '单服务器配置 · $server',
+      scopeLabel: server == null ? '恢复全部地区节点' : '仅使用此地区节点 · $server',
     );
   } catch (e) {
     controller.showToast(e.toString());
@@ -380,19 +380,19 @@ Future<void> _showPreviewAndStageModal(
                             ),
                             const SizedBox(height: 12),
                             OrbitRowLine(
-                              title: '节点与入站',
+                              title: '节点与连接方式',
                               subtitle:
-                                  '${s.nodeCount} 个可选节点 · ${s.tunInterfaceName != null ? "TUN 虚拟网卡" : "无 TUN"} · ${s.dnsServerCount} 个 DNS',
+                                  '${s.nodeCount} 个可选节点 · ${s.tunInterfaceName != null ? "支持全局网卡（TUN）" : "仅本地代理"} · ${s.dnsServerCount} 个 DNS',
                               trailing: OrbitTag(
                                 label: '${s.routeRuleCount} 条路由',
                                 muted: true,
                               ),
                             ),
                             OrbitRowLine(
-                              title: '规则集来源',
+                              title: '分流规则',
                               subtitle: s.ruleSetCount == 0
-                                  ? '无远程规则集'
-                                  : '${s.ruleSetCount} 个规则集',
+                                  ? '无需下载额外分流规则'
+                                  : '包含 ${s.ruleSetCount} 份分流规则',
                               showTopBorder: true,
                             ),
                             if (s.ruleSources.isNotEmpty) ...[
@@ -415,8 +415,8 @@ Future<void> _showPreviewAndStageModal(
                               OrbitBanner(
                                 tone: OrbitBannerTone.error,
                                 title: portal && expectedRevision != null
-                                    ? '安全白名单阻止更新，已保留原配置'
-                                    : '安全白名单阻止启用（仅可保存查看）',
+                                    ? '配置安全检查未通过，已保留原配置'
+                                    : '配置安全检查未通过（暂不能启用，仅可保存查看）',
                                 message: s.blockingIssues
                                     .map((i) => '[${i.fieldPath}] ${i.message}')
                                     .join('\n'),
@@ -512,7 +512,7 @@ Future<void> _showPreviewAndStageModal(
                             )
                           else if (preview.canStageRules)
                             OrbitButton(
-                              label: staging ? '准备规则并检查中…' : '确认并检查',
+                              label: staging ? '正在下载规则并检查…' : '确认并检查',
                               style: OrbitButtonStyle.primary,
                               onPressed: staging
                                   ? null
@@ -585,7 +585,7 @@ Future<void> _showPreviewAndStageModal(
               ? OrbitBannerTone.notice
               : OrbitBannerTone.warning,
           message:
-              '${stageResult.stagedCount} / ${stageResult.totalCount} 项规则已准备。${stageResult.kernelCheckMessage}',
+              '分流规则已准备 ${stageResult.stagedCount} / ${stageResult.totalCount} 份。${stageResult.kernelCheckMessage}',
         ),
         if (stageResult.diffSummary.isNotEmpty) ...[
           const SizedBox(height: 10),
@@ -605,12 +605,12 @@ Future<void> _showPreviewAndStageModal(
         const SizedBox(height: 8),
         Text(
           !updatingLive
-              ? '仅保存配置，不会启动新连接。'
+              ? '保存后不会立即连接，你可以随时点击「连接」开始使用。'
               : current.needsTunConsent
-              ? '保存后请在概览确认授权重连，当前连接会保留到确认时。'
+              ? '保存后请在概览页确认授权并重连；确认前当前连接不会中断。'
               : current.preferences.autoApplyConfig
-              ? '保存后将自动重连，可能短暂断网。启动失败时会尝试恢复原连接。'
-              : '保存后继续使用原配置，重连后生效。',
+              ? '保存后会自动重连应用新配置（可能短暂断网几秒）；如果重连失败会自动恢复原连接。'
+              : '保存后继续保持当前连接，下次重新连接时生效。',
           style: TextStyle(fontSize: 12, color: context.orbit.textMuted),
         ),
       ],
@@ -710,9 +710,9 @@ bool _sameProxyPreferences(UserPreferences a, UserPreferences b) =>
     a.bypassLocalAddresses == b.bypassLocalAddresses;
 
 String _proxyNotice(int port, bool auto, bool bypass) {
-  if (!auto) return '未开启自动设置系统代理，请在浏览器或应用中手动指向 127.0.0.1:$port。';
-  final exceptions = bypass ? '并绕过本地和局域网地址' : '，不添加本地和局域网绕过规则';
-  return '启动后将自动设置 Windows 系统代理$exceptions。断开时恢复原设置。';
+  if (!auto) return '未开启自动设置系统代理，请在浏览器或软件里手动设置代理 127.0.0.1:$port。';
+  final exceptions = bypass ? '，国内局域网地址会自动直连' : '，不添加本地和局域网绕过规则';
+  return '连接后会自动开启 Windows 系统代理$exceptions；断开时自动恢复原状。';
 }
 
 Future<void> confirmSwitchProxyMode(
@@ -744,9 +744,9 @@ Future<void> confirmSwitchProxyMode(
         Text(
           targetMode == ProxyMode.tun
               ? (before.capabilities.tunServiceInstalled
-                    ? '将先安全断开当前本地代理并恢复 Windows 系统代理，随后通过已安装的按需 TUN 服务启动虚拟网卡（无需弹出管理员授权窗口）。'
-                    : '将先安全断开当前本地代理并恢复 Windows 系统代理，随后以 TUN 虚拟网卡重新连接。Windows 可能要求授权 chengliu-helper.exe 设置网卡、路由和 DNS。取消授权后可恢复本地代理。')
-              : '将先安全断开当前 TUN 虚拟网卡，随后在本机 127.0.0.1:$targetPort 启动本地代理，使用${(routing ?? before.preferences.localProxyRoutingMode).label}（无需管理员权限）。',
+                    ? '将先安全断开本地代理并恢复系统代理，再通过后台服务开启全局网卡（TUN），无需弹窗授权。'
+                    : '将先安全断开本地代理并恢复系统代理，再切换为全局网卡（TUN）模式。Windows 会弹出管理员授权确认（chengliu-helper.exe），如果取消可一键恢复本地代理。')
+              : '将先安全断开全局网卡（TUN），再在本机 127.0.0.1:$targetPort 启动本地代理（${(routing ?? before.preferences.localProxyRoutingMode).label}，无需管理员权限）。',
           style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
         ),
         if (targetMode == ProxyMode.localProxy) ...[
@@ -763,7 +763,7 @@ Future<void> confirmSwitchProxyMode(
         const SizedBox(height: 10),
         const OrbitBanner(
           tone: OrbitBannerTone.warning,
-          message: '切换接入模式会短暂中断当前网络连接。',
+          message: '切换代理模式会短暂断网几秒钟。',
         ),
       ],
     ),
@@ -865,7 +865,7 @@ Future<ProxyMode?> showConnectConfirmDialog(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            '本次连接将在本机回环地址 127.0.0.1:$localProxyPort 启动混合代理（HTTP / SOCKS5），按「${profile.name}」执行${routingMode.label}，无需管理员权限。',
+            '将在本机 127.0.0.1:$localProxyPort 启动本地代理，按「${profile.name}」使用${routingMode.label}，无需管理员权限。',
             style: TextStyle(
               fontSize: 12.5,
               color: context.orbit.textSecondary,
@@ -896,22 +896,22 @@ Future<ProxyMode?> showConnectConfirmDialog(
 
   final ok = await showOrbitModal<ProxyMode>(
     context: context,
-    title: tunServiceInstalled ? '开启 TUN 虚拟网卡' : '开启 TUN 需要管理员权限',
+    title: tunServiceInstalled ? '开启全局网卡（TUN）' : '开启全局网卡（TUN）需要管理员授权',
     icon: LucideIcons.shield,
     body: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
           tunServiceInstalled
-              ? '将通过已安装的澄流按需 TUN 服务创建虚拟网卡（${profile.tunInterfaceName ?? "TUN"}）、接管系统路由并按「${profile.name}」执行 DNS 分流，无需弹出管理员授权窗口。断开后服务空闲时自动退出。'
-              : '澄流助手 chengliu-helper.exe 将创建虚拟网卡（${profile.tunInterfaceName ?? "TUN"}）、接管系统路由并按「${profile.name}」执行 DNS 分流。Windows 可能会请求授权。断开连接后助手将退出。',
+              ? '将通过后台服务开启全局网卡（${profile.tunInterfaceName ?? "TUN"}），接管整台电脑的网络流量并按「${profile.name}」分流，无需弹窗授权；断开后自动退出。'
+              : '将通过后台助手（chengliu-helper.exe）开启全局网卡（${profile.tunInterfaceName ?? "TUN"}），接管整台电脑的网络流量。接下来 Windows 会弹出管理员授权提示，点击「是」即可连接；断开后会自动退出。',
           style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
         ),
         if (!profile.strictRoute) ...[
           const SizedBox(height: 10),
           const OrbitBanner(
             tone: OrbitBannerTone.warning,
-            message: '当前配置未开启 strict_route，无法承诺所有系统 DNS 请求均进入隧道。',
+            message: '当前配置未开启严格防泄漏模式（strict_route），部分系统域名解析可能不走代理。',
           ),
         ],
       ],
@@ -920,11 +920,11 @@ Future<ProxyMode?> showConnectConfirmDialog(
       OrbitButton(label: '取消', onPressed: () => Navigator.of(context).pop()),
       if (allowLocalProxy)
         OrbitButton(
-          label: '使用本地代理',
+          label: '改用本地代理',
           onPressed: () => Navigator.of(context).pop(ProxyMode.localProxy),
         ),
       OrbitButton(
-        label: tunServiceInstalled ? '连接 TUN' : '授权并连接',
+        label: tunServiceInstalled ? '开启全局网卡' : '授权并连接',
         icon: LucideIcons.shield,
         style: OrbitButtonStyle.primary,
         onPressed: () => Navigator.of(context).pop(ProxyMode.tun),
@@ -946,29 +946,29 @@ Future<void> showProfileDetailDialog(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         OrbitRowLine(
-          title: '接入方式',
+          title: '连接方式',
           subtitle:
-              '虚拟网卡 · ${profile.autoRoute ? "自动路由" : "手动路由"} · ${profile.strictRoute ? "严格路由开" : "严格路由关"}',
+              '支持全局网卡（TUN）与本地代理 · ${profile.strictRoute ? "已开启严格防泄漏" : "未开启严格防泄漏"}',
           trailing: const OrbitTag(label: 'TUN'),
         ),
         OrbitRowLine(
-          title: '节点选择组',
+          title: '节点列表',
           subtitle:
-              '${profile.selectorTag ?? "—"} · 默认 ${profile.defaultNode ?? "—"}',
+              '默认节点：${profile.defaultNode ?? "—"}',
           trailing: OrbitTag(label: '${profile.nodeCount} 个节点'),
           showTopBorder: true,
         ),
         OrbitRowLine(
-          title: 'DNS 与路由',
+          title: 'DNS 与分流',
           subtitle:
-              '${profile.dnsServerCount} 个 DNS 服务器 · ${profile.routeRuleCount} 条路由规则',
+              '${profile.dnsServerCount} 个 DNS 服务器 · ${profile.routeRuleCount} 条分流规则',
           showTopBorder: true,
         ),
         OrbitRowLine(
-          title: '规则集',
+          title: '分流规则文件',
           subtitle: profile.ruleSetCount == 0
-              ? '无远程规则集'
-              : '${profile.stagedRuleCount} / ${profile.ruleSetCount} 项快照 · 本地固定版本',
+              ? '无额外分流规则'
+              : '已缓存 ${profile.stagedRuleCount} / ${profile.ruleSetCount} 份规则',
           showTopBorder: true,
         ),
         if (profile.ruleSources.isNotEmpty) ...[
@@ -1042,15 +1042,15 @@ Future<void> showProfileDetailDialog(
           const SizedBox(height: 10),
           OrbitBanner(
             tone: OrbitBannerTone.notice,
-            title: 'Windows 运行副本差异',
-            message: '已移除 Linux 专用字段：${profile.strippedFields.join("、")}',
+            title: 'Windows 兼容性调整',
+            message: '已自动忽略以下不适用于 Windows 的配置项：${profile.strippedFields.join("、")}',
           ),
         ],
         if (profile.blockingIssues.isNotEmpty) ...[
           const SizedBox(height: 10),
           OrbitBanner(
             tone: OrbitBannerTone.error,
-            title: '阻止启用的字段',
+            title: '安全检查未通过的项目',
             message: profile.blockingIssues
                 .map((b) => '[${b.fieldPath}] ${b.message}')
                 .join('\n'),
@@ -1098,27 +1098,27 @@ Future<void> showRecoveryDialog(
   final needsUac = elevated && !serviceReady;
   return showOrbitModal<void>(
     context: context,
-    title: '网络恢复诊断',
+    title: '网络恢复检查',
     icon: LucideIcons.shieldAlert,
     body: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const OrbitBanner(
           tone: OrbitBannerTone.warning,
-          message: '仅自动清理可证明归属本会话且未被外部改写的项目，其他网络变更将保留。',
+          message: '只会还原上次澄流连接留下的网络设置，不会改动你电脑原有的其他网络配置。',
         ),
         const SizedBox(height: 12),
         if (elevated) ...[
           Text(
             needsUac
-                ? '检查 TUN 网卡、路由和 DNS 并清理上次会话的受保护文件时，Windows 可能请求授权澄流助手 chengliu-helper.exe。'
-                : '将通过已安装的澄流按需 TUN 服务核查虚拟网卡、路由与 DNS 并清理上次会话的受保护文件（无需弹窗授权）。',
+                ? '检查并清理虚拟网卡、路由和 DNS 残留时，Windows 会弹出管理员授权确认（chengliu-helper.exe）。'
+                : '将通过已安装的后台服务检查并清理虚拟网卡、路由和 DNS 残留（无需弹窗授权）。',
           ),
           const SizedBox(height: 12),
         ],
         if (items.isEmpty)
           Text(
-            '当前未检测到残留项。',
+            '没有发现异常残留，网络设置正常。',
             style: TextStyle(
               fontSize: 12.5,
               color: context.orbit.textSecondary,
@@ -1127,10 +1127,10 @@ Future<void> showRecoveryDialog(
         else
           ...items.map(
             (item) => OrbitRowLine(
-              title: '${item.category} · ${item.identifier}',
+              title: _recoveryCategoryLabel(item.category),
               subtitle: item.description,
               trailing: OrbitTag(
-                label: item.ownedBySession ? '本会话' : '外部项',
+                label: item.ownedBySession ? '澄流残留' : '外部设置',
                 warning: true,
               ),
             ),
@@ -1156,6 +1156,19 @@ Future<void> showRecoveryDialog(
     ],
   );
 }
+
+String _recoveryCategoryLabel(String category) => switch (category) {
+  'system_proxy' => 'Windows 系统代理',
+  'adapter' => '虚拟网卡',
+  'route' => '系统路由',
+  'dns' => 'DNS 设置',
+  'process' => '代理进程',
+  'tun_ledger' => '上次全局网卡连接记录',
+  'local_ledger' || 'ledger' => '上次本地代理连接记录',
+  'network' => '网络状态',
+  'ipc' => '后台助手通信',
+  _ => '网络项',
+};
 
 String _formatRuleBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';

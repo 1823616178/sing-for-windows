@@ -615,7 +615,7 @@ pub fn evaluate_network_restoration(
             residuals.push(RecoveryItem {
                 category: "adapter".to_string(),
                 identifier: adapter.friendly_name.clone(),
-                description: format!("虚拟网卡「{}」在断开后仍然存在", adapter.friendly_name),
+                description: format!("虚拟网卡「{}」在断开后仍未移除", adapter.friendly_name),
                 owned_by_session: verified,
                 modified_externally: !verified,
             });
@@ -648,7 +648,7 @@ pub fn evaluate_network_restoration(
                     route.interface_luid,
                     family.to_ascii_lowercase()
                 ),
-                description: format!("检测到指向已停止虚拟网卡的 {family} 路由残留"),
+                description: format!("存在指向已关闭虚拟网卡的 {family} 网络路由残留"),
                 owned_by_session: verified,
                 modified_externally: !verified,
             });
@@ -683,7 +683,7 @@ pub fn evaluate_network_restoration(
                     category: "dns".to_string(),
                     identifier: format!("{}:{dns}", cur_adapter.friendly_name),
                     description: format!(
-                        "网卡「{}」的 DNS 仍残留本会话隧道地址（{dns}），请核查 DNS 设置",
+                        "网卡「{}」的 DNS 仍停留在代理地址（{dns}），建议检查网络设置",
                         cur_adapter.friendly_name
                     ),
                     owned_by_session: verified,
@@ -699,7 +699,7 @@ pub fn evaluate_network_restoration(
         residuals.push(RecoveryItem {
             category: "dns".to_string(),
             identifier: format!("nrpt:{subkey}"),
-            description: "检测到残留的 Windows NRPT 隧道 DNS 策略规则".to_string(),
+            description: "检测到残留的系统代理 DNS 解析策略".to_string(),
             owned_by_session: verified,
             modified_externally: !verified,
         });

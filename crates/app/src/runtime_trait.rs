@@ -160,6 +160,10 @@ pub trait KernelRuntime: Send + Sync {
     async fn tun_service_installed_async(&self) -> bool {
         self.tun_service_installed()
     }
+
+    /// Best-effort purge of per-profile caches in the protected helper root without
+    /// triggering UAC elevation.
+    async fn purge_protected_caches(&self, _profile_ids: &[String]) {}
 }
 
 /// Production Windows runtime managing the short-lived elevated helper over a restricted Named Pipe.
@@ -828,6 +832,38 @@ impl KernelRuntime for WindowsKernelRuntime {
         tokio::task::spawn_blocking(move || is_tun_service_available(&mode))
             .await
             .unwrap_or(false)
+    }
+
+    async fn purge_protected_caches(&self, profile_ids: &[String]) {
+        if profile_ids.is_empty() || self.active_helper.lock().unwrap().is_some() {
+            return;
+        }
+        match &self.mode {
+            HelperLaunchMode::DirectForTests { protected_root, .. } => {
+                let caches = protected_root.join("caches");
+                let ids = profile_ids.to_vec();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = chengliu_windows_runtime::purge_profile_caches_in_dir(&caches, &ids);
+                })
+                .await;
+            }
+            HelperLaunchMode::ElevatedUac { .. } => {
+                if !self.tun_service_installed_async().await {
+                    return;
+                }
+                let mode = self.mode.clone();
+                let ids = profile_ids.to_vec();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let sid = format!("svc-purge-{}", uuid::Uuid::new_v4().simple());
+                    if let Ok(Some(mut helper)) = try_connect_tun_service(&mode, &sid) {
+                        let _ = helper
+                            .client
+                            .send_request(&HelperRequest::PurgeCaches { profile_ids: ids });
+                    }
+                })
+                .await;
+            }
+        }
     }
 }
 

@@ -85,7 +85,7 @@ impl AppService {
                             AppError::new(
                                 ErrorCode::KernelExited,
                                 ErrorStage::ControlApi,
-                                "内核进程异常退出，已执行清理",
+                                "代理核心异常退出，已自动清理网络设置",
                             ),
                         )
                         .await;
@@ -161,12 +161,12 @@ impl AppService {
                         if !status.network_healthy {
                             self.push_log(
                                 LogLevel::Warn,
-                                "TUN 网卡、路由或 DNS 异常，已暂停测速和节点切换",
+                                "检测到全局网卡（TUN）、路由或 DNS 异常，已暂停测速和切换节点",
                             );
                         } else if !status.control_api_healthy {
                             self.push_log(
                                 LogLevel::Warn,
-                                "控制接口失联，已暂停速率展示，可重新同步或断开",
+                                "与代理核心暂时失去联系，网速展示已暂停，请点击「重新同步」或「断开连接」",
                             );
                         }
                         self.emit_snapshot();
@@ -175,7 +175,7 @@ impl AppService {
                     }
                 }
                 Err(error) if error.code == ErrorCode::IpcDisconnected => {
-                    self.push_log(LogLevel::Error, "助手通信中断，正在核查网络恢复状态");
+                    self.push_log(LogLevel::Error, "后台助手通信意外中断，正在检查并还原网络设置");
                     self.finish_lost_session(&session_id, error).await;
                     break;
                 }
@@ -193,7 +193,7 @@ impl AppService {
                     if changed {
                         self.push_log(
                             LogLevel::Warn,
-                            "控制接口失联，已暂停速率展示，可重新同步或断开",
+                            "与代理核心暂时失去联系，网速展示已暂停，请点击「重新同步」或「断开连接」",
                         );
                         self.emit_snapshot();
                     }

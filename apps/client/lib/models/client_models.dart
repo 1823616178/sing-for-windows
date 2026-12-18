@@ -3,6 +3,7 @@ import 'dart:convert';
 const int defaultLocalProxyPort = 3067;
 const int minLocalProxyPort = 1024;
 const int maxLocalProxyPort = 65535;
+const String defaultPortalBaseUrl = 'http://rymaker.cn:46981';
 const String defaultReleasePageUrl =
     'https://github.com/1823616178/sing-for-windows/releases';
 
@@ -132,12 +133,12 @@ enum ProxyMode {
 
   String get label => switch (this) {
     localProxy => '本地代理',
-    tun => 'TUN 虚拟网卡',
+    tun => '全局网卡（TUN）',
   };
 
   String get shortLabel => switch (this) {
     localProxy => '本地代理',
-    tun => 'TUN',
+    tun => '全局网卡',
   };
 }
 
@@ -198,18 +199,18 @@ enum ConnectionPhase {
   };
 
   String get label => switch (this) {
-    missingCore => '缺少内核',
-    missingProfile => '缺少配置',
+    missingCore => '缺少代理核心',
+    missingProfile => '未添加配置',
     profileNeedsReview => '配置待确认',
     disconnected => '已断开',
-    preparing => '准备中',
+    preparing => '准备连接',
     awaitingElevation => '等待管理员授权',
-    starting => '启动中',
+    starting => '正在连接',
     connected => '已连接',
-    controlApiLost => '控制接口失联',
+    controlApiLost => '连接状态异常',
     disconnecting => '正在断开',
-    failed => '启动失败',
-    recoveryPending => '恢复待确认',
+    failed => '连接失败',
+    recoveryPending => '网络待恢复',
   };
 
   bool get isBusyStarting =>
@@ -936,7 +937,7 @@ class AppSnapshot {
 
   String get exitBlockReason => recoveryItems.isNotEmpty
       ? recoveryItems.map((item) => '· ${item.description}').join('\n')
-      : '当前会话或网络清理尚未结束，退出可能导致系统代理或路由残留。';
+      : '网络设置仍在还原中，现在强行退出可能导致网页打不开或系统代理未关闭。';
 
   bool get hasPendingConfig =>
       phase == ConnectionPhase.connected &&
@@ -951,7 +952,7 @@ class AppSnapshot {
       effectiveProxyMode == ProxyMode.tun && !capabilities.tunServiceInstalled;
 
   String get modeBadgeText => switch (effectiveProxyMode) {
-    ProxyMode.tun => 'TUN 虚拟网卡',
+    ProxyMode.tun => '全局网卡（TUN）',
     ProxyMode.localProxy =>
       '本地代理 · ${effectiveRoutingMode.shortLabel} :$effectiveLocalProxyPort',
   };
@@ -1126,4 +1127,23 @@ class AppSnapshot {
     preferences: UserPreferences(),
     capabilities: PlatformCapabilities(),
   );
+}
+
+class ClearAllDataResult {
+  const ClearAllDataResult({
+    required this.snapshot,
+    required this.hadPortalSession,
+    required this.portalRevoked,
+  });
+
+  final AppSnapshot snapshot;
+  final bool hadPortalSession;
+  final bool portalRevoked;
+
+  factory ClearAllDataResult.fromJson(Map<String, dynamic> j) =>
+      ClearAllDataResult(
+        snapshot: AppSnapshot.fromJson(j['snapshot'] as Map<String, dynamic>),
+        hadPortalSession: (j['had_portal_session'] as bool?) ?? false,
+        portalRevoked: (j['portal_revoked'] as bool?) ?? true,
+      );
 }

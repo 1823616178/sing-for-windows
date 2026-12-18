@@ -95,24 +95,24 @@ impl Overview {
             .unwrap_or("global");
         if effective_routing == "cn" && self.account.rules_ready == Some(false) {
             return Err(error(
-                "中心分流规则集尚未就绪，请联系管理员同步，或切换为全局代理",
+                "服务器分流规则尚未准备好，请联系管理员更新，或先切换为「全局代理」",
             ));
         }
         let reason = match self.account.config_blocked_reason.as_deref() {
-            Some("disabled" | "retiring" | "retired") => "账号已停用，请联系管理员",
-            Some("expired") => "账号已到期，请续期后重试",
-            Some("quota") => "本期流量已用完",
-            Some("no_profiles") => "尚未分配节点，请联系管理员确认用户组授权",
-            Some("node_pending") => "节点正在发布，请稍后重试",
-            Some("node_stale") => "节点回执过期，请联系管理员",
-            Some("node_failed") => "节点发布失败，请联系管理员",
-            _ if self.account.config_ready == Some(false) => "中心暂未准备好可下载配置",
+            Some("disabled" | "retiring" | "retired") => "账号已被停用，请联系管理员",
+            Some("expired") => "账号已到期，请续费后再试",
+            Some("quota") => "本期可用流量已用完",
+            Some("no_profiles") => "账号尚未分配可用节点，请联系管理员",
+            Some("node_pending") => "节点正在下发配置，请稍后再试",
+            Some("node_stale") => "节点状态同步超时，请联系管理员检查",
+            Some("node_failed") => "节点配置异常，请联系管理员检查",
+            _ if self.account.config_ready == Some(false) => "服务器暂未准备好可用配置，请稍后重试",
             _ if !self
                 .nodes
                 .iter()
                 .any(|n| n.selected(self.server.as_deref()) && n.status == "applied") =>
             {
-                "没有已生效且兼容的节点，请检查用户组授权和发布状态"
+                "当前没有可用节点，请联系管理员检查账号权限或节点状态"
             }
             _ => return Ok(()),
         };
@@ -125,7 +125,7 @@ impl Overview {
                 .map(|n| n.server_id.as_str()).collect::<std::collections::BTreeSet<_>>();
             let ids = ready.difference(&blocked).copied().take(5).collect::<Vec<_>>();
             if !ids.is_empty() {
-                return Err(error(&format!("{reason}。可在新登录时指定已就绪的服务器 ID，例如 {}", ids.join("、"))));
+                return Err(error(&format!("{reason}。如需先连接，可在登录时点「仅选单个地区」并填写：{}", ids.join("、"))));
             }
         }
         Err(error(reason))
@@ -216,7 +216,7 @@ impl AppService {
                 .iter()
                 .find(|p| p.id == id && p.source_kind == ProfileSourceKind::SbmPortal)
                 .and_then(|rec| saved_summary(&inner, rec))
-                .ok_or_else(|| error("未找到 SBM 配置"))?
+                .ok_or_else(|| error("未找到已登录的账号配置"))?
         };
         Ok(profile)
     }
@@ -272,7 +272,7 @@ impl AppService {
     ) -> Result<SyncResult, AppError> {
         let (portal, session, profile) = self.portal_context(id).await?;
         if profile.revision != revision {
-            return Err(error("配置版本已变化，请重新同步"));
+            return Err(error("配置已更新，请重新同步"));
         }
         let response = portal
             .config_request(&session)

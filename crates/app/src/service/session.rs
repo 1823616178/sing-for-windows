@@ -16,7 +16,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::OperationCancelled,
                     ErrorStage::ControlApi,
-                    "请在连接正常时测试节点",
+                    "请先连接成功后再测速",
                 ));
             }
             let valid = inner.running.as_ref().is_some_and(|profile| {
@@ -32,7 +32,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::SelectorMemberMissing,
                     ErrorStage::ControlApi,
-                    "当前连接不包含此测试节点",
+                    "当前连接中没有这个节点，无法测速",
                 ));
             }
             Ok(())
@@ -56,7 +56,7 @@ impl AppService {
                 AppError::new(
                     ErrorCode::ProfileNotFound,
                     ErrorStage::ControlApi,
-                    "当前没有活动配置",
+                    "请先选择并启用一份配置",
                 )
             })?;
             let state = inner.coordinator.state();
@@ -66,7 +66,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::OperationCancelled,
                     ErrorStage::ControlApi,
-                    "会话已变化，请重新选择",
+                    "连接状态已变化，请重新选择节点",
                 ));
             }
             let analyzed = inner
@@ -84,7 +84,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::SelectorMemberMissing,
                     ErrorStage::ControlApi,
-                    format!("目标节点「{member_tag}」不在当前选择组中"),
+                    format!("当前配置中没有找到节点「{member_tag}」"),
                 ));
             }
 
@@ -151,7 +151,7 @@ impl AppService {
                             }
                         }
                     }
-                    self.push_log(LogLevel::Info, "节点已切换并回读核实");
+                    self.push_log(LogLevel::Info, "已成功切换节点");
                     self.emit_snapshot();
                 }
                 Err(e) => {
@@ -168,7 +168,7 @@ impl AppService {
                 }
             }
         } else {
-            self.push_log(LogLevel::Info, "已保存首选节点，下次连接时生效");
+            self.push_log(LogLevel::Info, "已记住首选节点，下次连接时自动使用");
             self.emit_snapshot();
         }
 
@@ -189,7 +189,7 @@ impl AppService {
                         return Err(AppError::new(
                             ErrorCode::ValidationFailed,
                             ErrorStage::ControlApi,
-                            "当前处于 TUN 模式，本地代理分流模式仅在本地代理模式下实时生效",
+                            "当前正在使用全局网卡（TUN）模式，规则/全局快速切换仅在本地代理模式下可用",
                         ));
                     }
                     state.active_session_id.clone()
@@ -198,7 +198,7 @@ impl AppService {
                     return Err(AppError::new(
                         ErrorCode::ControlApiLost,
                         ErrorStage::ControlApi,
-                        "控制接口失联，请先重新同步后再切换分流模式",
+                        "与代理核心暂时失去联系，请先点击「重新同步」后再切换分流模式",
                     ));
                 }
                 ConnectionPhase::Preparing
@@ -253,8 +253,8 @@ impl AppService {
             self.push_log(
                 LogLevel::Info,
                 match mode {
-                    LocalProxyRoutingMode::Rule => "已保存规则模式偏好，下次本地代理启动时生效",
-                    LocalProxyRoutingMode::Global => "已保存全局模式偏好，下次本地代理启动时生效",
+                    LocalProxyRoutingMode::Rule => "已设为规则模式（国内直连，海外走代理），下次连接生效",
+                    LocalProxyRoutingMode::Global => "已设为全局模式（全部流量走代理），下次连接生效",
                 },
             );
             self.emit_snapshot();
@@ -274,7 +274,7 @@ impl AppService {
                         return Err(AppError::new(
                             ErrorCode::ValidationFailed,
                             ErrorStage::ControlApi,
-                            "当前处于 TUN 模式，无需单独设置 Windows 系统代理",
+                            "当前正在使用全局网卡（TUN）模式，已自动接管全机流量，无需开启系统代理",
                         ));
                     }
                     state.active_session_id.clone()
@@ -283,7 +283,7 @@ impl AppService {
                     return Err(AppError::new(
                         ErrorCode::ControlApiLost,
                         ErrorStage::ControlApi,
-                        "控制接口失联，请先重新同步后再操作系统代理",
+                        "与代理核心暂时失去联系，请先点击「重新同步」后再调整系统代理",
                     ));
                 }
                 ConnectionPhase::Preparing
@@ -324,7 +324,7 @@ impl AppService {
                         if actual {
                             "已开启 Windows 系统代理"
                         } else {
-                            "已关闭并恢复 Windows 系统代理"
+                            "已关闭 Windows 系统代理并还原原设置"
                         },
                     );
                     self.emit_snapshot();
@@ -343,9 +343,9 @@ impl AppService {
             self.push_log(
                 LogLevel::Info,
                 if enabled {
-                    "已启用启动本地代理时自动设置 Windows 系统代理"
+                    "已开启：使用本地代理时自动打开 Windows 系统代理"
                 } else {
-                    "已关闭启动本地代理时自动设置 Windows 系统代理"
+                    "已关闭：使用本地代理时不自动修改 Windows 系统代理"
                 },
             );
             self.emit_snapshot();
@@ -404,9 +404,9 @@ impl AppService {
                     .to_string(),
                     identifier: "disconnect".to_string(),
                     description: if was_local_proxy {
-                        "断开时本地代理助手控制通道异常，请核对 Windows 系统代理状态"
+                        "断开时与后台助手通信异常，请检查 Windows 系统代理是否已关闭"
                     } else {
-                        "断开时助手控制通道异常，请核对虚拟网卡、路由与 DNS 状态"
+                        "断开时与后台助手通信异常，请检查虚拟网卡、路由和 DNS 是否已恢复"
                     }
                     .to_string(),
                     owned_by_session: true,
@@ -432,16 +432,16 @@ impl AppService {
             self.push_log(
                 LogLevel::Info,
                 match (was_local_proxy, graceful) {
-                    (true, true) => "已断开本地代理，系统代理已核查恢复",
-                    (true, false) => "已强制停止本地代理内核，系统代理已核查恢复",
-                    (false, true) => "已断开连接，本机虚拟网卡与路由已核查恢复",
-                    (false, false) => "已强制停止内核，本机网络状态已核查恢复",
+                    (true, true) => "已断开本地代理，Windows 系统代理已恢复",
+                    (true, false) => "已强制停止本地代理，Windows 系统代理已恢复",
+                    (false, true) => "已断开全局网卡（TUN），网络设置已恢复正常",
+                    (false, false) => "已强制停止代理核心，网络设置已恢复正常",
                 },
             );
         } else {
             self.push_log(
                 LogLevel::Warn,
-                "断开后检测到网络设置残留，已进入恢复待确认状态",
+                "断开后检测到网络设置尚未完全还原，请点击查看并修复",
             );
         }
 
@@ -460,7 +460,7 @@ impl AppService {
         };
         if cancelled {
             let _permit = self.lifecycle.lock().await;
-            self.push_log(LogLevel::Info, "已取消本次启动请求");
+            self.push_log(LogLevel::Info, "已取消本次连接");
             self.emit_snapshot();
         }
         Ok(self.get_snapshot())
@@ -538,9 +538,9 @@ impl AppService {
                 LogLevel::Info
             },
             if pending {
-                "恢复检查仍发现未清理项，请查看详情"
+                "网络检查仍发现未还原的设置，请点击查看详情"
             } else {
-                "恢复检查通过，未发现会话残留"
+                "网络检查通过，所有代理和网卡设置已恢复正常"
             },
         );
         self.emit_snapshot();

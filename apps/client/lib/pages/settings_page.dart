@@ -77,12 +77,12 @@ class SettingsPage extends StatelessWidget {
                 child: Column(
                   children: [
                     OrbitRowLine(
-                      title: '接入模式',
+                      title: '代理方式',
                       subtitle: snap.effectiveProxyMode == ProxyMode.localProxy
-                          ? '本机回环混合代理（HTTP + SOCKS5），无需管理员权限，可配合 Windows 系统代理使用'
+                          ? '本地代理（推荐）：自动接管浏览器和常用软件，无需管理员权限'
                           : (caps.tunServiceInstalled
-                                ? 'Wintun 虚拟网卡接管系统路由，支持全部应用流量，已由按需 TUN 服务托管（无需每次弹窗授权）'
-                                : 'Wintun 虚拟网卡接管系统路由，支持全部应用流量，启动时申请管理员权限'),
+                                ? '全局网卡（TUN）：接管整台电脑所有软件流量（含游戏和命令行），已安装后台服务，开启免弹窗授权'
+                                : '全局网卡（TUN）：接管整台电脑所有软件流量（含游戏和命令行），开启时需要点一下管理员授权'),
                       trailing: OrbitSegmentedControl<ProxyMode>(
                         value: snap.effectiveProxyMode,
                         enabled:
@@ -98,19 +98,19 @@ class SettingsPage extends StatelessWidget {
                           ),
                           OrbitSegmentOption(
                             value: ProxyMode.tun,
-                            label: 'TUN 虚拟网卡',
+                            label: '全局网卡（TUN）',
                             icon: LucideIcons.shield,
                           ),
                         ],
                       ),
                     ),
                     OrbitRowLine(
-                      title: '本地代理分流模式',
+                      title: '本地代理分流方式',
                       subtitle:
                           snap.effectiveRoutingMode ==
                               LocalProxyRoutingMode.global
-                          ? '全局模式：所有经本地代理的流量均通过当前所选节点转发（局域网与私有地址直连）'
-                          : '规则模式：按配置中的路由规则集智能分流国内直连与海外代理流量',
+                          ? '全局模式：除局域网外，所有经本地代理的网络流量都走当前节点'
+                          : '规则模式：国内网站直连，海外网站自动走代理',
                       showTopBorder: true,
                       trailing: OrbitSegmentedControl<LocalProxyRoutingMode>(
                         value: snap.effectiveRoutingMode,
@@ -142,7 +142,7 @@ class SettingsPage extends StatelessWidget {
                     OrbitRowLine(
                       title: '本地代理端口',
                       subtitle:
-                          '仅监听 127.0.0.1（HTTP / SOCKS5 混合入站，范围 $minLocalProxyPort–$maxLocalProxyPort，默认 $defaultLocalProxyPort）',
+                          '仅本机 127.0.0.1 可用，一般保持默认 $defaultLocalProxyPort 即可；如提示端口被占用可改用 $minLocalProxyPort–$maxLocalProxyPort',
                       showTopBorder: true,
                       trailing: _LocalProxyPortEditor(
                         port: prefs.localProxyPort,
@@ -150,9 +150,9 @@ class SettingsPage extends StatelessWidget {
                       ),
                     ),
                     OrbitRowLine(
-                      title: '自动设置 Windows 系统代理',
+                      title: '自动开启 Windows 系统代理',
                       subtitle:
-                          '以本地代理模式启动时自动写入当前用户 Internet Settings，断开或退出时自动恢复原设置',
+                          '使用本地代理连接时自动配置浏览器和系统代理，断开或退出时自动还原',
                       showTopBorder: true,
                       trailing: OrbitSwitch(
                         value:
@@ -160,7 +160,7 @@ class SettingsPage extends StatelessWidget {
                                 snap.effectiveProxyMode == ProxyMode.localProxy
                             ? snap.systemProxyActive
                             : prefs.autoSetSystemProxy,
-                        semanticLabel: '自动设置 Windows 系统代理',
+                        semanticLabel: '自动开启 Windows 系统代理',
                         onChanged:
                             (snap.phase.isBusyStarting ||
                                 snap.phase == ConnectionPhase.disconnecting ||
@@ -172,13 +172,13 @@ class SettingsPage extends StatelessWidget {
                       ),
                     ),
                     OrbitRowLine(
-                      title: '系统代理绕过本地与局域网地址',
+                      title: '局域网和本机地址直连',
                       subtitle:
-                          '绕过 localhost、127.*、10.*、172.16–31.*、192.168.*、*.local 及 <local>',
+                          '访问本机、公司内网、路由器等局域网地址时不走代理（建议保持开启）',
                       showTopBorder: true,
                       trailing: OrbitSwitch(
                         value: prefs.bypassLocalAddresses,
-                        semanticLabel: '系统代理绕过本地与局域网地址',
+                        semanticLabel: '局域网和本机地址直连',
                         onChanged: (_) =>
                             controller.toggleBypassLocalAddresses(),
                       ),
@@ -195,38 +195,38 @@ class SettingsPage extends StatelessWidget {
               child: Column(
                 children: [
                   OrbitRowLine(
-                    title: '自动保存 SBM 节点更新',
-                    subtitle: '每 15 分钟同步当前账号。仅自动保存通过内核检查的出站更新，路由和 DNS 变化仍需确认。',
+                    title: '自动保存账号节点更新',
+                    subtitle: '每 15 分钟检查一次节点变化；仅自动保存安全的节点列表更新，路由或 DNS 变动仍会请你确认。',
                     trailing: OrbitSwitch(
                       value: prefs.portalAutoSave,
-                      semanticLabel: '自动保存 SBM 节点更新',
+                      semanticLabel: '自动保存账号节点更新',
                       onChanged: (value) => controller.updatePreferences(
                         prefs.copyWith(portalAutoSave: value),
                       ),
                     ),
                   ),
                   OrbitRowLine(
-                    title: '配置变更后自动重连',
+                    title: '修改配置后自动重连',
                     subtitle:
-                        '当前配置、端口或局域网绕过变更后自动重连，可能短暂断网。启动失败时尝试恢复一次。TUN 未安装服务时需确认授权。',
+                        '更新配置、更换端口或开关局域网直连后自动重连（可能短暂断网几秒）；若启动失败会自动恢复原连接。',
                     showTopBorder: true,
                     trailing: OrbitSwitch(
                       value: prefs.autoApplyConfig,
-                      semanticLabel: '配置变更后自动重连',
+                      semanticLabel: '修改配置后自动重连',
                       onChanged: (v) => controller.updatePreferences(
                         prefs.copyWith(autoApplyConfig: v),
                       ),
                     ),
                   ),
                   OrbitRowLine(
-                    title: '内核异常退出后自动重连',
+                    title: '意外断开后自动重连',
                     subtitle: caps.tunServiceInstalled
-                        ? '清理后等待 5 秒。本地代理和已安装按需服务的 TUN 自动重连。5 分钟内只尝试一次。'
-                        : '清理后等待 5 秒。本地代理自动重连，TUN 需确认管理员授权，后台时通过托盘提醒。5 分钟内只尝试一次。',
+                        ? '若代理核心意外退出，清理网络 5 秒后自动尝试重连一次（5 分钟内最多一次）。'
+                        : '若代理核心意外退出，5 秒后自动尝试重连（本地代理静默重连，全局网卡会弹出授权提示；5 分钟内最多一次）。',
                     showTopBorder: true,
                     trailing: OrbitSwitch(
                       value: prefs.autoReconnect,
-                      semanticLabel: '内核异常退出后自动重连',
+                      semanticLabel: '意外断开后自动重连',
                       onChanged: (v) => controller.updatePreferences(
                         prefs.copyWith(autoReconnect: v),
                       ),
@@ -236,8 +236,8 @@ class SettingsPage extends StatelessWidget {
                     OrbitRowLine(
                       title: '关闭窗口时',
                       subtitle: prefs.closeToTray
-                          ? '最小化到系统托盘，保持当前隧道连接'
-                          : '安全断开隧道并核查网络恢复后退出',
+                          ? '缩小到右下角系统托盘，保持后台连接不断开'
+                          : '安全断开代理并还原网络设置后退出程序',
                       showTopBorder: true,
                       trailing: OrbitSegmentedControl<bool>(
                         value: prefs.closeToTray,
@@ -265,7 +265,7 @@ class SettingsPage extends StatelessWidget {
             ),
             const SizedBox(height: 16),
 
-            _section(context, '内核管理'),
+            _section(context, '代理核心'),
             // Desktop-only core settings (hidden when capabilities don't support them, U01!)
             if (caps.canInstallCore) ...[
               OrbitBox(
@@ -277,14 +277,14 @@ class SettingsPage extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     OrbitRowLine(
-                      title: 'sing-box 官方内核',
+                      title: '代理核心组件（sing-box）',
                       subtitle:
-                          'v${core.targetVersion} · ${core.targetArch} · 官方校验包 (${(core.downloadSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB)',
+                          'v${core.targetVersion} · ${core.targetArch} · 约 ${(core.downloadSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB（自动进行安全校验）',
                       trailing: OrbitTag(
                         icon: core.verified
                             ? LucideIcons.shieldCheck
                             : LucideIcons.circleAlert,
-                        label: core.verified ? '已校验' : '未安装',
+                        label: core.verified ? '已就绪' : '未安装',
                         warning: !core.verified,
                       ),
                     ),
@@ -345,7 +345,7 @@ class SettingsPage extends StatelessWidget {
                         runSpacing: 8,
                         children: [
                           OrbitButton(
-                            label: core.verified ? '重新下载校验' : '下载官方内核',
+                            label: core.verified ? '重新下载安装' : '一键下载安装',
                             icon: LucideIcons.download,
                             style: core.verified
                                 ? OrbitButtonStyle.secondary
@@ -355,7 +355,7 @@ class SettingsPage extends StatelessWidget {
                                 : controller.downloadOfficialCore,
                           ),
                           OrbitButton(
-                            label: '选择官方 ZIP',
+                            label: '离线导入 ZIP 包',
                             icon: LucideIcons.folderArchive,
                             onPressed: uiState.busyAction
                                 ? null
@@ -400,18 +400,18 @@ class SettingsPage extends StatelessWidget {
               const SizedBox(height: 16),
             ],
 
-            _section(context, '诊断与存储'),
+            _section(context, '故障排查与数据管理'),
             OrbitBox(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Column(
                 children: [
                   OrbitRowLine(
-                    title: '网络恢复核查',
+                    title: '网络恢复检查',
                     subtitle: snap.sessionId != null
-                        ? '当前会话正在运行，断开后可重新检查'
+                        ? '当前正在连接，断开后可点击检查'
                         : snap.recoveryItems.isEmpty
-                        ? '未发现未清理的系统代理、虚拟网卡或路由恢复记录'
-                        : '检测到 ${snap.recoveryItems.length} 项待确认记录',
+                        ? '系统代理、虚拟网卡和路由状态正常，没有发现残留'
+                        : '发现 ${snap.recoveryItems.length} 项未还原的网络设置',
                     trailing: Wrap(
                       spacing: 6,
                       children: [
@@ -427,7 +427,7 @@ class SettingsPage extends StatelessWidget {
                           ),
                         OrbitButton(
                           label: needsTunRecovery(snap.recoveryItems)
-                              ? '检查 TUN 残留…'
+                              ? '检查网络残留'
                               : '重新检查',
                           compact: true,
                           onPressed: snap.sessionId == null
@@ -438,23 +438,45 @@ class SettingsPage extends StatelessWidget {
                     ),
                   ),
                   OrbitRowLine(
-                    title: '启动失败诊断',
-                    subtitle: '本机保留最近 20 次启动失败的检查步骤与耗时。清空日志可删除历史记录，不保存内核原始输出。',
+                    title: '启动故障记录',
+                    subtitle: '仅在本机保存最近 20 次连接失败原因，方便排查问题；在日志页点清空即可删除。',
                     showTopBorder: true,
                     trailing: const OrbitTag(
                       icon: LucideIcons.hardDrive,
-                      label: '已启用',
+                      label: '已开启',
                     ),
                   ),
                   OrbitRowLine(
                     title: '运行日志',
-                    subtitle: '查看运行事件和启动诊断，日志不会自动上传',
+                    subtitle: '查看运行记录和故障排查信息，软件不会自动上传',
                     showTopBorder: true,
                     trailing: OrbitButton(
                       label: '查看日志',
                       icon: LucideIcons.terminal,
                       style: OrbitButtonStyle.link,
                       onPressed: () => controller.setPage(NavPage.logs),
+                    ),
+                  ),
+                  OrbitRowLine(
+                    title: '清除全部数据',
+                    subtitle: '一键清空账号登录状态、全部配置与节点、分流规则缓存、日志与设置，恢复到初始状态',
+                    showTopBorder: true,
+                    trailing: OrbitButton(
+                      label: '一键清除全部数据',
+                      icon: LucideIcons.trash2,
+                      style: OrbitButtonStyle.danger,
+                      compact: true,
+                      onPressed:
+                          (uiState.busyAction ||
+                              uiState.downloadingUpdate ||
+                              uiState.signingOut ||
+                              snap.phase == ConnectionPhase.disconnecting)
+                          ? null
+                          : () => _confirmClearAllData(
+                              context,
+                              uiState,
+                              controller,
+                            ),
                     ),
                   ),
                 ],
@@ -464,7 +486,7 @@ class SettingsPage extends StatelessWidget {
             const OrbitBanner(
               tone: OrbitBannerTone.notice,
               message:
-                  '隐私承诺：默认不上传日志、不做后台测速、不读取剪贴板、不自动连接；本机配置原文及远程地址由 Windows DPAPI 当前用户加密保护。',
+                  '隐私说明：澄流不会上传日志或上网记录，不会在后台偷偷测速，也不会读取剪贴板；账号与配置仅在本机加密保存。',
             ),
             const SizedBox(height: 12),
             Wrap(
@@ -503,6 +525,124 @@ Widget _section(BuildContext context, String title) => Padding(
     ).copyWith(color: context.orbit.accentPrimary),
   ),
 );
+
+Future<void> _confirmClearAllData(
+  BuildContext context,
+  ClientUiState uiState,
+  ClientController controller,
+) async {
+  final snap = uiState.snapshot;
+  final canClearCore = snap.capabilities.canInstallCore && snap.core.installed;
+  var clearCore = false;
+  final confirmed = await showOrbitModal<bool>(
+    context: context,
+    title: '清除全部本机数据？',
+    icon: LucideIcons.shieldAlert,
+    body: StatefulBuilder(
+      builder: (ctx, setModalState) {
+        final t = ctx.orbit;
+        final itemStyle = TextStyle(
+          fontSize: 12.5,
+          height: 1.55,
+          color: t.textSecondary,
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '执行后将彻底清除本机全部使用痕迹并恢复初始状态：',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: t.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 10),
+            OrbitBox(
+              backgroundColor: t.appBg,
+              borderColor: t.borderSubtle,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('• 断开当前连接，并自动还原系统代理和网络设置', style: itemStyle),
+                  Text('• 退出当前账号登录，并清除本机保存的登录状态', style: itemStyle),
+                  Text('• 删除所有已保存的账号配置、本地配置、订阅和节点', style: itemStyle),
+                  Text('• 清空分流规则缓存、运行缓存和已下载的更新安装包', style: itemStyle),
+                  Text('• 清空运行日志与故障记录，所有设置恢复为默认', style: itemStyle),
+                ],
+              ),
+            ),
+            if (canClearCore) ...[
+              const SizedBox(height: 12),
+              OrbitBox(
+                backgroundColor: t.appBg,
+                borderColor: t.borderSubtle,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '同时删除已下载的代理核心（sing-box）',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: t.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '默认保留代理核心以便下次直接使用；开启后会一并删除（下次需重新下载 ${(snap.core.downloadSizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB）',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: t.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    OrbitSwitch(
+                      value: clearCore,
+                      semanticLabel: '同时删除已下载的代理核心（sing-box）',
+                      onChanged: (v) => setModalState(() => clearCore = v),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            const OrbitBanner(
+              tone: OrbitBannerTone.error,
+              message: '清除后无法撤销。你电脑上原有的本地配置文件不会受影响。',
+            ),
+          ],
+        );
+      },
+    ),
+    actions: [
+      OrbitButton(
+        label: '取消',
+        onPressed: () => Navigator.of(context).pop(false),
+      ),
+      OrbitButton(
+        label: '确认清除全部数据',
+        icon: LucideIcons.trash2,
+        style: OrbitButtonStyle.danger,
+        onPressed: () => Navigator.of(context).pop(true),
+      ),
+    ],
+  );
+  if (confirmed == true) {
+    await controller.clearAllData(clearCore: clearCore);
+  }
+}
 
 class _AppUpdateCard extends StatelessWidget {
   const _AppUpdateCard({
@@ -597,7 +737,7 @@ class _AppUpdateCard extends StatelessWidget {
                 ),
                 if (update.canDownload)
                   OrbitButton(
-                    label: uiState.downloadingUpdate ? '下载中…' : '下载 MSI 更新',
+                    label: uiState.downloadingUpdate ? '下载中…' : '下载更新安装包',
                     icon: LucideIcons.download,
                     style: OrbitButtonStyle.primary,
                     onPressed: busy ? null : controller.downloadAppUpdate,
@@ -628,7 +768,7 @@ class _AppUpdateCard extends StatelessWidget {
           ),
           OrbitRowLine(
             title: '启动时自动检查更新',
-            subtitle: '应用启动后向 GitHub 仓库查询公开发布元数据，不上传本机数据；离线时静默跳过',
+            subtitle: '打开软件时自动查询是否有新版本，不上传任何本机数据；断网时自动跳过',
             showTopBorder: true,
             trailing: OrbitSwitch(
               value: prefs.autoCheckUpdates,

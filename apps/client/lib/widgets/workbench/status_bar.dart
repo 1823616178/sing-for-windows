@@ -20,8 +20,8 @@ class _DesktopStatusBar extends StatelessWidget {
     final t = context.orbit;
     final prof = snap.activeProfile;
     final rulesText = prof != null
-        ? '规则快照 ${prof.stagedRuleCount} / ${prof.ruleSetCount}'
-        : '规则快照 0 / 0';
+        ? '分流规则 ${prof.stagedRuleCount} / ${prof.ruleSetCount}'
+        : '分流规则 0 / 0';
 
     return Container(
       height: 26,
@@ -93,7 +93,7 @@ class _DesktopStatusBar extends StatelessWidget {
               const SizedBox(width: 10),
             ],
             Tooltip(
-              message: '隐私优先：默认不主动探测外网，仅在手动测速时发起请求',
+              message: '为了保护隐私，不会在后台偷偷检测外网，仅在你点击测速时发起测试',
               child: Text(
                 snap.reachability.label,
                 style: TextStyle(color: t.textMuted),

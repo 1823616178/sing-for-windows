@@ -8,7 +8,7 @@ class FakeClientBackend implements ClientBackend {
   @override
   Future<AppSnapshot> deactivateProfile(String id) async => _snapshot;
   @override
-  Future<String> portalHealth(String base) async => '中心在线';
+  Future<String> portalHealth(String base) async => '服务器在线，可正常登录和使用';
   String? nickname;
   bool changed = false;
   bool linked = false;
@@ -337,6 +337,7 @@ class FakeClientBackend implements ClientBackend {
     required String displayName,
     required String invite,
   }) async {
+    lastRegisterBaseUrl = baseUrl;
     invitation = invite;
     return true;
   }
@@ -413,7 +414,7 @@ class FakeClientBackend implements ClientBackend {
       throw const ClientError(
         code: 'portal_session_expired',
         stage: 'import',
-        userMessage: 'SBM 登录已失效，请重新登录',
+        userMessage: '登录已过期，请重新登录',
         retryable: false,
       );
     }
@@ -491,6 +492,8 @@ class FakeClientBackend implements ClientBackend {
   }
 
   int loginCount = 0;
+  String? lastLoginBaseUrl;
+  String? lastRegisterBaseUrl;
   String? loginRouting;
   int rotations = 0;
   @override
@@ -518,8 +521,10 @@ class FakeClientBackend implements ClientBackend {
     String? routing,
   }) async {
     loginCount++;
+    lastLoginBaseUrl = baseUrl;
     loginRouting = routing;
-    if ((baseUrl != 'https://panel.example.test' &&
+    if ((baseUrl != defaultPortalBaseUrl &&
+            baseUrl != 'https://panel.example.test' &&
             baseUrl != 'http://panel.example.test') ||
         userName != 'alice' ||
         password != ' test ') {
@@ -533,7 +538,7 @@ class FakeClientBackend implements ClientBackend {
     final summary = createSampleConnectedSnapshot().profiles.first;
     return ImportPreview(
       previewId: 'prv-sbm',
-      suggestedName: 'SBM · panel.example.test',
+      suggestedName: '澄流账号 · alice',
       sourceKind: 'sbm_portal',
       sourceIsHttp: baseUrl.startsWith('http://'),
       rawSha256: 'sha-test',
@@ -567,7 +572,7 @@ class FakeClientBackend implements ClientBackend {
         code: 'validation_failed',
         stage: 'import',
         retryable: false,
-        userMessage: '中心分流规则集尚未就绪，请联系管理员同步，或切换为全局代理',
+        userMessage: '服务器分流规则尚未准备好，请联系管理员更新，或先切换为「全局代理」',
       );
     }
     pendingRouting = routing;
@@ -1003,6 +1008,58 @@ class FakeClientBackend implements ClientBackend {
   Future<UserPreferences> updatePreferences(UserPreferences prefs) async {
     _snapshot = _snapshot.copyWith(preferences: prefs);
     return prefs;
+  }
+
+  int clearAllDataCount = 0;
+  bool? lastClearCore;
+  bool clearAllPortalRevoked = true;
+  Object? clearAllError;
+
+  @override
+  Future<ClearAllDataResult> clearAllData({bool clearCore = false}) async {
+    clearAllDataCount++;
+    lastClearCore = clearCore;
+    if (clearAllError != null) {
+      throw clearAllError!;
+    }
+    final hadPortal = _snapshot.portalProfileId != null;
+    final nextCore = clearCore
+        ? CoreInfo(
+            targetVersion: _snapshot.core.targetVersion,
+            targetArch: _snapshot.core.targetArch,
+            installed: false,
+            verified: false,
+            exeSha256: '',
+            zipSha256: _snapshot.core.zipSha256,
+            sourceUrl: _snapshot.core.sourceUrl,
+            downloadSizeBytes: _snapshot.core.downloadSizeBytes,
+            buildTags: const [],
+          )
+        : _snapshot.core;
+    _snapshot = AppSnapshot(
+      seq: ++_seq,
+      phase: nextCore.verified
+          ? ConnectionPhase.missingProfile
+          : ConnectionPhase.missingCore,
+      reachability: ReachabilityState.unchecked,
+      core: nextCore,
+      profiles: const [],
+      controlApiHealthy: false,
+      elapsedSecs: 0,
+      trafficHistory: const [],
+      logs: const [],
+      startupDiagnostics: const [],
+      recoveryItems: const [],
+      appVersion: _snapshot.appVersion,
+      appUpdate: AppUpdateInfo.idle(currentVersion: _snapshot.appVersion),
+      preferences: const UserPreferences(),
+      capabilities: _snapshot.capabilities,
+    );
+    return ClearAllDataResult(
+      snapshot: _snapshot,
+      hadPortalSession: hadPortal,
+      portalRevoked: hadPortal ? clearAllPortalRevoked : true,
+    );
   }
 
   @override

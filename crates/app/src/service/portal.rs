@@ -31,11 +31,38 @@ pub(super) enum Change {
 }
 
 impl Session {
-    fn valid(&self) -> bool {
+    pub(in crate::service) fn valid(&self) -> bool {
         !self.access_token.is_empty() && self.expires_ts > Utc::now().timestamp()
     }
 
-    async fn revoke_unused(&self) {
+    pub(in crate::service) fn token(&self) -> &str {
+        &self.access_token
+    }
+
+    pub(in crate::service) async fn logout_remote(&self) -> bool {
+        let Ok(portal) = Portal::new(&self.origin) else {
+            return false;
+        };
+        let response = portal
+            .client
+            .post(portal.endpoint("logout"))
+            .bearer_auth(&self.access_token)
+            .json(&serde_json::json!({}))
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await;
+        match response {
+            Ok(resp) if resp.status() == StatusCode::UNAUTHORIZED => true,
+            Ok(resp) => read_response(resp, true)
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice::<account::Ack>(&b).ok())
+                .is_some_and(|a| a.ok),
+            Err(_) => false,
+        }
+    }
+
+    pub(in crate::service) async fn revoke_unused(&self) {
         if let Ok(portal) = Portal::new(&self.origin) {
             let _ = portal
                 .client
@@ -63,7 +90,7 @@ fn validate_server(server: Option<&str>) -> Result<(), AppError> {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
     }) {
-        return Err(error("服务器 ID 限 1–32 位小写字母、数字、下划线或短横线"));
+        return Err(error("地区编号只能包含 1–32 位小写字母、数字、下划线或短横线"));
     }
     Ok(())
 }
@@ -112,7 +139,7 @@ pub(super) fn normalize_routing(raw: Option<String>) -> Result<Option<String>, A
     }
     match trimmed {
         "global" | "cn" | "direct" => Ok(Some(trimmed.to_string())),
-        _ => Err(error("分流模式仅支持 global、cn 或 direct")),
+        _ => Err(error("分流方式仅支持全局代理、智能分流或全局直连")),
     }
 }
 
@@ -142,16 +169,16 @@ fn expired() -> AppError {
     AppError::new(
         ErrorCode::PortalSessionExpired,
         ErrorStage::Import,
-        "SBM 登录已失效，请重新登录",
+        "登录已过期，请重新登录",
     )
 }
 
 fn network(_: reqwest::Error) -> AppError {
-    error("无法连接 SBM，请检查中心地址、证书（HTTPS）和网络连接")
+    error("无法连接账号服务器，请检查网络是否正常")
 }
 
 fn invalid_response() -> AppError {
-    error("中心响应格式不正确，请检查 SBM 地址和版本")
+    error("服务器返回的数据格式异常，请稍后重试或联系管理员")
 }
 
 struct Portal<'a> {
@@ -166,7 +193,7 @@ impl Portal<'_> {
             AppError::new(
                 ErrorCode::UrlInvalid,
                 ErrorStage::Import,
-                "请输入有效的中心地址（支持 http:// 或 https://），例如 https://panel.example.com",
+                "服务器地址格式无效",
             )
         };
         let url = Url::parse(base.trim()).map_err(|_| invalid())?;
@@ -204,12 +231,12 @@ impl Portal<'_> {
         let status = read_json(self.client.get(self.endpoint("status")), false).await?;
         let status: Status = serde_json::from_slice(&status).map_err(|_| invalid_response())?;
         if !status.enabled {
-            return Err(error("SBM 用户门户未启用，请联系管理员"));
+            return Err(error("账号登录服务尚未开启，请联系管理员"));
         }
         if !status.auth_modes.iter().any(|s| s == "bearer")
             || !status.config_formats.iter().any(|s| s == "windows-tun")
         {
-            return Err(error("此中心不支持桌面登录或 Windows TUN 配置，请升级 SBM"));
+            return Err(error("当前服务器版本过旧，暂不支持本客户端，请联系管理员升级"));
         }
         Ok(())
     }
@@ -312,16 +339,16 @@ async fn read_response(
     match response.status() {
         StatusCode::OK => (),
         StatusCode::UNAUTHORIZED if authenticated => return Err(expired()),
-        StatusCode::UNAUTHORIZED => return Err(error("用户名或密码错误，或账号尚未获准登录")),
+        StatusCode::UNAUTHORIZED => return Err(error("用户名或密码错误，或账号还未通过审核")),
         StatusCode::FORBIDDEN => {
-            return Err(error("无权访问，请确认用户门户、账号状态和用户组授权"))
+            return Err(error("暂无权限访问，请确认账号状态与分组权限"))
         }
         StatusCode::CONFLICT if authenticated => {
             return Err(error(
-                "暂时无法获取配置，请检查用户组授权、节点发布回执及中心分流规则集同步状态",
+                "暂时无法获取配置，请联系管理员检查账号权限、节点状态和分流规则",
             ))
         }
-        StatusCode::BAD_REQUEST => return Err(error("请检查 SBM 用户名和登录参数")),
+        StatusCode::BAD_REQUEST => return Err(error("用户名或登录信息格式不正确，请重新检查")),
         StatusCode::TOO_MANY_REQUESTS => {
             let wait = response
                 .headers()
@@ -329,14 +356,14 @@ async fn read_response(
                 .and_then(|s| s.to_str().ok())
                 .and_then(|s| s.parse::<u32>().ok());
             return Err(match wait {
-                Some(seconds) => error(&format!("操作过于频繁，请在 {seconds} 秒后重试")),
-                None => error("操作过于频繁，请稍后重试"),
+                Some(seconds) => error(&format!("操作太频繁，请 {seconds} 秒后再试")),
+                None => error("操作太频繁，请稍后再试"),
             }
             .retryable(true));
         }
-        StatusCode::NOT_FOUND => return Err(error("中心未提供此功能，请检查版本和服务地址")),
-        s if s.is_redirection() => return Err(error("中心返回了跳转，请直接填写最终中心地址")),
-        s if s.is_server_error() => return Err(error("SBM 服务暂不可用，请稍后重试")),
+        StatusCode::NOT_FOUND => return Err(error("服务器暂不支持此功能，请联系管理员")),
+        s if s.is_redirection() => return Err(error("服务器发生了异常跳转，请联系管理员检查配置")),
+        s if s.is_server_error() => return Err(error("账号服务器暂时繁忙，请稍后重试")),
         _ => return Err(invalid_response()),
     }
     let limit = if authenticated {
@@ -350,7 +377,7 @@ async fn read_response(
             return Err(AppError::new(
                 ErrorCode::InputTooLarge,
                 ErrorStage::Import,
-                "SBM 响应过大，配置上限为 2 MiB",
+                "服务器返回的配置文件过大（超过 2 MiB 上限）",
             ));
         }
         bytes.extend_from_slice(&chunk);
@@ -363,7 +390,7 @@ impl AppService {
     fn check_login_available(&self, inner: &AppInner) -> Result<(), AppError> {
         if let Some(id) = &inner.portal_profile_id {
             if self.store.read_portal_session::<Session>(id)?.valid() {
-                return Err(error("本机仅支持一个 SBM 账号，请先退出当前登录"));
+                return Err(error("本机同时只能登录一个账号，请先退出当前账号"));
             }
         }
         Ok(())
@@ -388,7 +415,7 @@ impl AppService {
             AppError::new(
                 ErrorCode::PortalSignedOut,
                 ErrorStage::Import,
-                "已退出 SBM 登录，重新登录后可继续同步",
+                "当前账号已退出登录，重新登录后可继续同步",
             )
         };
         if inner.portal_profile_id.as_deref() != Some(id) {
@@ -443,7 +470,7 @@ impl AppService {
         let portal = Portal::new(&base_url)?;
         let name = user_name.trim();
         if name.is_empty() || password.is_empty() {
-            return Err(error("请填写用户名和密码"));
+            return Err(error("请输入用户名和密码"));
         }
         let keep_routing = requested.is_none();
         let mut routing = normalize_routing(requested)?;
@@ -455,14 +482,14 @@ impl AppService {
                     .profiles
                     .iter()
                     .find(|p| p.id == *id && p.source_kind == ProfileSourceKind::SbmPortal)
-                    .ok_or_else(|| error("未找到原 SBM 配置"))?
+                    .ok_or_else(|| error("找不到原来的账号配置，请重新登录"))?
                     .name
                     .clone()
             };
             let old: Session = self.store.read_portal_session(id)?;
             if old.origin != portal.origin || old.user_name != name {
                 return Err(error(
-                    "更新此配置请使用原中心和账号。更换账号请先退出登录，再从添加配置登录",
+                    "更新此配置需使用原来的服务器和账号；如需换号，请先退出当前登录",
                 ));
             }
             server = old.server;
@@ -472,10 +499,9 @@ impl AppService {
             }
             title
         } else {
-            let host = portal.origin.split_once("://").unwrap().1;
             match &server {
-                Some(id) => format!("SBM · {host} · {id}"),
-                None => format!("SBM · {host}"),
+                Some(id) => format!("澄流账号 · {name}（{id}）"),
+                None => format!("澄流账号 · {name}"),
             }
         };
         validate_server(server.as_deref())?;

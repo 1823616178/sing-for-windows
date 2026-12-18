@@ -42,13 +42,13 @@ class _LogsPageState extends ConsumerState<LogsPage> {
       if (!mounted) return;
       final save = await showOrbitModal<bool>(
         context: context,
-        title: '导出脱敏日志',
+        title: '导出安全日志',
         icon: LucideIcons.fileText,
         body: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              '包含最近 500 条运行事件和最近 20 次启动失败诊断，不受筛选或暂停影响。请核对下方内容，保存后自行将 TXT 文件发给开发者。应用不会自动上传。',
+              '包含最近 500 条运行记录和最近 20 次启动故障记录（已自动隐藏密码、密钥等隐私信息）。软件不会自动上传，你可另存为 TXT 发给管理员排查问题。',
             ),
             const Divider(height: 24),
             SelectableText(
@@ -76,10 +76,10 @@ class _LogsPageState extends ConsumerState<LogsPage> {
       );
       if (!mounted || save != true) return;
       if (await saveLogReport(report) && mounted) {
-        controller.showToast('已保存脱敏日志，可将 TXT 文件发给开发者');
+        controller.showToast('已保存日志，可将 TXT 文件发给管理员排查问题');
       }
     } on ClientError {
-      if (mounted) controller.showToast('无法生成脱敏日志，请重试');
+      if (mounted) controller.showToast('暂时无法生成日志内容，请重试');
     } on FormatException {
       if (mounted) controller.showToast('请使用 .txt 文件扩展名重新导出');
     } catch (_) {
@@ -201,7 +201,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                   onTap: () => _selectLevel(LogLevel.error),
                 ),
                 _LevelFilterChip(
-                  label: '启动诊断',
+                  label: '故障记录',
                   count: diagnostics.length,
                   selected: _diagnosticsOnly,
                   onTap: () => setState(() => _diagnosticsOnly = true),
@@ -289,7 +289,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                   },
                 ),
                 OrbitButton(
-                  label: _diagnosticsOnly ? '复制诊断' : '复制脱敏摘要',
+                  label: _diagnosticsOnly ? '复制故障记录' : '复制日志摘要',
                   icon: LucideIcons.copy,
                   compact: true,
                   onPressed: _diagnosticsOnly && filtered.isEmpty
@@ -306,8 +306,8 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                             if (context.mounted) {
                               controller.showToast(
                                 copyDiagnostics
-                                    ? '已复制 ${filtered.length} 条启动诊断'
-                                    : '已复制脱敏运行摘要到剪贴板',
+                                    ? '已复制 ${filtered.length} 条故障记录'
+                                    : '已复制安全日志摘要到剪贴板',
                               );
                             }
                           } catch (_) {
@@ -407,10 +407,10 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                             if (!narrow && logBox.maxWidth >= 520) ...[
                               const SizedBox(width: 10),
                               Tooltip(
-                                message: '仅在本机保存最近 20 次启动失败的脱敏诊断，清空日志时一并删除。',
+                                message: '仅在本机保存最近 20 次连接失败记录（已隐藏隐私信息），清空日志时会一并删除。',
                                 child: const OrbitTag(
                                   icon: LucideIcons.hardDrive,
-                                  label: '启动诊断 · 本机保存',
+                                  label: '故障记录 · 仅存本机',
                                 ),
                               ),
                             ],
@@ -441,8 +441,8 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                             Expanded(
                               child: Text(
                                 count == 0
-                                    ? '已冻结当前视图，新事件将在后台继续缓冲'
-                                    : '已冻结当前视图 · 后台新增 $count 条事件',
+                                    ? '已暂停自动刷新，新日志会在后台继续记录'
+                                    : '已暂停自动刷新 · 后台新增 $count 条日志',
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   color: t.accentPrimaryHover,
@@ -497,8 +497,8 @@ class _LogsPageState extends ConsumerState<LogsPage> {
                                     const SizedBox(height: 10),
                                     Text(
                                       _diagnosticsOnly && needle.isEmpty
-                                          ? '暂无启动失败记录'
-                                          : '暂无匹配的运行事件',
+                                          ? '暂无启动故障记录'
+                                          : '没有匹配的日志记录',
                                       style: TextStyle(
                                         fontSize: 13,
                                         color: t.textSecondary,
@@ -558,7 +558,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
         ),
         const SizedBox(height: 10),
         Text(
-          '运行日志保留最近 500 条。仅在本机保存最近 20 次启动失败的脱敏诊断，点击「清空」可一并删除。',
+          '最多保留最近 500 条运行记录与最近 20 次启动故障记录（已自动隐藏隐私信息），点击「清空」可全部删除。',
           style: TextStyle(fontSize: 12, color: t.textMuted),
         ),
       ],

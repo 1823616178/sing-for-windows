@@ -312,7 +312,7 @@ pub fn analyze_config_bytes_with_trusted_origin(
                 }
                 if !strict_route {
                     warnings.push(
-                        "strict_route 未开启：无法承诺所有系统 DNS 请求均经隧道转发".to_string(),
+                        "未开启严格防泄漏模式（strict_route）：部分系统域名解析可能不经过代理".to_string(),
                     );
                 }
             } else if typ == "mixed" && tun_count == 0 && mixed_count == 0 {
@@ -925,7 +925,7 @@ pub fn analyze_config_bytes_with_trusted_origin(
 
     if !stripped_fields.is_empty() {
         warnings.push(format!(
-            "Windows 运行副本将移除 {} 个 Linux 专用 TUN 字段",
+            "已为 Windows 自动清理 {} 个不适用的 Linux 网卡设置",
             stripped_fields.len()
         ));
     }
@@ -961,9 +961,9 @@ use validation::*;
 pub fn diff_profile_summaries(old: &ProfileSummary, new: &ProfileSummary) -> Vec<String> {
     let mut diffs = Vec::new();
     if old.raw_sha256 != new.raw_sha256 {
-        diffs.push("配置 JSON 原文内容已变化".to_string());
+        diffs.push("配置文件内容已更新".to_string());
     } else {
-        diffs.push("配置 JSON 原文未变化".to_string());
+        diffs.push("配置文件内容无变化".to_string());
     }
 
     let old_nodes: HashSet<&str> = old.nodes.iter().map(|n| n.tag.as_str()).collect();
@@ -1000,7 +1000,7 @@ pub fn diff_profile_summaries(old: &ProfileSummary, new: &ProfileSummary) -> Vec
     }
     if old.rule_set_count != new.rule_set_count {
         diffs.push(format!(
-            "规则集数量：{} → {}",
+            "分流规则数量：{} → {}",
             old.rule_set_count, new.rule_set_count
         ));
     }

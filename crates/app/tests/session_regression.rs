@@ -74,13 +74,13 @@ async fn core_and_portal_failures_are_written_to_the_log() {
         .get_snapshot()
         .logs
         .iter()
-        .any(|entry| entry.message.contains("内核准备失败")));
+        .any(|entry| entry.message.contains("代理核心安装失败")));
     svc.sync_portal_config("missing", 1).await.unwrap_err();
     assert!(svc
         .get_snapshot()
         .logs
         .iter()
-        .any(|entry| entry.message.contains("门户同步失败")));
+        .any(|entry| entry.message.contains("账号配置同步失败")));
 }
 
 #[tokio::test]

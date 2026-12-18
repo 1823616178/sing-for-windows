@@ -115,7 +115,7 @@ fn portal_storage_error() -> AppError {
     AppError::new(
         ErrorCode::Storage,
         ErrorStage::Storage,
-        "无法读取或保存 SBM 会话，请重新添加配置",
+        "无法读取或保存账号登录状态，请重新登录",
     )
 }
 
@@ -483,7 +483,64 @@ impl ProfileStore {
             return Err(AppError::new(
                 ErrorCode::Storage,
                 ErrorStage::Storage,
-                "已移除账号，但部分配置文件或缓存清理失败，请检查文件占用和访问权限",
+                "已退出账号，但部分旧缓存文件被占用未能删除，请关闭相关程序后重试",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn has_local_recovery_ledger(&self) -> bool {
+        !matches!(self.root.join("recovery.json").try_exists(), Ok(false))
+    }
+
+    /// Clear all local user data (profiles, encrypted tokens/URLs, caches, staged rules/updates,
+    /// startup diagnostics, and preferences). Optionally removes the installed sing-box core as well.
+    /// Never removes an active `recovery.json` ledger or its referenced session directory.
+    pub fn purge_all_data(
+        &self,
+        clear_core: bool,
+        keep_recovery_sessions: bool,
+    ) -> Result<(), AppError> {
+        let mut failed = false;
+
+        if !remove_file_safe(&self.index_path()) {
+            failed = true;
+            let _ = self.save_index(&StoredIndex::default());
+        }
+        if !remove_file_safe(&self.prefs_path()) {
+            failed = true;
+            let _ = self.save_preferences(&UserPreferences::default());
+        }
+        failed |= !remove_file_safe(&self.root.join("startup-failures.json"));
+
+        failed |= !remove_dir_safe(&self.root.join("profiles"));
+        failed |= !remove_dir_safe(&self.root.join("caches"));
+
+        let staging = self.staging_dir();
+        failed |= !remove_dir_safe(&staging.join("rules"));
+        failed |= !remove_dir_safe(&staging.join("check"));
+        failed |= !remove_dir_safe(&staging.join("updates"));
+        failed |= !remove_dir_safe(&staging.join("handoff"));
+
+        if !keep_recovery_sessions {
+            failed |= !remove_dir_safe(&self.root.join("sessions"));
+            let _ = remove_file_safe(&self.root.join("session.lock"));
+        }
+
+        if clear_core {
+            failed |= !remove_dir_safe(&self.cores_dir());
+            failed |= !remove_dir_safe(&staging.join("cores"));
+            failed |= !remove_dir_safe(&staging);
+        } else if chengliu_windows_helper::win_sec::reject_reparse_points(&staging).is_ok() {
+            // Remove the staging directory itself only when it is completely empty (no cores/).
+            let _ = fs::remove_dir(&staging);
+        }
+
+        if failed {
+            return Err(AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "已清空登录状态、配置与设置，但仍有部分缓存文件被占用未能删除，请稍后重试",
             ));
         }
         Ok(())
@@ -515,6 +572,83 @@ impl ProfileStore {
                 }
             }
         }
+    }
+}
+
+fn clear_readonly_bit(path: &Path) {
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+}
+
+fn remove_file_safe(path: &Path) -> bool {
+    if chengliu_windows_helper::win_sec::reject_reparse_points(path).is_err() {
+        return false;
+    }
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => {
+            clear_readonly_bit(path);
+            match fs::remove_file(path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            }
+        }
+    }
+}
+
+fn remove_dir_safe(dir: &Path) -> bool {
+    if chengliu_windows_helper::win_sec::reject_reparse_points(dir).is_err() {
+        return false;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    let mut ok = true;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            ok = false;
+            continue;
+        };
+        let path = entry.path();
+        if chengliu_windows_helper::win_sec::reject_reparse_points(&path).is_err() {
+            ok = false;
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            ok = false;
+            continue;
+        };
+        if kind.is_dir() {
+            ok &= remove_dir_safe(&path);
+        } else {
+            ok &= remove_file_safe(&path);
+        }
+    }
+    if ok {
+        match fs::remove_dir(dir) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => {
+                clear_readonly_bit(dir);
+                match fs::remove_dir(dir) {
+                    Ok(()) => true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                    Err(_) => false,
+                }
+            }
+        }
+    } else {
+        false
     }
 }
 
@@ -593,5 +727,73 @@ mod tests {
             .unwrap();
         atomic_write(&path, b"new").unwrap();
         drop(locked_same);
+    }
+
+    #[test]
+    fn purge_all_data_clears_user_data_and_respects_core_and_recovery_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::new(dir.path().to_path_buf()).unwrap();
+
+        let pid = "prf-0123456789abcdef0123456789abcdef";
+        store.write_raw_config(pid, 1, b"{}").unwrap();
+        store.write_source_url(pid, "https://example.invalid/sub").unwrap();
+        store.save_index(&StoredIndex::default()).unwrap();
+        store.save_preferences(&UserPreferences {
+            high_contrast: true,
+            ..UserPreferences::default()
+        }).unwrap();
+        std::fs::write(dir.path().join("startup-failures.json"), b"[]").unwrap();
+        let (_, staged_rule) = store.store_staged_rule(b"rule-bytes").unwrap();
+        let check_file = store.staging_dir().join("check").join("c.json");
+        std::fs::create_dir_all(check_file.parent().unwrap()).unwrap();
+        std::fs::write(&check_file, b"{}").unwrap();
+        let update_file = store.updates_dir().join("Chengliu-0.3.7-x64.msi");
+        std::fs::create_dir_all(update_file.parent().unwrap()).unwrap();
+        std::fs::write(&update_file, b"msi").unwrap();
+        let cache_file = dir.path().join("caches").join(format!("{pid}-r1")).join("cache.db");
+        std::fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
+        std::fs::write(&cache_file, b"db").unwrap();
+
+        let session_rule = dir.path().join("sessions").join("ses-1").join("rules").join("a.srs");
+        std::fs::create_dir_all(session_rule.parent().unwrap()).unwrap();
+        std::fs::write(&session_rule, b"srs").unwrap();
+        let mut perms = fs::metadata(&session_rule).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&session_rule, perms).unwrap();
+
+        let core_exe = store.cores_dir().join("sing-box-1.14.9-windows-amd64").join("sing-box.exe");
+        std::fs::create_dir_all(core_exe.parent().unwrap()).unwrap();
+        std::fs::write(&core_exe, b"exe").unwrap();
+        let core_zip = store.core_zip_staging_path("sing-box.zip");
+        std::fs::create_dir_all(core_zip.parent().unwrap()).unwrap();
+        std::fs::write(&core_zip, b"zip").unwrap();
+        let ledger = dir.path().join("recovery.json");
+        std::fs::write(&ledger, b"{}").unwrap();
+
+        assert!(store.has_local_recovery_ledger());
+        store.purge_all_data(false, true).unwrap();
+
+        assert!(!dir.path().join("index.json").exists());
+        assert!(!dir.path().join("preferences.json").exists());
+        assert!(!dir.path().join("startup-failures.json").exists());
+        assert!(!dir.path().join("profiles").exists());
+        assert!(!dir.path().join("caches").exists());
+        assert!(!staged_rule.exists());
+        assert!(!check_file.exists());
+        assert!(!update_file.exists());
+        // Core and active recovery artifacts stay intact.
+        assert!(core_exe.exists());
+        assert!(core_zip.exists());
+        assert!(ledger.exists());
+        assert!(session_rule.exists());
+
+        // Clearing recovery ledger and passing clear_core=true removes everything including read-only session files and cores.
+        std::fs::remove_file(&ledger).unwrap();
+        assert!(!store.has_local_recovery_ledger());
+        store.purge_all_data(true, false).unwrap();
+
+        assert!(!dir.path().join("sessions").exists());
+        assert!(!store.cores_dir().exists());
+        assert!(!store.staging_dir().exists());
     }
 }

@@ -30,7 +30,7 @@ class _AccountFormState extends State<_AccountForm> {
       if (_first.text.isEmpty ||
           next.runes.length < 9 ||
           utf8.encode(next).length > 72) {
-        setState(() => message = '请填写原密码，新密码至少 9 个字符，最多 72 个 UTF-8 字节');
+        setState(() => message = '请输入原密码；新密码至少 9 位，且不超过 72 字节（中文约 24 个字）');
         return;
       }
       if (next != _repeat.text) {
@@ -38,7 +38,7 @@ class _AccountFormState extends State<_AccountForm> {
         return;
       }
     } else if (_first.text.trim().runes.length > 64) {
-      setState(() => message = '昵称最多 64 个字符');
+      setState(() => message = '昵称最多 64 个字');
       return;
     }
     setState(() {
@@ -90,7 +90,7 @@ class _AccountFormState extends State<_AccountForm> {
       if (widget.password) ...[
         const OrbitBanner(
           tone: OrbitBannerTone.warning,
-          message: '修改成功后，所有设备都需要重新登录。本机会断开代理，删除该账号的配置和缓存，返回登录页。',
+          message: '修改密码后，所有设备都需要用新密码重新登录。当前电脑会先断开代理，清理本地缓存并返回登录界面。',
         ),
         const SizedBox(height: 14),
         field('原密码', _first, icon: LucideIcons.lock),
@@ -98,7 +98,7 @@ class _AccountFormState extends State<_AccountForm> {
         field('确认新密码', _repeat, icon: LucideIcons.lockKeyhole, submit: true),
       ] else
         field(
-          '昵称（最多 64 个字符）',
+          '昵称（最多 64 个字）',
           _first,
           icon: LucideIcons.userRound,
           submit: true,
@@ -217,15 +217,15 @@ class _StatsState extends State<_Stats> {
                 if (data['partial'] == true) ...[
                   const SizedBox(height: 8),
                   Text(
-                    '中心仅保留部分时段的数据',
+                    '服务器仅保留了部分时段的数据',
                     style: TextStyle(fontSize: 12, color: t.warning),
                   ),
                 ],
                 const SizedBox(height: 8),
                 Text(
                   data['source'] == 'traffic'
-                      ? '中心未提供兼容的统计数据，当前显示流量历史汇总。'
-                      : '数据来自中心个人统计，包含今天已入账的流量。',
+                      ? '当前显示最近流量汇总数据。'
+                      : '数据来自服务器统计，包含今天已记录的流量。',
                   style: TextStyle(fontSize: 12, color: t.textMuted),
                 ),
               ],
@@ -281,8 +281,8 @@ class _SubscriptionState extends State<_Subscription> {
         context,
         create ? '生成新订阅链接？' : '撤销订阅链接？',
         create
-            ? '将上传本账号可导出的 Windows 配置至中心 FTP，替换此账号原有链接。持有链接即可下载配置，请妥善保管。'
-            : '此链接将立即失效，已下载的配置仍会保留。',
+            ? '将生成一条新的专属订阅链接，并使旧链接失效。拿到链接即可下载你的节点配置，请勿泄露给他人。'
+            : '撤销后该订阅链接将立即失效（其他设备上已经导入的配置不受影响）。',
         create ? '确认生成' : '确认撤销',
       );
       if (!mounted || !confirmed) return;
@@ -333,7 +333,7 @@ class _SubscriptionState extends State<_Subscription> {
               : '暂无有效链接',
           subtitle: active
               ? '已访问 $count 次 · 上限 $maxCount'
-              : '使用中心 FTP 提供 Windows TUN 配置',
+              : '可生成专属链接，方便在其他设备上导入节点配置',
           trailing: OrbitButton(
             label: '刷新',
             icon: LucideIcons.refreshCw,
@@ -377,7 +377,7 @@ class _SubscriptionState extends State<_Subscription> {
           const SizedBox(height: 14),
           if (widget.overview?.supportsRouting == true) ...[
             Text(
-              '分流模式',
+              '分流方式',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
@@ -392,10 +392,10 @@ class _SubscriptionState extends State<_Subscription> {
                 for (final item in [
                   (
                     '',
-                    '跟随分组（${PortalOverview.routingLabel(widget.overview!.serverRouting ?? 'global')}）',
+                    '默认分流（${PortalOverview.routingLabel(widget.overview!.serverRouting ?? 'global')}）',
                     true,
                   ),
-                  ('cn', '中外分流', widget.overview!.rulesReady),
+                  ('cn', '智能分流', widget.overview!.rulesReady),
                   ('global', '全局代理', true),
                   ('direct', '全局直连', true),
                 ])

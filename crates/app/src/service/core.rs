@@ -21,7 +21,7 @@ impl AppService {
     pub async fn prepare_core_online(&self) -> Result<CoreInfo, AppError> {
         let manifest = current_manifest();
         let dest_zip = self.store.core_zip_staging_path(manifest.zip_name);
-        self.push_log(LogLevel::Info, "开始从官方发布源下载内核");
+        self.push_log(LogLevel::Info, "开始下载代理核心（sing-box）…");
 
         let tx = self.events.clone();
         let inner_arc = Arc::clone(&self.inner);
@@ -48,7 +48,7 @@ impl AppService {
     }
 
     pub async fn prepare_core_offline(&self, zip_path: String) -> Result<CoreInfo, AppError> {
-        self.push_log(LogLevel::Info, "正在核验用户选择的本地官方内核 ZIP 包");
+        self.push_log(LogLevel::Info, "正在检查所选的代理核心压缩包…");
         self.install_verified_core_zip(PathBuf::from(zip_path))
             .await
             .inspect_err(|err| self.push_log(LogLevel::Warn, Diagnostic::CoreFailure(err.code)))
@@ -65,7 +65,7 @@ impl AppService {
                     AppError::new(
                         ErrorCode::Internal,
                         ErrorStage::Core,
-                        "内核校验任务异常中断",
+                        "代理核心校验中途意外中断，请重试",
                     )
                 })??;
 
@@ -98,7 +98,7 @@ impl AppService {
             inner.last_error = None;
             recompute_prerequisites(&mut inner);
         }
-        self.push_log(LogLevel::Info, "官方内核校验通过并已就绪");
+        self.push_log(LogLevel::Info, "代理核心（sing-box）安装并验证成功，可以开始连接");
         self.emit_snapshot();
         Ok(info)
     }

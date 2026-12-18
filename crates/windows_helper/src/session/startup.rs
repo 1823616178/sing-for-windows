@@ -964,19 +964,19 @@ impl HelperController {
                 .retryable(true)
             } else {
                 let msg = if report.exited {
-                    "内核在就绪前异常退出"
+                    "代理核心启动中途意外退出，请查看故障记录了解原因"
                 } else if !port_verified {
-                    "未能确认内核控制端口已监听，本次连接已停止。请查看启动诊断"
+                    "代理核心未能正常启动，连接已停止，请查看故障记录"
                 } else if api_snapshot.is_none() {
-                    "内核控制接口未在预期时间内响应，已停止本次连接"
+                    "代理核心响应超时，已自动停止本次连接，请重试"
                 } else if proxy_mode == ProxyMode::LocalProxy && !mixed_port_verified {
-                    "本地代理端口未能在预期时间内监听成功，已停止本次连接"
+                    "本地代理端口未能及时开启，已停止本次连接，请重试或更换端口"
                 } else if proxy_mode == ProxyMode::LocalProxy {
-                    "内核代理分流模式未能同步就绪，已停止本次连接"
+                    "代理分流模式未能生效，已停止本次连接，请重试"
                 } else if report.step == ReadinessStep::DnsMissing {
-                    "TUN 网卡与路由已生效，但未检测到隧道 DNS 配置，已停止本次连接"
+                    "全局网卡（TUN）已创建，但系统 DNS 未接管成功，已自动停止本次连接"
                 } else {
-                    "未检测到预期虚拟网卡或路由生效，已停止本次连接"
+                    "全局网卡（TUN）或系统路由未能生效，已自动停止本次连接"
                 };
                 AppError::new(ErrorCode::ReadinessTimeout, ErrorStage::Readiness, msg)
                     .retryable(true)

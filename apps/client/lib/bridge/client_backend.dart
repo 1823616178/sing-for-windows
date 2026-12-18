@@ -116,6 +116,7 @@ abstract class ClientBackend {
 
   Future<UserPreferences> updatePreferences(UserPreferences prefs);
   Future<AppSnapshot> clearLogs();
+  Future<ClearAllDataResult> clearAllData({bool clearCore = false});
   Future<String> exportSanitizedLogs();
 
   Future<AppUpdateInfo> checkAppUpdate();
@@ -135,8 +136,8 @@ class RustClientBackend implements ClientBackend {
   Future<String> portalHealth(String base) => _call(
     () => rust_api.portalHealth(baseUrl: base),
     (j) => j['health'] == true && j['ready'] == true
-        ? '中心在线，服务已就绪，支持 Windows TUN'
-        : '门户可用，中心探活未全部通过，请检查反向代理和服务状态',
+        ? '服务器在线，可正常登录和使用'
+        : '服务器可访问，但部分状态检测未通过，可能暂时不稳定',
   );
   @override
   Future<void> portalProfile(String id, String display) => _call<void>(
@@ -613,6 +614,12 @@ class RustClientBackend implements ClientBackend {
   @override
   Future<AppSnapshot> clearLogs() =>
       _call(rust_api.clearLogs, AppSnapshot.fromJson);
+
+  @override
+  Future<ClearAllDataResult> clearAllData({bool clearCore = false}) => _call(
+    () => rust_api.clearAllData(clearCore: clearCore),
+    ClearAllDataResult.fromJson,
+  );
 
   @override
   Future<String> exportSanitizedLogs() async {

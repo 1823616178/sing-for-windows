@@ -111,7 +111,7 @@ impl AppService {
             || password.len() > 72
             || password.contains(['\0', '\n', '\r'])
         {
-            return Err(error("密码至少 9 个字符，最多 72 个 UTF-8 字节"));
+            return Err(error("密码至少 9 位，且不能超过 72 字节（中文约 24 个字）"));
         }
         portal.check_status().await?;
         let mut params =
@@ -127,10 +127,10 @@ impl AppService {
             .await
             .map_err(network)?;
         match response.status() {
-            StatusCode::FORBIDDEN => return Err(error("注册受限，请检查邀请码是否有效或已过期")),
-            StatusCode::CONFLICT => return Err(error("用户名已被使用或保留，请更换用户名")),
+            StatusCode::FORBIDDEN => return Err(error("暂时无法注册，请检查邀请码是否有效或已过期")),
+            StatusCode::CONFLICT => return Err(error("该用户名已被使用，请换一个用户名")),
             StatusCode::BAD_REQUEST => return Err(error("请检查用户名、昵称、密码和邀请码格式")),
-            StatusCode::PAYLOAD_TOO_LARGE => return Err(error("中心账号数量已达上限")),
+            StatusCode::PAYLOAD_TOO_LARGE => return Err(error("服务器注册人数已达上限，请联系管理员")),
             _ => (),
         }
         let result: Registration = serde_json::from_slice(&read_response(response, false).await?)
@@ -145,11 +145,11 @@ impl AppService {
     pub(super) fn forget_token(&self, id: &str, stale: &Session) -> Result<(), AppError> {
         let mut inner = self.inner.lock().unwrap();
         if !inner.index.profiles.iter().any(|p| p.id == id) {
-            return Err(error("配置已删除"));
+            return Err(error("配置已被删除"));
         }
         let mut current: Session = self.store.read_portal_session(id)?;
         if current.access_token != stale.access_token {
-            return Err(error("会话已变更，请重新同步"));
+            return Err(error("登录状态已变更，请重新同步"));
         }
         current.access_token.clear();
         current.expires_ts = 0;
@@ -295,26 +295,7 @@ impl AppService {
             }
             return Err(err);
         }
-        let Ok(portal) = Portal::new(&session.origin) else {
-            return Ok(Logout { revoked: false });
-        };
-        let response = portal
-            .client
-            .post(portal.endpoint("logout"))
-            .bearer_auth(session.access_token)
-            .json(&json!({}))
-            .timeout(std::time::Duration::from_secs(5))
-            .send()
-            .await;
-        let revoked = match response {
-            Ok(resp) if resp.status() == StatusCode::UNAUTHORIZED => true,
-            Ok(resp) => read_response(resp, true)
-                .await
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Ack>(&b).ok())
-                .is_some_and(|a| a.ok),
-            Err(_) => false,
-        };
+        let revoked = session.logout_remote().await;
         Ok(Logout { revoked })
     }
 
@@ -327,7 +308,7 @@ impl AppService {
         let (portal, session, _) = self.portal_context(id).await?;
         let list = portal.devices(&session).await?;
         if !list.items.iter().any(|d| !d.current && d.id == device) {
-            return Err(error("该会话不存在或属于当前设备，请刷新列表"));
+            return Err(error("该设备已下线或属于当前电脑，请刷新列表"));
         }
         let response = portal
             .client
@@ -338,7 +319,7 @@ impl AppService {
             .await
             .map_err(network)?;
         if response.status() == StatusCode::NOT_FOUND {
-            return Err(error("该设备已退出，请刷新列表"));
+            return Err(error("该设备已退出登录，请刷新列表"));
         }
         let ack: Ack = serde_json::from_slice(&portal.read(&session, response).await?)
             .map_err(|_| invalid_response())?;
@@ -350,7 +331,7 @@ impl AppService {
 
     pub async fn portal_traffic(&self, id: &str, days: u32) -> Result<Traffic, AppError> {
         if !matches!(days, 7 | 30) {
-            return Err(error("只支持最近 7 天或 30 天"));
+            return Err(error("只支持查询最近 7 天或 30 天的流量"));
         }
         let (portal, session, _) = self.portal_context(id).await?;
         // Match the center's UTC+8 daily buckets. Include today even at midnight.

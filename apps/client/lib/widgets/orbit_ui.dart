@@ -1066,10 +1066,7 @@ Future<T?> showOrbitModal<T>({
                 Divider(height: 1, thickness: 1, color: t.borderSubtle),
                 // Body
                 Flexible(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
-                    child: body,
-                  ),
+                  child: _OrbitModalScrollBody(child: body),
                 ),
                 if (actions.isNotEmpty)
                   Divider(height: 1, thickness: 1, color: t.borderSubtle),
@@ -1095,4 +1092,38 @@ Future<T?> showOrbitModal<T>({
       );
     },
   );
+}
+
+class _OrbitModalScrollBody extends StatefulWidget {
+  const _OrbitModalScrollBody({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_OrbitModalScrollBody> createState() => _OrbitModalScrollBodyState();
+}
+
+class _OrbitModalScrollBodyState extends State<_OrbitModalScrollBody> {
+  final ScrollController _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scrollbar(
+      controller: _controller,
+      thumbVisibility: true,
+      interactive: true,
+      child: SingleChildScrollView(
+        controller: _controller,
+        primary: false,
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
+        child: widget.child,
+      ),
+    );
+  }
 }

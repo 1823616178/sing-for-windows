@@ -105,14 +105,14 @@ impl SessionCoordinator {
             return Err(AppError::new(
                 ErrorCode::RecoveryPending,
                 ErrorStage::Recovery,
-                "存在未完成的网络恢复记录，请先核查或重新检查",
+                "上次异常退出后仍有未还原的网络设置，请先点击「重新检查」",
             ));
         }
         if self.state.cleanup_required {
             return Err(AppError::new(
                 ErrorCode::Busy,
                 ErrorStage::Disconnect,
-                "上次连接仍在清理中，请等待清理完成后再重试",
+                "正在清理上次连接的网络设置，请稍等几秒再试",
             ));
         }
         match self.state.phase {
@@ -139,35 +139,35 @@ impl SessionCoordinator {
                 return Err(AppError::new(
                     ErrorCode::Busy,
                     ErrorStage::Disconnect,
-                    "正在断开连接，请等待停止与网络核查完成",
+                    "正在断开连接并还原网络，请稍候",
                 ));
             }
             ConnectionPhase::MissingCore => {
                 return Err(AppError::new(
                     ErrorCode::CoreMissing,
                     ErrorStage::Core,
-                    "请先下载或导入官方 sing-box 内核",
+                    "请先安装代理核心（sing-box）再连接",
                 ));
             }
             ConnectionPhase::MissingProfile => {
                 return Err(AppError::new(
                     ErrorCode::ProfileNotFound,
                     ErrorStage::Import,
-                    "请先添加并启用一份配置",
+                    "请先登录账号或导入一份配置文件",
                 ));
             }
             ConnectionPhase::ProfileNeedsReview => {
                 return Err(AppError::new(
                     ErrorCode::WhitelistBlocked,
                     ErrorStage::Check,
-                    "当前配置尚未通过规则准备与内核检查",
+                    "当前配置尚未通过分流规则准备和可用性检查，请先刷新配置",
                 ));
             }
             ConnectionPhase::ControlApiLost => {
                 return Err(AppError::new(
                     ErrorCode::ControlApiLost,
                     ErrorStage::ControlApi,
-                    "控制接口失联，请先重新同步或断开连接",
+                    "与代理核心暂时失去联系，请先点击「重新同步」或「断开连接」",
                 ));
             }
             ConnectionPhase::Disconnected | ConnectionPhase::Failed => {}

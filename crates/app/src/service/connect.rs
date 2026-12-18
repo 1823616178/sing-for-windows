@@ -27,7 +27,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::RevisionConflict,
                     ErrorStage::Launch,
-                    "当前配置已变更，请重新连接",
+                    "当前配置已更新，请重新点击连接",
                 ));
             }
             let (op_id, started_new) = inner.coordinator.begin_connect(new_op, new_sid.clone())?;
@@ -57,10 +57,10 @@ impl AppService {
             LogLevel::Info,
             match start_args.proxy_mode {
                 ProxyMode::Tun if service_ready => {
-                    "开始准备连接会话并通过澄流 TUN 服务启动虚拟网卡"
+                    "正在通过后台服务开启全局网卡（TUN）连接…"
                 }
-                ProxyMode::Tun => "开始准备连接会话并申请虚拟网卡权限",
-                ProxyMode::LocalProxy => "开始准备本地代理会话",
+                ProxyMode::Tun => "正在申请管理员权限并开启全局网卡（TUN）连接…",
+                ProxyMode::LocalProxy => "正在启动本地代理连接…",
             },
         );
         self.emit_snapshot();
@@ -92,7 +92,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::ProfileNotFound,
                 ErrorStage::Launch,
-                "未找到要连接的配置",
+                "找不到要连接的配置，请先重新导入或选择配置",
             ));
         };
 
@@ -100,7 +100,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::RevisionConflict,
                 ErrorStage::Launch,
-                "配置版本已变更，请确认后再连接",
+                "配置内容已更新，请重新确认后再连接",
             ));
         }
 
@@ -113,7 +113,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::ProfileNotFound,
                 ErrorStage::Launch,
-                "未找到指定配置修订记录",
+                "找不到对应的配置版本记录，请重新导入或同步配置",
             ));
         };
 
@@ -121,7 +121,7 @@ impl AppService {
             return Err(AppError::new(
                 ErrorCode::WhitelistBlocked,
                 ErrorStage::Check,
-                "该配置版本尚未完成规则快照和内核检查",
+                "当前配置尚未完成分流规则下载和可用性检查，请先刷新配置",
             ));
         }
 
@@ -139,7 +139,7 @@ impl AppService {
                 return Err(AppError::new(
                     ErrorCode::RuleSetPartialFailure,
                     ErrorStage::RuleStage,
-                    "本地缺少规则集的缓存快照，请重新准备规则",
+                    "缺少本地分流规则缓存，请点击刷新配置重新下载规则",
                 ));
             }
             staged_rules.push(StagedRuleFile {
@@ -257,9 +257,9 @@ impl AppService {
                     self.push_log(
                         LogLevel::Warn,
                         if clean {
-                            "已停止取消后返回的旧会话"
+                            "已自动停止取消前的旧连接"
                         } else {
-                            "取消后仍需核查网络恢复"
+                            "取消连接后检测到网络未完全还原，请点击检查恢复"
                         },
                     );
                     self.emit_snapshot();
@@ -304,8 +304,8 @@ impl AppService {
                 self.push_log(
                     LogLevel::Info,
                     match started.proxy_mode {
-                        ProxyMode::Tun => "本机隧道已就绪，控制接口响应正常",
-                        ProxyMode::LocalProxy => "本地代理已就绪，控制接口响应正常",
+                        ProxyMode::Tun => "全局网卡（TUN）已连接，网络正常运行",
+                        ProxyMode::LocalProxy => "本地代理已连接，网络正常运行",
                     },
                 );
                 self.emit_snapshot();
@@ -364,13 +364,13 @@ impl AppService {
                             inner.recovery_items = residuals;
                             inner.coordinator.mark_recovery_pending(true);
                         }
-                        self.push_log(LogLevel::Warn, "取消启动后检测到会话残留，请核查网络恢复");
+                        self.push_log(LogLevel::Warn, "取消启动后检测到网络设置残留，请点击检查并恢复");
                         self.emit_snapshot();
                     }
                     return;
                 }
                 if is_elevation_denied {
-                    self.push_log(LogLevel::Info, "已取消管理员授权，TUN 未连接");
+                    self.push_log(LogLevel::Info, "已取消管理员授权，全局网卡（TUN）未启动");
                 } else {
                     self.record_start_failure(mode, &err);
                 }

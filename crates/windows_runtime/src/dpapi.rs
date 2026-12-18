@@ -34,7 +34,7 @@ fn protect_data(plaintext: &[u8], use_entropy: bool) -> Result<Vec<u8>, AppError
             AppError::new(
                 ErrorCode::Storage,
                 ErrorStage::Storage,
-                "使用 Windows DPAPI 加密保护配置失败",
+                "本机加密保存配置失败，请检查 Windows 当前账户状态",
             )
         })?;
 
@@ -66,7 +66,7 @@ fn unprotect_data(ciphertext: &[u8], use_entropy: bool) -> Result<Vec<u8>, AppEr
             AppError::new(
                 ErrorCode::Storage,
                 ErrorStage::Storage,
-                "无法使用 Windows DPAPI 解密本地配置数据",
+                "无法解密本机保存的配置（可能更换了 Windows 账户），请重新登录或导入",
             )
         })?;
 

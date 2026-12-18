@@ -85,7 +85,7 @@ void main() {
     expect(backend.syncCount, 0);
     await tester.tap(find.text('添加配置').first);
     await tester.pumpAndSettle();
-    expect(find.text('登录 SBM 获取配置'), findsOneWidget);
+    expect(find.text('登录账号获取配置'), findsOneWidget);
   });
 
   testWidgets('Single login remains reachable while using a local profile', (tester) async {
@@ -111,9 +111,9 @@ void main() {
     expect(find.byType(CapCat), findsOneWidget);
     await tester.tap(find.text('添加配置').first);
     await tester.pumpAndSettle();
-    expect(find.text('登录 SBM 获取配置'), findsNothing);
+    expect(find.text('登录账号获取配置'), findsNothing);
     expect(find.text('从本地 JSON 文件导入'), findsOneWidget);
-    expect(find.text('从 URL 导入'), findsOneWidget);
+    expect(find.text('从订阅链接导入'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('退出登录'));
@@ -168,7 +168,7 @@ void main() {
       await tester.pumpAndSettle();
       if (elevated) {
         for (final consent in [false, true]) {
-          await tester.tap(find.text('检查 TUN 残留…').first);
+          await tester.tap(find.text('检查网络残留').first);
           await tester.pumpAndSettle();
           expect(find.textContaining('chengliu-helper.exe'), findsOneWidget);
           expect(backend.checks, 0);
@@ -205,7 +205,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('chengliu-helper.exe'), findsOneWidget);
       expect(find.text('授权并连接'), findsOneWidget);
-      await tester.tap(find.text('使用本地代理'));
+      await tester.tap(find.text('改用本地代理'));
       await tester.pumpAndSettle();
       expect(find.text('准备启动本地代理'), findsOneWidget);
       await tester.tap(find.text(consent ? '启动本地代理' : '取消'));
@@ -231,7 +231,7 @@ void main() {
           ..denyElevation = !saveFailure;
         await tester.pumpWidget(_buildTestApp(backend));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('TUN 虚拟网卡'));
+        await tester.tap(find.text('全局网卡（TUN）'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('断开并切换'));
         await tester.pumpAndSettle();
@@ -320,24 +320,26 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('添加配置').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('登录 SBM 获取配置'));
+    await tester.tap(find.text('登录账号获取配置'));
     await tester.pumpAndSettle();
     final fields = find.descendant(
       of: find.byType(Dialog),
       matching: find.byType(TextField),
     );
-    await tester.enterText(fields.first, 'https://panel.example.test');
-    await tester.enterText(fields.at(1), 'alice');
-    await tester.enterText(fields.at(2), ' test ');
+    expect(fields, findsNWidgets(2));
+    expect(find.text('中心地址'), findsNothing);
+    await tester.enterText(fields.at(0), 'alice');
+    await tester.enterText(fields.at(1), ' test ');
     await tester.tap(find.text('登录并获取配置'));
     await tester.pumpAndSettle();
+    expect(backend.lastLoginBaseUrl, defaultPortalBaseUrl);
     expect(find.text('导入预览'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(backend.discardedLogin, 'prv-sbm');
   });
 
-  testWidgets('SBM registration accepts invitation and explains review', (
+  testWidgets('Account registration uses hardcoded gateway, accepts invitation and explains review', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1080, 740);
@@ -349,7 +351,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('添加配置').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('登录 SBM 获取配置'));
+    await tester.tap(find.text('登录账号获取配置'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('注册账号'));
     await tester.pumpAndSettle();
@@ -357,9 +359,8 @@ void main() {
       of: find.byType(Dialog),
       matching: find.byType(TextField),
     );
-    expect(fields, findsNWidgets(6));
+    expect(fields, findsNWidgets(5));
     for (final pair in [
-      'https://panel.example.test',
       'alice',
       '中文昵称',
       ' test-invite ',
@@ -371,11 +372,12 @@ void main() {
     await tester.ensureVisible(find.text('提交注册'));
     await tester.tap(find.text('提交注册'));
     await tester.pumpAndSettle();
+    expect(backend.lastRegisterBaseUrl, defaultPortalBaseUrl);
     expect(backend.invitation, 'test-invite');
     expect(backend.loginCount, 0);
     expect(find.textContaining('等待管理员审核'), findsOneWidget);
-    expect(fields, findsNWidgets(3));
-    expect(tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
+    expect(fields, findsNWidgets(2));
+    expect(tester.widget<TextField>(fields.at(1)).controller!.text, isEmpty);
   });
 
   testWidgets('SBM notice, usage, devices and logout', (tester) async {
@@ -406,7 +408,7 @@ void main() {
 
     expect(find.text('今晚维护窗口'), findsOneWidget);
     await press('查看公告');
-    expect(find.text('中心公告'), findsOneWidget);
+    expect(find.text('系统公告'), findsOneWidget);
     await close();
     await press('流量历史');
     expect(find.text('合计 4 KiB'), findsOneWidget);
@@ -418,10 +420,10 @@ void main() {
     await tester.pumpAndSettle();
     await close();
     await press('登录设备');
-    expect(find.text('当前会话'), findsOneWidget);
-    expect(find.text('撤销'), findsOneWidget);
-    await press('撤销');
-    await press('确认撤销');
+    expect(find.text('当前设备'), findsOneWidget);
+    expect(find.text('下线'), findsOneWidget);
+    await press('下线');
+    await press('确认下线');
     expect(backend.revoked, isTrue);
     expect(find.text('测试浏览器'), findsNothing);
     await close();
@@ -477,23 +479,23 @@ void main() {
       );
       await tester.pumpWidget(_buildTestApp(backend));
       await tester.pumpAndSettle();
-      expect(find.text('SBM · 测试用户 · alice'), findsOneWidget);
+      expect(find.text('账号 · 测试用户 · alice'), findsOneWidget);
       expect(find.text('剩余 8 GiB'), findsOneWidget);
       expect(find.text('本期已用 2 GiB / 10 GiB'), findsOneWidget);
       expect(find.text('长期有效'), findsOneWidget);
       expect(find.text('用户组 研发组'), findsOneWidget);
       expect(find.text('配置有更新'), findsOneWidget);
       expect(backend.syncCount, 1);
-      await tester.tap(find.text('授权节点 1/2'));
+      await tester.tap(find.text('可用节点 1/2'));
       await tester.pumpAndSettle();
       expect(find.text('香港中心'), findsOneWidget);
-      expect(find.text('回执过期'), findsOneWidget);
+      expect(find.text('状态超时'), findsOneWidget);
       await tester.pump(const Duration(minutes: 15));
       await tester.pumpAndSettle();
       expect(backend.syncCount, 2);
       tester.view.physicalSize = const Size(390, 844);
       await tester.pumpAndSettle();
-      expect(find.text('SBM 授权节点'), findsOneWidget);
+      expect(find.text('账号可用节点'), findsOneWidget);
       backend.sessionExpired = true;
       await tester.tap(find.text('同步'));
       await tester.pumpAndSettle();
@@ -501,12 +503,12 @@ void main() {
       expect(find.text('香港中心'), findsNothing);
       await tester.tap(find.text('重新登录'));
       await tester.pumpAndSettle();
-      expect(find.text('重新登录 SBM'), findsOneWidget);
+      expect(find.text('重新登录账号'), findsOneWidget);
     },
   );
 
   testWidgets(
-    'SBM login validates HTTP/HTTPS, retries and previews before saving',
+    'Account login uses hardcoded gateway, retries and previews before saving',
     (tester) async {
       tester.view.physicalSize = const Size(1080, 740);
       tester.view.devicePixelRatio = 1;
@@ -517,36 +519,36 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('添加配置').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('登录 SBM 获取配置'));
+      await tester.tap(find.text('登录账号获取配置'));
       await tester.pumpAndSettle();
       final fields = find.descendant(
         of: find.byType(Dialog),
         matching: find.byType(TextField),
       );
-      expect(fields, findsNWidgets(3));
-      expect(tester.widget<TextField>(fields.at(2)).obscureText, isTrue);
-      await tester.enterText(fields.first, 'ftp://panel.example.test');
-      await tester.enterText(fields.at(1), ' alice ');
-      await tester.enterText(fields.at(2), 'wrong');
-      await tester.tap(find.text('登录并获取配置'));
-      await tester.pumpAndSettle();
-      expect(backend.loginCount, 0);
-      expect(find.textContaining('HTTP 或 HTTPS'), findsOneWidget);
-      await tester.enterText(fields.first, 'http://panel.example.test');
+      expect(fields, findsNWidgets(2));
+      expect(find.text('中心地址'), findsNothing);
+      expect(
+        find.descendant(of: find.byType(Dialog), matching: find.byType(Scrollbar)),
+        findsOneWidget,
+      );
+      expect(tester.widget<TextField>(fields.at(1)).obscureText, isTrue);
+      await tester.enterText(fields.at(0), ' alice ');
+      await tester.enterText(fields.at(1), 'wrong');
       await tester.tap(find.text('登录并获取配置'));
       await tester.pumpAndSettle();
       expect(backend.loginCount, 1);
+      expect(backend.lastLoginBaseUrl, defaultPortalBaseUrl);
       expect(find.text('用户名或密码错误'), findsOneWidget);
-      expect(tester.widget<TextField>(fields.at(2)).controller!.text, isEmpty);
+      expect(tester.widget<TextField>(fields.at(1)).controller!.text, isEmpty);
       await tester.tap(find.descendant(of: find.byType(Dialog), matching: find.text('全局代理')));
       await tester.pumpAndSettle();
-      await tester.enterText(fields.at(2), ' test ');
+      await tester.enterText(fields.at(1), ' test ');
       await tester.tap(find.text('登录并获取配置'));
       await tester.pumpAndSettle();
       expect(backend.loginCount, 2);
       expect(backend.loginRouting, 'global');
       expect(find.text('导入预览'), findsOneWidget);
-      expect(find.text('SBM · panel.example.test'), findsOneWidget);
+      expect(find.text('澄流账号 · alice'), findsOneWidget);
       expect(find.byType(CheckboxListTile), findsNothing);
       expect(find.textContaining('明文'), findsNothing);
       expect(find.textContaining('风险'), findsNothing);
@@ -558,7 +560,7 @@ void main() {
       expect(find.text('已连接'), findsOneWidget);
       final snapshot = await backend.getSnapshot();
       expect(
-        snapshot.profiles.any((p) => p.name == 'SBM · panel.example.test'),
+        snapshot.profiles.any((p) => p.name == '澄流账号 · alice'),
         isTrue,
       );
     },
@@ -607,13 +609,13 @@ void main() {
       await tester.tap(find.byTooltip('日志'));
       await tester.pumpAndSettle();
       expect(find.text('运行日志'), findsAtLeastNWidgets(1));
-      expect(find.text('复制脱敏摘要'), findsOneWidget);
+      expect(find.text('复制日志摘要'), findsOneWidget);
 
       // Navigate to Settings page and toggle High Contrast (U02)
       await tester.tap(find.byTooltip('设置'));
       await tester.pumpAndSettle();
       expect(find.text('黑曜金高对比度'), findsOneWidget);
-      expect(find.text('sing-box 官方内核'), findsOneWidget);
+      expect(find.text('代理核心组件（sing-box）'), findsOneWidget);
 
       await tester.tap(find.text('高对比度'));
       await tester.pumpAndSettle();
@@ -690,7 +692,7 @@ void main() {
       // Mobile settings must NOT show desktop-only EXE install or tray close settings (U01)
       await tester.tap(find.text('设置'));
       await tester.pumpAndSettle();
-      expect(find.text('sing-box 官方内核'), findsNothing);
+      expect(find.text('代理核心组件（sing-box）'), findsNothing);
       expect(find.text('关闭窗口时'), findsNothing);
       expect(find.textContaining('移动端模式'), findsOneWidget);
 
@@ -716,7 +718,7 @@ void main() {
 
       // Default desktop mode: LocalProxy · Rule on port 3067 with System Proxy on
       expect(find.text('本地代理'), findsOneWidget);
-      expect(find.text('TUN 虚拟网卡'), findsOneWidget);
+      expect(find.text('全局网卡（TUN）'), findsOneWidget);
       expect(find.text('127.0.0.1:3067'), findsOneWidget);
       expect(find.text('系统代理已开启'), findsOneWidget);
       expect(find.text('本地代理 · 规则 :3067'), findsOneWidget);
@@ -738,9 +740,9 @@ void main() {
       expect((await backend.getSnapshot()).systemProxyActive, isFalse);
 
       // Switch LocalProxy -> TUN while connected shows confirmation modal
-      await tester.tap(find.text('TUN 虚拟网卡'));
+      await tester.tap(find.text('全局网卡（TUN）'));
       await tester.pumpAndSettle();
-      expect(find.text('切换到TUN 虚拟网卡？'), findsOneWidget);
+      expect(find.text('切换到全局网卡（TUN）？'), findsOneWidget);
       await tester.tap(find.text('断开并切换'));
       await tester.pumpAndSettle();
       expect(find.text('虚拟网卡 DesignDemo'), findsOneWidget);
@@ -799,7 +801,7 @@ void main() {
       await tester.tap(find.text('添加配置').first);
       await tester.pumpAndSettle();
       expect(find.textContaining('风险'), findsNothing);
-      await tester.tap(find.text('从 URL 导入'));
+      await tester.tap(find.text('从订阅链接导入'));
       await tester.pumpAndSettle();
       final urlField = find.descendant(
         of: find.byType(Dialog),
@@ -878,14 +880,14 @@ void main() {
       // Click top-right logout button from Settings page -> confirm -> hides username & button
       await tester.tap(find.text('退出登录'));
       await tester.pumpAndSettle();
-      expect(find.text('退出 SBM 登录？'), findsOneWidget);
+      expect(find.text('退出登录？'), findsOneWidget);
       await tester.tap(find.text('确认退出'));
       await tester.pumpAndSettle();
 
       expect(backend.loggedOut, isTrue);
       expect(find.text('alice'), findsNothing);
       expect(find.text('退出登录'), findsNothing);
-      expect(find.text('已退出 SBM 登录'), findsOneWidget);
+      expect(find.text('已退出登录'), findsOneWidget);
       expect(find.text('登录并获取配置'), findsOneWidget);
       expect(find.byType(CapCat), findsOneWidget);
       expect(find.byTooltip('设置'), findsNothing);
@@ -907,14 +909,14 @@ void main() {
       await tester.pumpAndSettle();
 
       // Displays inherited routing strategy and ready badge
-      expect(find.text('分流策略 · 跟随分组（中外分流）'), findsOneWidget);
-      expect(find.text('规则集已就绪'), findsOneWidget);
+      expect(find.text('分流方式 · 默认分流（智能分流）'), findsOneWidget);
+      expect(find.text('分流规则可用'), findsOneWidget);
 
       // Open rules manifest modal and verify rule file list
       await tester.ensureVisible(find.text('规则明细'));
       await tester.tap(find.text('规则明细'));
       await tester.pumpAndSettle();
-      expect(find.text('中心分流规则集'), findsOneWidget);
+      expect(find.text('分流规则明细'), findsOneWidget);
       expect(find.text('国内域名 (geosite-cn)'), findsOneWidget);
       expect(find.text('国内 IP (geoip-cn)'), findsOneWidget);
       expect(find.text('广告拦截 (ads)'), findsOneWidget);
@@ -938,7 +940,7 @@ void main() {
       await tester.pumpAndSettle();
       final modalCn = find.descendant(
         of: find.byType(Dialog),
-        matching: find.text('中外分流'),
+        matching: find.text('智能分流'),
       );
       await tester.ensureVisible(modalCn);
       await tester.tap(modalCn);

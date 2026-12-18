@@ -443,7 +443,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     const superseded = '退出操作已取消';
     Future<String?> verify() async {
       if (_submittedStarts.isNotEmpty) {
-        progress?.call('正在等待启动请求返回…');
+        progress?.call('正在等待上次连接操作返回…');
         try {
           await Future.wait(_submittedStarts.toList());
         } catch (_) {
@@ -458,7 +458,7 @@ class ClientController extends StateNotifier<ClientUiState> {
       // Cancel a pending start before waiting for the lifecycle lock. The
       // kernel may already be ready by then, so inspect the returned session.
       if (snap.phase.isBusyStarting && snap.operationId != null) {
-        progress?.call('正在取消启动并等待助手清理…');
+        progress?.call('正在取消连接并还原网络…');
         snap = await _backend.cancelOperation(snap.operationId!);
         if (!current()) return superseded;
         _acceptSnapshot(snap);
@@ -469,15 +469,15 @@ class ClientController extends StateNotifier<ClientUiState> {
           snap.sessionId != null) {
         progress?.call(
           snap.effectiveProxyMode == ProxyMode.localProxy
-              ? '正在恢复 Windows 系统代理并停止内核…'
-              : '正在停止内核，恢复网卡、路由和 DNS…',
+              ? '正在关闭代理并还原 Windows 系统代理…'
+              : '正在关闭代理并还原网卡、路由和 DNS…',
         );
         // Rust serializes this with any disconnect that is already in progress.
         snap = await _backend.disconnect(sessionId: snap.sessionId);
         if (!current()) return superseded;
         _acceptSnapshot(snap);
       }
-      progress?.call('正在核查内核和网络恢复结果…');
+      progress?.call('正在确认网络已恢复正常…');
       // Never silently elevate to repair a TUN ledger during exit.
       if (snap.recoveryItems.every(
         (item) => item.category == 'system_proxy' || item.category == 'ledger',
@@ -496,9 +496,9 @@ class ClientController extends StateNotifier<ClientUiState> {
     try {
       return await verify().timeout(timeout);
     } on TimeoutException {
-      return '等待网络清理超时，后台仍可能正在恢复。请稍后重试，强制退出可能导致系统代理或路由残留。';
+      return '等待网络清理超时，后台可能仍在恢复中。请稍候再试，强行退出可能导致网页打不开或代理残留。';
     } catch (_) {
-      return '无法核实内核已停止或系统代理已恢复。请检查连接和系统代理后重试。';
+      return '未能确认代理已完全关闭或系统代理已还原，请检查网络状态后重试。';
     } finally {
       if (current()) _exitAttempt++;
     }
@@ -755,7 +755,7 @@ class ClientController extends StateNotifier<ClientUiState> {
               : '?';
           state = state.copyWith(
             coreProgress: () => ProgressBannerState(
-              label: '正在下载官方内核 $mb / $totalMb MB…',
+              label: '正在下载代理核心 $mb / $totalMb MB…',
               progress: pct,
             ),
           );
@@ -765,7 +765,7 @@ class ClientController extends StateNotifier<ClientUiState> {
           final pct = total > 0 ? (completed / total).clamp(0.0, 1.0) : null;
           state = state.copyWith(
             ruleStageProgress: () => ProgressBannerState(
-              label: '已准备 $completed / $total 个规则集。现有连接不受影响。',
+              label: '正在下载分流规则（$completed / $total），当前连接不受影响。',
               progress: pct,
             ),
           );
@@ -781,7 +781,7 @@ class ClientController extends StateNotifier<ClientUiState> {
               : '?';
           state = state.copyWith(
             updateProgress: () => ProgressBannerState(
-              label: '正在下载新版本 MSI 安装包 $mb / $totalMb MB…',
+              label: '正在下载新版本安装包 $mb / $totalMb MB…',
               progress: pct,
             ),
           );
@@ -935,7 +935,7 @@ class ClientController extends StateNotifier<ClientUiState> {
             !snap.capabilities.tunServiceInstalled) {
       return;
     }
-    showToast('接入模式切换失败，正在恢复原模式…');
+    showToast('代理模式切换失败，正在恢复原来的连接…');
     unawaited(restorePreviousMode());
   }
 
@@ -1108,13 +1108,13 @@ class ClientController extends StateNotifier<ClientUiState> {
     state = state.copyWith(
       busyAction: true,
       coreProgress: () =>
-          const ProgressBannerState(label: '正在连接官方发布源下载 sing-box v1.14.9…'),
+          const ProgressBannerState(label: '正在下载代理核心（sing-box v1.14.9）…'),
     );
     try {
       await _backend.prepareCoreOnline();
       final snap = await _backend.getSnapshot();
       _acceptSnapshot(snap);
-      showToast('官方 sing-box v1.14.9 内核校验通过');
+      showToast('代理核心（sing-box v1.14.9）安装成功');
     } catch (e) {
       showToast(e.toString());
     } finally {
@@ -1126,13 +1126,13 @@ class ClientController extends StateNotifier<ClientUiState> {
     if (state.busyAction) return;
     state = state.copyWith(
       busyAction: true,
-      coreProgress: () => const ProgressBannerState(label: '正在校验本地官方内核 ZIP…'),
+      coreProgress: () => const ProgressBannerState(label: '正在验证离线代理核心压缩包…'),
     );
     try {
       await _backend.prepareCoreOffline(zipPath);
       final snap = await _backend.getSnapshot();
       _acceptSnapshot(snap);
-      showToast('离线官方内核包校验通过并已安装');
+      showToast('离线代理核心验证通过并已安装');
     } catch (e) {
       showToast(e.toString());
     } finally {
@@ -1223,7 +1223,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     try {
       final snap = await _backend.resyncSession();
       _acceptSnapshot(snap);
-      showToast('已重新同步控制接口状态');
+      showToast('已重新同步连接状态');
     } catch (e) {
       showToast(e.toString());
     }
@@ -1237,8 +1237,8 @@ class ClientController extends StateNotifier<ClientUiState> {
       _acceptSnapshot(snap);
       showToast(
         snap.phase == ConnectionPhase.recoveryPending
-            ? '仍检测到未清理项，请查看详情'
-            : '恢复检查通过，网络状态正常',
+            ? '仍检测到未还原的网络设置，请查看详情'
+            : '检查通过，网络设置已恢复正常',
       );
     } catch (e) {
       showToast(e.toString());
@@ -1266,8 +1266,8 @@ class ClientController extends StateNotifier<ClientUiState> {
       _acceptSnapshot(snap);
       showToast(
         snap.phase == ConnectionPhase.connected
-            ? '当前节点　$memberTag'
-            : '首选已保存，下次连接时生效',
+            ? '已切换至节点：$memberTag'
+            : '已记住首选节点，下次连接时自动使用',
       );
     } catch (e) {
       final snap = await _backend.getSnapshot();
@@ -1351,7 +1351,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   }) async {
     state = state.copyWith(
       ruleStageProgress: () =>
-          const ProgressBannerState(label: '正在准备规则集快照并执行内核检查…'),
+          const ProgressBannerState(label: '正在下载分流规则并检查配置是否可用…'),
     );
     try {
       return await _backend.stageRules(
@@ -1421,7 +1421,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     _cancelConfigApply();
     try {
       _acceptSnapshot(await _backend.deactivateProfile(id));
-      showToast('已取消选用，配置仍保留在本机');
+      showToast('已停用当前配置（文件仍保留在本机）');
     } catch (e) {
       showToast(e.toString());
     }
@@ -1433,7 +1433,7 @@ class ClientController extends StateNotifier<ClientUiState> {
       final summary = await _backend.rollbackProfile(profileId);
       final snap = await _backend.getSnapshot();
       _acceptSnapshot(snap);
-      showToast('已恢复至版本 ${summary.revision}');
+      showToast('已恢复到第 ${summary.revision} 版配置');
     } catch (e) {
       showToast(e.toString());
     }
@@ -1454,7 +1454,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     try {
       final snap = await _backend.deleteProfile(profileId);
       _acceptSnapshot(snap);
-      showToast('已删除配置及其本地快照');
+      showToast('已删除配置及本地缓存');
     } catch (e) {
       showToast(e.toString());
     }
@@ -1466,14 +1466,61 @@ class ClientController extends StateNotifier<ClientUiState> {
       if (!mounted) return;
       if (state.pauseLogScroll) togglePauseLogScroll();
       _acceptSnapshot(snap);
-      showToast('已清空运行日志和本机启动诊断');
+      showToast('已清空运行日志和故障记录');
     } catch (e) {
       if (!mounted) return;
       showToast(
         e is ClientError && e.code == 'storage'
-            ? '无法删除本机启动诊断，日志已保留。请检查文件占用或权限后重试'
+            ? '故障记录文件被占用，未能删除，请稍后重试'
             : '清空日志失败，请重试',
       );
+    }
+  }
+
+  Future<void> clearAllData({bool clearCore = false}) async {
+    if (_stopping || state.busyAction || state.downloadingUpdate) return;
+    state = state.copyWith(signingOut: true);
+    _cancelConfigApply();
+    dismissModeRestore();
+    cancelReconnect();
+    _cooldown?.cancel();
+    _cooldown = null;
+    pausedLogs = null;
+    pausedStartupDiagnostics = null;
+    String? toast;
+    try {
+      final result = await _backend.clearAllData(clearCore: clearCore);
+      if (!mounted) return;
+      _acceptSnapshot(result.snapshot);
+      state = state.copyWith(
+        page: NavPage.overview,
+        mobileDrawerOpen: false,
+        searchQuery: '',
+        protocolFilter: '全部',
+        logLevelFilter: () => null,
+        pauseLogScroll: false,
+        updateBannerDismissed: false,
+        coreProgress: () => null,
+        ruleStageProgress: () => null,
+        updateProgress: () => null,
+        modeRestore: () => null,
+        reconnectSeconds: 0,
+      );
+      toast = result.hadPortalSession && !result.portalRevoked
+          ? '已清除全部本机数据，但未能通知服务器下线，建议稍后在登录设备中检查'
+          : clearCore
+          ? '已清除全部本机数据（含代理核心），设置已恢复默认'
+          : '已清除全部本机数据，设置已恢复默认';
+    } catch (e) {
+      try {
+        _acceptSnapshot(await _backend.getSnapshot());
+      } catch (_) {}
+      toast = e is ClientError ? e.userMessage : '清除数据失败：$e';
+    } finally {
+      if (mounted) {
+        state = state.copyWith(signingOut: false);
+        if (toast != null) showToast(toast);
+      }
     }
   }
 
@@ -1537,7 +1584,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     state = state.copyWith(
       downloadingUpdate: true,
       updateProgress: () =>
-          const ProgressBannerState(label: '正在连接 GitHub 下载新版本 MSI 安装包…'),
+          const ProgressBannerState(label: '正在下载新版本安装包…'),
     );
     try {
       final info = await _backend.downloadAppUpdate();
@@ -1546,7 +1593,7 @@ class ClientController extends StateNotifier<ClientUiState> {
         snapshot: state.snapshot.copyWith(appUpdate: info),
         updateBannerDismissed: false,
       );
-      showToast('新版本 MSI 安装包已下载并校验通过');
+      showToast('新版本安装包下载完成，点击即可安装');
       return info;
     } catch (e) {
       if (mounted) showToast(e.toString());
@@ -1565,7 +1612,7 @@ class ClientController extends StateNotifier<ClientUiState> {
     try {
       await _backend.launchAppUpdateInstaller();
       if (mounted) {
-        showToast('已启动 MSI 安装程序，请按向导完成升级');
+        showToast('已打开安装向导，请按提示完成更新');
       }
       return true;
     } catch (e) {

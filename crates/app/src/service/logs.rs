@@ -28,36 +28,77 @@ impl From<&'static str> for Diagnostic {
         Self::Message(message)
     }
 }
+fn describe_error_code(code: ErrorCode) -> &'static str {
+    use ErrorCode::*;
+    match code {
+        ValidationFailed | UrlInvalid | UrlPlaintextRequiresConsent | UrlUserinfoForbidden
+        | UrlSsrfBlocked | UrlRedirectLimitExceeded | UrlHttpsDowngrade | InputTooLarge
+        | InputNotUtf8 | InputHtmlResponse | JsonDuplicateKey | JsonTooDeep | JsonInvalid => {
+            "参数或内容格式无效"
+        }
+        WhitelistBlocked => "配置未通过安全检查",
+        CoreMissing => "尚未安装代理核心",
+        CoreIntegrityFailed | CoreArchMismatch | CoreVersionMismatch => "代理核心校验未通过",
+        RuleSetPartialFailure | RuleSetConsentStale => "分流规则准备未完成",
+        KernelCheckFailed => "配置格式检查未通过",
+        ElevationDenied => "已取消管理员授权",
+        ElevationFailed => "无法获取管理员权限",
+        IpcDisconnected | IpcAuthFailed => "后台助手通信异常",
+        ReadinessTimeout => "启动等待超时",
+        PortConflict => "本地端口被其他程序占用",
+        KernelExited => "代理核心意外退出",
+        ControlApiLost => "与代理核心失去联系",
+        SelectorMemberMissing => "找不到所选节点",
+        RecoveryPending => "存在未还原的网络设置",
+        ProfileNotFound | RevisionConflict | ProfileActiveCannotDelete => "配置状态已变化",
+        PortalSessionExpired | PortalSignedOut => "登录已失效，请重新登录",
+        UpdateCheckFailed | UpdateIntegrityFailed | UpdateLaunchFailed => "检查或安装更新失败",
+        Busy | OperationCancelled => "当前操作忙碌或已取消",
+        Storage => "本地文件读写失败",
+        Internal => "程序内部错误",
+    }
+}
+
 impl Diagnostic {
     fn render(self) -> String {
         match self {
             Self::Message(s) => s.into(),
             Self::StartFailure(failure) => describe_failure(&failure),
-            Self::SwitchFailure(code) => format!("切换节点失败（{code:?}）"),
+            Self::SwitchFailure(code) => {
+                format!("切换节点失败：{}", describe_error_code(code))
+            }
             Self::RoutingModeChanged(mode) => match mode {
-                LocalProxyRoutingMode::Rule => "本地代理已切换为规则模式并回读核实".into(),
-                LocalProxyRoutingMode::Global => "本地代理已切换为全局模式并回读核实".into(),
+                LocalProxyRoutingMode::Rule => "已切换为规则模式（国内直连，海外走代理）".into(),
+                LocalProxyRoutingMode::Global => "已切换为全局模式（全部流量走代理）".into(),
             },
-            Self::RoutingModeFailure(code) => format!("切换分流模式失败（{code:?}）"),
-            Self::SystemProxyFailure(code) => format!("更新 Windows 系统代理失败（{code:?}）"),
-            Self::Saved(rev) => format!("已保存配置（版本 {rev}）"),
-            Self::RolledBack(rev) => format!("已恢复至上一成功版本（版本 {rev}）"),
+            Self::RoutingModeFailure(code) => {
+                format!("切换分流模式失败：{}", describe_error_code(code))
+            }
+            Self::SystemProxyFailure(code) => {
+                format!("修改 Windows 系统代理失败：{}", describe_error_code(code))
+            }
+            Self::Saved(rev) => format!("配置已保存（第 {rev} 版）"),
+            Self::RolledBack(rev) => format!("已恢复到上一个可用版本（第 {rev} 版）"),
             Self::Rules(n, total, passed) => format!(
-                "规则快照准备完成（{n}/{total}），{}",
+                "分流规则已准备完成（{n}/{total}），{}",
                 if passed {
-                    "内核检查通过"
+                    "配置检查已通过"
                 } else {
-                    "等待内核检查"
+                    "等待安装代理核心后检查"
                 }
             ),
             Self::KernelLine(line) => line,
             Self::KernelLinesDropped(count) => {
-                format!("内核日志产生过快，已丢弃 {count} 条较早日志")
+                format!("日志刷屏过快，已省略较早的 {count} 条记录")
             }
-            Self::CoreFailure(code) => format!("内核准备失败（{code:?}）"),
-            Self::PortalSyncFailure(code) => format!("门户同步失败（{code:?}）"),
+            Self::CoreFailure(code) => {
+                format!("代理核心安装失败：{}", describe_error_code(code))
+            }
+            Self::PortalSyncFailure(code) => {
+                format!("账号配置同步失败：{}", describe_error_code(code))
+            }
             Self::KernelExited(exit_code, kinds) => {
-                let mut msg = "内核进程意外退出，正在核查并清理网络状态".to_string();
+                let mut msg = "代理核心意外退出，正在自动检查并还原网络设置".to_string();
                 if let Some(code) = exit_code {
                     msg.push_str(&format!("（退出码 {}）", format_exit_code(code)));
                 }
@@ -73,12 +114,14 @@ impl Diagnostic {
                         .take(3)
                         .map(describe_kernel_error_kind)
                         .collect();
-                    msg.push_str(&format!("，分类：{}", labels.join("、")));
+                    msg.push_str(&format!("，可能原因：{}", labels.join("、")));
                 }
                 msg
             }
-            Self::UpdateAvailable => "检测到新的客户端发行版本".into(),
-            Self::UpdateCheckFailed(code) => format!("检查客户端更新失败（{code:?}）"),
+            Self::UpdateAvailable => "发现澄流新版本，可在设置页查看并更新".into(),
+            Self::UpdateCheckFailed(code) => {
+                format!("检查更新失败：{}", describe_error_code(code))
+            }
         }
     }
 }
@@ -207,19 +250,19 @@ fn describe_failure(failure: &StartupFailure) -> String {
         }
     } else {
         let hint = match failure.code {
-            ErrorCode::CoreMissing => "未找到所需内核，请检查内核安装状态。",
-            ErrorCode::CoreIntegrityFailed => "程序文件完整性校验失败，请核对安装文件。",
-            ErrorCode::PortConflict => "本机端口不可用，请检查端口占用情况。",
-            ErrorCode::IpcDisconnected => "与助手的通信中断，请检查是否有网络残留。",
-            ErrorCode::IpcAuthFailed => "助手身份验证失败。",
-            ErrorCode::ElevationFailed => "无法启动助手，请检查安装文件和 Windows 权限。",
-            ErrorCode::KernelCheckFailed => "内核未通过运行配置检查。",
-            ErrorCode::ProfileNotFound => "未找到所需的配置版本，请重新导入或同步配置。",
-            ErrorCode::RevisionConflict => "配置版本已变更，请确认当前配置后重试。",
-            ErrorCode::RuleSetPartialFailure => "规则快照缺失或不可用，请重新准备规则。",
-            ErrorCode::WhitelistBlocked => "配置未通过检查，请核对配置和规则后重试。",
-            ErrorCode::Storage => "无法读写启动所需的本地文件，请检查文件权限和可用空间。",
-            ErrorCode::RecoveryPending => "上次会话仍有恢复项，请先检查网络恢复状态。",
+            ErrorCode::CoreMissing => "尚未安装代理核心（sing-box），请先前往设置页安装。",
+            ErrorCode::CoreIntegrityFailed => "程序文件校验未通过，建议重新安装澄流或代理核心。",
+            ErrorCode::PortConflict => "本地代理端口被其他软件占用了，请在设置中更换端口号后重试。",
+            ErrorCode::IpcDisconnected => "与后台助手断开连接，请检查网络设置是否需要恢复。",
+            ErrorCode::IpcAuthFailed => "后台助手身份核验未通过，建议重新安装澄流。",
+            ErrorCode::ElevationFailed => "无法启动管理员权限助手，请检查安装文件完整性与系统权限设置。",
+            ErrorCode::KernelCheckFailed => "代理核心检查配置未通过，请刷新或更换配置后重试。",
+            ErrorCode::ProfileNotFound => "找不到要使用的配置版本，请重新导入或同步配置。",
+            ErrorCode::RevisionConflict => "配置刚刚发生了变更，请重新确认后再连接。",
+            ErrorCode::RuleSetPartialFailure => "分流规则文件缺失或未下载完成，请刷新配置重新准备规则。",
+            ErrorCode::WhitelistBlocked => "当前配置未通过安全检查，请查看配置详情或更换配置。",
+            ErrorCode::Storage => "无法读写本地文件，请检查磁盘剩余空间与文件夹权限。",
+            ErrorCode::RecoveryPending => "上次异常退出后仍有未还原的网络设置，请先点击「重新检查」。",
             _ => "",
         };
         if !hint.is_empty() {
@@ -289,7 +332,7 @@ impl AppService {
         history.truncate(MAX_STARTUP_FAILURES);
         self.push_log(LogLevel::Error, Diagnostic::StartFailure(failure));
         if self.store.save_startup_failures(&history).is_err() {
-            self.push_log(LogLevel::Warn, "启动诊断保存失败，本次记录仅在当前窗口可用");
+            self.push_log(LogLevel::Warn, "故障记录保存失败，本次记录仅在当前窗口可见");
         }
     }
 

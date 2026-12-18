@@ -540,6 +540,18 @@ impl HelperController {
                 let _lease = self.acquire_lease()?;
                 Ok(self.check_recovery_ledger())
             }
+            HelperRequest::PurgeCaches { profile_ids } => {
+                if self.active.is_some() {
+                    return Err(AppError::new(
+                        ErrorCode::Busy,
+                        ErrorStage::Storage,
+                        "当前存在活动会话，无法清理缓存",
+                    ));
+                }
+                let _lease = self.acquire_lease()?;
+                purge_profile_caches_in_dir(&self.caches_dir(), &profile_ids)?;
+                Ok(HelperResponse::CachesPurged)
+            }
         }
     }
 }
@@ -570,6 +582,67 @@ fn sanitize_path_component(raw: &str) -> Result<String, AppError> {
     Ok(cleaned)
 }
 
+fn is_generated_profile_id(id: &str) -> bool {
+    id.strip_prefix("prf-")
+        .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn purge_profile_caches_in_dir(caches_root: &Path, profile_ids: &[String]) -> Result<(), AppError> {
+    if profile_ids.is_empty() {
+        return Ok(());
+    }
+    if profile_ids.len() > 256 || !profile_ids.iter().all(|id| is_generated_profile_id(id)) {
+        return Err(AppError::new(
+            ErrorCode::ValidationFailed,
+            ErrorStage::Storage,
+            "无效的配置缓存标识",
+        ));
+    }
+    reject_reparse_points(caches_root)?;
+    let entries = match fs::read_dir(caches_root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {
+            return Err(AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Storage,
+                "无法读取缓存目录",
+            ));
+        }
+    };
+    let mut failed = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            failed = true;
+            continue;
+        };
+        let name = entry.file_name();
+        let Some((id, revision)) = name.to_str().and_then(|s| s.rsplit_once("-r")) else {
+            continue;
+        };
+        if !profile_ids.iter().any(|s| s == id) || revision.parse::<u64>().is_err() {
+            continue;
+        }
+        let path = entry.path();
+        if reject_reparse_points(&path).is_err() {
+            failed = true;
+            continue;
+        }
+        remove_dir_forcing_writable(&path);
+        if path.try_exists().unwrap_or(true) {
+            failed = true;
+        }
+    }
+    if failed {
+        return Err(AppError::new(
+            ErrorCode::Storage,
+            ErrorStage::Storage,
+            "部分受保护缓存未能清理",
+        ));
+    }
+    Ok(())
+}
+
 fn remove_dir_forcing_writable(dir: &Path) {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -591,4 +664,54 @@ fn remove_dir_forcing_writable(dir: &Path) {
         }
     }
     let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(test)]
+mod purge_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn purge_caches_removes_only_matching_valid_profile_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut controller = HelperController::new(dir.path().to_path_buf()).unwrap();
+        let target = "prf-0123456789abcdef0123456789abcdef";
+        let other = "prf-fedcba9876543210fedcba9876543210";
+
+        let target_r1 = dir.path().join("caches").join(format!("{target}-r1"));
+        let target_r2 = dir.path().join("caches").join(format!("{target}-r2"));
+        let other_r1 = dir.path().join("caches").join(format!("{other}-r1"));
+        for p in [&target_r1, &target_r2, &other_r1] {
+            fs::create_dir_all(p).unwrap();
+            let db = p.join("cache.db");
+            fs::write(&db, b"data").unwrap();
+            let mut perms = fs::metadata(&db).unwrap().permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&db, perms).unwrap();
+        }
+
+        let bad = controller
+            .handle_request(HelperRequest::PurgeCaches {
+                profile_ids: vec!["../escape".into()],
+            })
+            .await;
+        assert!(matches!(
+            bad,
+            HelperResponse::Error {
+                error: AppError {
+                    code: ErrorCode::ValidationFailed,
+                    ..
+                }
+            }
+        ));
+
+        let ok = controller
+            .handle_request(HelperRequest::PurgeCaches {
+                profile_ids: vec![target.into()],
+            })
+            .await;
+        assert!(matches!(ok, HelperResponse::CachesPurged));
+        assert!(!target_r1.exists());
+        assert!(!target_r2.exists());
+        assert!(other_r1.join("cache.db").exists());
+    }
 }
