@@ -3,9 +3,9 @@ use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// Strict path-segment percent-encoding set: encodes spaces, Chinese UTF-8 bytes, `/`, `?`, `#`, `%`, etc.
 const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -41,19 +41,26 @@ pub struct SelectorSnapshot {
     pub members: Vec<String>,
 }
 
+const TRAFFIC_TIMEOUT: Duration = Duration::from_secs(3);
+
 #[derive(Debug, Deserialize)]
 struct TrafficFrame {
-    #[serde(default)]
     up: u64,
-    #[serde(default)]
     down: u64,
 }
 
 #[derive(Debug, Default)]
 pub struct LiveTrafficState {
-    pub healthy: AtomicBool,
-    pub download_bps: AtomicU64,
-    pub upload_bps: AtomicU64,
+    latest: Mutex<Option<(Instant, i64, TrafficFrame)>>,
+}
+
+impl LiveTrafficState {
+    // Return a single coherent frame even when a new one arrives during a poll.
+    pub fn sample(&self) -> Option<(i64, u64, u64)> {
+        let latest = self.latest.lock().unwrap();
+        let (received, timestamp, frame) = latest.as_ref()?;
+        (received.elapsed() < TRAFFIC_TIMEOUT).then_some((*timestamp, frame.down, frame.up))
+    }
 }
 
 fn classify_request(error: reqwest::Error) -> ProbeIssue {
@@ -333,73 +340,65 @@ impl ClashApiClient {
         let base_url = self.base_url.clone();
         let secret = self.secret.clone();
         tokio::spawn(async move {
-            let stream_client = match reqwest::Client::builder()
+            let Ok(client) = reqwest::Client::builder()
                 .no_proxy()
-                .connect_timeout(Duration::from_secs(3))
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(TRAFFIC_TIMEOUT)
                 .build()
-            {
-                Ok(c) => c,
-                Err(_) => return,
+            else {
+                return;
             };
-
             let url = format!("{base_url}/traffic");
-            let mut shutdown_rx = shutdown;
-            loop {
-                if *shutdown_rx.borrow() {
-                    break;
-                }
-                let req = stream_client.get(&url).bearer_auth(&secret).send();
-                let resp = tokio::select! {
-                    _ = shutdown_rx.changed() => break,
-                    res = req => res,
-                };
-                match resp {
-                    Ok(r) if r.status().is_success() => {
-                        state.healthy.store(true, Ordering::SeqCst);
-                        let mut bytes_stream = r.bytes_stream();
-                        let mut line_buf = Vec::with_capacity(256);
-                        loop {
-                            let next_chunk = tokio::select! {
-                                _ = shutdown_rx.changed() => {
-                                    state.healthy.store(false, Ordering::SeqCst);
-                                    return;
+            let mut shutdown = shutdown;
+            while !*shutdown.borrow() {
+                let watch = async {
+                    let req = client.get(&url).bearer_auth(&secret).send();
+                    let Ok(Ok(response)) = tokio::time::timeout(TRAFFIC_TIMEOUT, req).await else {
+                        return;
+                    };
+                    if !response.status().is_success() {
+                        return;
+                    }
+                    let mut stream = response.bytes_stream();
+                    let mut line = Vec::with_capacity(256);
+                    let mut deadline = Instant::now() + TRAFFIC_TIMEOUT;
+                    loop {
+                        // Only complete valid frames extend the deadline, never headers,
+                        // partial bytes, malformed frames or keep-alives.
+                        let chunk = tokio::select! {
+                            biased;
+                            _ = tokio::time::sleep_until(deadline) => return,
+                            chunk = stream.next() => chunk,
+                        };
+                        let Some(Ok(chunk)) = chunk else { return };
+                        for &byte in &chunk {
+                            if byte == b'\n' {
+                                if let Ok(frame) = serde_json::from_slice::<TrafficFrame>(&line) {
+                                    let now = Instant::now();
+                                    deadline = now + TRAFFIC_TIMEOUT;
+                                    *state.latest.lock().unwrap() =
+                                        Some((now, chrono::Utc::now().timestamp_millis(), frame));
                                 }
-                                c = bytes_stream.next() => c,
-                            };
-                            match next_chunk {
-                                Some(Ok(chunk)) => {
-                                    for &b in &chunk {
-                                        if b == b'\n' {
-                                            if let Ok(tf) =
-                                                serde_json::from_slice::<TrafficFrame>(&line_buf)
-                                            {
-                                                state.download_bps.store(tf.down, Ordering::SeqCst);
-                                                state.upload_bps.store(tf.up, Ordering::SeqCst);
-                                                state.healthy.store(true, Ordering::SeqCst);
-                                            }
-                                            line_buf.clear();
-                                        } else if line_buf.len() < 4096 {
-                                            line_buf.push(b);
-                                        }
-                                    }
-                                }
-                                _ => {
-                                    state.healthy.store(false, Ordering::SeqCst);
-                                    break;
-                                }
+                                line.clear();
+                            } else if line.len() < 4096 {
+                                line.push(byte);
+                            } else {
+                                return;
                             }
                         }
                     }
-                    _ => {
-                        state.healthy.store(false, Ordering::SeqCst);
-                    }
-                }
+                };
                 tokio::select! {
-                    _ = shutdown_rx.changed() => break,
+                    _ = shutdown.changed() => break,
+                    _ = watch => {}
+                }
+                *state.latest.lock().unwrap() = None;
+                tokio::select! {
+                    _ = shutdown.changed() => break,
                     _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                 }
             }
-            state.healthy.store(false, Ordering::SeqCst);
+            *state.latest.lock().unwrap() = None;
         })
     }
 }
@@ -411,6 +410,57 @@ pub fn encode_group_segment(group_tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn traffic_needs_complete_fresh_frames_and_recovers_after_stall() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::time::{sleep, timeout};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api =
+            ClashApiClient::new(listener.local_addr().unwrap().port(), "demo".into()).unwrap();
+        let state = Arc::new(LiveTrafficState::default());
+        let (stop, rx) = tokio::sync::watch::channel(false);
+        let task = api.spawn_traffic_watcher(state.clone(), rx);
+        let accept = || async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 2048];
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).starts_with("GET /traffic "));
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket
+        };
+        let wait_for = async |expected| {
+            while state.sample().map(|(_, d, u)| (d, u)) != expected {
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(9), async {
+            let mut first = accept().await;
+            first.write_all(b"{\"up\":5}\n{\"down\":4").await.unwrap();
+            sleep(Duration::from_millis(100)).await;
+            assert!(state.sample().is_none());
+            first.write_all(b"096,\"up\":2}\n").await.unwrap();
+            wait_for(Some((4096, 2))).await;
+            sleep(Duration::from_secs(2)).await;
+            first.write_all(b"\ninvalid\n{}\n").await.unwrap();
+            timeout(Duration::from_millis(1600), wait_for(None))
+                .await
+                .unwrap();
+            let mut second = accept().await;
+            sleep(Duration::from_millis(100)).await;
+            assert!(state.sample().is_none());
+            second.write_all(b"{\"down\":0,\"up\":1}\n").await.unwrap();
+            wait_for(Some((0, 1))).await;
+            stop.send(true).unwrap();
+            task.await.unwrap();
+            assert!(state.sample().is_none());
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn startup_probes_return_only_typed_issues() {

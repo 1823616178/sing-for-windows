@@ -296,26 +296,39 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
         other => panic!("unexpected SelectNode response: {other:?}"),
     }
 
-    // Query live status & traffic
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    let status_resp = run_helper
-        .client
-        .send_request(&HelperRequest::QueryStatus {
-            session_id: sid.to_string(),
-        })
-        .unwrap();
-    match status_resp {
-        HelperResponse::StatusReport {
-            alive,
-            control_api_healthy,
-            active_node,
-            ..
-        } => {
-            assert!(alive);
-            assert!(control_api_healthy);
-            assert_eq!(active_node.as_deref(), Some("香港 02"));
+    // Verify that a complete real /traffic frame crosses the helper IPC boundary.
+    // An idle kernel reports valid zeros, whereas HTTP headers alone carry no sample.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let status = run_helper
+            .client
+            .send_request(&HelperRequest::QueryStatus {
+                session_id: sid.to_string(),
+            })
+            .unwrap();
+        match status {
+            HelperResponse::StatusReport {
+                alive,
+                control_api_healthy,
+                active_node,
+                traffic_observed_at_ms,
+                download_bps,
+                upload_bps,
+                ..
+            } => {
+                assert!(alive && control_api_healthy);
+                assert_eq!(active_node.as_deref(), Some("香港 02"));
+                assert_eq!(download_bps.is_some(), upload_bps.is_some());
+                assert_eq!(download_bps.is_some(), traffic_observed_at_ms.is_some());
+                if let Some(timestamp) = traffic_observed_at_ms {
+                    assert!(timestamp > 0);
+                    break;
+                }
+                assert!(tokio::time::Instant::now() < deadline, "no traffic frame");
+            }
+            other => panic!("unexpected QueryStatus response: {other:?}"),
         }
-        other => panic!("unexpected QueryStatus response: {other:?}"),
     }
 
     // Normal stop -> verify clean exit and removal of recovery ledger & session dir!

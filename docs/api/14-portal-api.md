@@ -80,6 +80,9 @@
 | 账号 | `GET /api/v1/portal/me` | Cookie / Bearer | 获取个人资料、本月流量/配额、到期时间、配置就绪度与节点状态 |
 | 账号 | `PUT /api/v1/portal/profile` | Cookie / Bearer | 修改个人显示昵称（`display_name`） |
 | 账号 | `PUT /api/v1/portal/password` | Cookie / Bearer | 修改登录密码（撤销该用户全部会话/令牌） |
+| 公告 | `GET /api/v1/portal/announcements/public` | 无 | 获取面向未登录访客的生效公开公告列表 |
+| 公告 | `GET /api/v1/portal/announcements` | Cookie / Bearer | 获取当前用户可见的全部生效公告（含分组定向）及未读数 |
+| 公告 | `POST /api/v1/portal/announcements/read` | Cookie / Bearer | 将指定公告或全部可见公告标记为已读 |
 | 节点 | `GET /api/v1/portal/nodes` | Cookie / Bearer | 获取无凭据的节点清单、端点元数据、出站 tag 与同步状态 |
 | 流量 | `GET /api/v1/portal/traffic` | Cookie / Bearer | 获取本人历史流量曲线与按节点汇总 |
 | 配置 | `GET /api/v1/portal/config` | Cookie / Bearer | 直接拉取 sing-box 客户端配置 JSON（支持格式、协议过滤、ETag/304） |
@@ -297,6 +300,82 @@
 - **请求体**（严格白名单）：`{ "old_password": "...", "new_password": "..." }`（新密码须满足 ≥ 9 字符、≤ 72 UTF-8 字节）。
 - **响应 `200`**：`{ "ok": true }`。
 - **典型错误**：`400 invalid_argument`、`401 unauthenticated`（原密码错误）、`429 rate_limited`。
+
+---
+
+### 4.3.1 系统公告（公开与用户定向）
+
+#### `GET /api/v1/portal/announcements/public`
+
+获取当前处于生效时间窗口内、已启用且 `audience = "public"` 的公开公告（无需登录，适用于欢迎页/登录页）。
+
+- **鉴权**：无（需服务端开启用户门户，否则返回 `403 forbidden`）。
+- **排序**：置顶优先 → 等级（`urgent` > `maintenance` > `info`）→ 最近更新时间倒序。
+- **响应 `200`**：
+
+```json
+{
+  "items": [
+    {
+      "id": "ann-001",
+      "title": "节点例行维护通知",
+      "content": "今晚 23:00–23:10 维护升级。",
+      "level": "maintenance",
+      "audience": "public",
+      "pinned": true,
+      "popup": true,
+      "starts_ts": 1800000000,
+      "ends_ts": 1800003600,
+      "created_ts": 1799990000,
+      "updated_ts": 1799990000
+    }
+  ]
+}
+```
+
+#### `GET /api/v1/portal/announcements`
+
+获取当前登录用户可见的全部生效公告（包含 `public`、`all` 及匹配当前用户所属分组的 `groups` 定向公告），并附带各条公告的已读状态与未读总数。
+
+- **鉴权**：Cookie 或 Bearer。
+- **响应 `200`**：
+
+```json
+{
+  "items": [
+    {
+      "id": "ann-001",
+      "title": "节点例行维护通知",
+      "content": "今晚 23:00–23:10 维护升级。",
+      "level": "maintenance",
+      "audience": "public",
+      "pinned": true,
+      "popup": true,
+      "starts_ts": null,
+      "ends_ts": null,
+      "created_ts": 1799990000,
+      "updated_ts": 1799990000,
+      "read": false,
+      "read_ts": null
+    }
+  ],
+  "unread_count": 1
+}
+```
+
+> 向后兼容：`GET /api/v1/portal/me` 继续返回 `announcement`（自动取当前用户可见的首条生效公告摘要）以及新增的 `unread_announcements` 未读数，老版本客户端无需升级即可正常展示最新公告。
+
+#### `POST /api/v1/portal/announcements/read`
+
+将指定公告或当前全部可见公告标记为已读（仅对当前用户可见的生效公告生效）。
+
+- **鉴权**：Cookie 或 Bearer。
+- **请求体**（严格白名单，二选一）：
+  - 单条/批量：`{ "ids": ["ann-001"] }`（1–100 个 ID）
+  - 全部已读：`{ "all": true }`
+- **响应 `200`**：`{ "ok": true, "unread_count": 0 }`
+
+> 管理端公告 CRUD 接口：`GET /api/v1/admin/announcements`、`POST /api/v1/admin/announcements`、`PUT /api/v1/admin/announcements/:id`（支持 `reset_reads: true` 重置全体已读状态）、`DELETE /api/v1/admin/announcements/:id`。
 
 ---
 

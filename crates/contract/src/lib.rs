@@ -604,6 +604,8 @@ pub struct UserPreferences {
     pub bypass_local_addresses: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub dismissed_public_announcements: Vec<String>,
 }
 
 impl Default for UserPreferences {
@@ -625,6 +627,7 @@ impl Default for UserPreferences {
             auto_set_system_proxy: true,
             bypass_local_addresses: true,
             auto_check_updates: true,
+            dismissed_public_announcements: Vec::new(),
         }
     }
 }
@@ -919,6 +922,8 @@ pub enum HelperResponse {
         routing_mode: Option<LocalProxyRoutingMode>,
         #[serde(default)]
         system_proxy_active: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        traffic_observed_at_ms: Option<i64>,
         download_bps: Option<u64>,
         upload_bps: Option<u64>,
         elapsed_secs: u64,

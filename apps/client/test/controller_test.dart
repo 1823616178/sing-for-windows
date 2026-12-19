@@ -178,6 +178,37 @@ void main() {
       expect(controller.currentSnapshot.elapsedSecs, 120);
     },
   );
+  test(
+    'Traffic history rejects incomplete frames and expires by sample time',
+    () async {
+      final backend = EventBackend();
+      final controller = ClientController(backend);
+      addTearDown(backend.stream.close);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      final sid = controller.currentSnapshot.sessionId;
+      void tick(int seq, int time, {bool upload = true}) => backend.stream.add({
+        'kind': 'traffic_tick',
+        'seq': seq,
+        'session_id': sid,
+        'observed_at_ms': time,
+        'download_bps': seq,
+        if (upload) 'upload_bps': 4,
+      });
+      tick(12, 1000);
+      tick(13, 1000);
+      tick(14, 2000, upload: false);
+      expect(controller.currentSnapshot.downloadBps, 13);
+      expect(controller.currentSnapshot.trafficHistory, hasLength(1));
+      tick(15, 60999);
+      expect(controller.currentSnapshot.trafficHistory, hasLength(2));
+      tick(16, 61000);
+      expect(
+        controller.currentSnapshot.trafficHistory.map((p) => p.timestampMs),
+        [60999, 61000],
+      );
+    },
+  );
   test('Saved and live revisions stay separate during incremental updates', () {
     final snap = AppSnapshot.fromJson({
       'core': <String, dynamic>{},

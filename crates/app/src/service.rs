@@ -206,6 +206,7 @@ pub struct AppService {
     events: broadcast::Sender<AppEvent>,
     lifecycle: Arc<tokio::sync::Mutex<()>>,
     portal_auth: tokio::sync::Mutex<()>,
+    portal_quota: tokio::sync::Mutex<()>,
     startup_failures: Mutex<Vec<StartupFailure>>,
 }
 
@@ -327,6 +328,7 @@ impl AppService {
             events,
             lifecycle: Arc::default(),
             portal_auth: Default::default(),
+            portal_quota: Default::default(),
             startup_failures: Mutex::new(failures),
         });
         svc.push_log(LogLevel::Info, "澄流已启动，本地配置与状态已加载");
@@ -386,6 +388,20 @@ impl AppService {
         } else {
             prefs.local_proxy_port
         };
+        let mut dismissed_public_announcements = Vec::new();
+        for token in prefs.dismissed_public_announcements {
+            let trimmed = token.trim();
+            if !trimmed.is_empty()
+                && trimmed.len() <= 96
+                && !dismissed_public_announcements.iter().any(|x| x == trimmed)
+            {
+                dismissed_public_announcements.push(trimmed.to_owned());
+            }
+        }
+        if dismissed_public_announcements.len() > 50 {
+            let keep_from = dismissed_public_announcements.len() - 50;
+            dismissed_public_announcements.drain(0..keep_from);
+        }
         let clamped = UserPreferences {
             portal_base_url: prefs
                 .portal_base_url
@@ -394,6 +410,7 @@ impl AppService {
                 .transpose()?,
             sidebar_width: prefs.sidebar_width.clamp(180.0, 480.0),
             local_proxy_port,
+            dismissed_public_announcements,
             ..prefs
         };
         let changed = {

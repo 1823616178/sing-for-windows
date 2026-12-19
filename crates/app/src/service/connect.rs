@@ -11,11 +11,16 @@ impl AppService {
         let new_op = format!("op-{}", Uuid::new_v4().simple());
         let new_sid = format!("ses-{}", Uuid::new_v4().simple());
 
-        {
+        let check_quota = {
             let inner = self.inner.lock().unwrap();
             if let Some(op) = &inner.coordinator.state().active_operation_id {
                 return Ok(op.clone());
             }
+            inner.portal_profile_id.as_ref() == Some(&profile_id)
+                && inner.index.active_profile_id.as_ref() == Some(&profile_id)
+        };
+        if check_quota {
+            self.check_portal_quota(&profile_id).await?;
         }
         // Hold the permit across the spawned task, including cleanup of a late start.
         let permit = self.lifecycle.clone().lock_owned().await;
@@ -29,6 +34,26 @@ impl AppService {
                     ErrorStage::Launch,
                     "当前配置已更新，请重新点击连接",
                 ));
+            }
+            if inner
+                .index
+                .profiles
+                .iter()
+                .any(|p| p.id == profile_id && p.source_kind == ProfileSourceKind::SbmPortal)
+            {
+                let session = self
+                    .store
+                    .read_portal_session::<portal::Session>(&profile_id)?;
+                if session.quota_blocked {
+                    return Err(AppError::new(
+                        ErrorCode::ValidationFailed,
+                        ErrorStage::Launch,
+                        "本期流量已用完，请恢复额度后再连接",
+                    ));
+                }
+                if check_quota {
+                    self.ensure_portal_login(&inner, &profile_id)?;
+                }
             }
             let (op_id, started_new) = inner.coordinator.begin_connect(new_op, new_sid.clone())?;
             if !started_new {

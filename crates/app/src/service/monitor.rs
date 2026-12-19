@@ -123,29 +123,42 @@ impl AppService {
                                 phase_changed = true;
                             }
                             inner.control_api_healthy = true;
-                            if status.download_bps.is_none() && inner.download_bps.is_some() {
-                                phase_changed = true;
-                            }
-                            inner.download_bps = status.download_bps;
-                            inner.upload_bps = status.upload_bps;
-                            if let (Some(dl), Some(ul)) = (status.download_bps, status.upload_bps) {
-                                if inner.traffic_history.len() >= MAX_TRAFFIC_POINTS {
-                                    inner.traffic_history.pop_front();
+                            let observed = status.traffic_observed_at_ms.unwrap_or(now);
+                            let sample = status
+                                .download_bps
+                                .zip(status.upload_bps)
+                                .filter(|_| now.saturating_sub(observed) < 3000);
+                            let previous = inner.traffic_history.back().map(|p| p.timestamp_ms);
+                            if let Some((dl, ul)) = sample {
+                                inner.download_bps = Some(dl);
+                                inner.upload_bps = Some(ul);
+                                if previous != Some(observed) {
+                                    inner.traffic_history.retain(|p| {
+                                        p.timestamp_ms <= observed
+                                            && observed.saturating_sub(p.timestamp_ms) < 60_000
+                                    });
+                                    if inner.traffic_history.len() >= MAX_TRAFFIC_POINTS {
+                                        inner.traffic_history.pop_front();
+                                    }
+                                    inner.traffic_history.push_back(TrafficPoint {
+                                        timestamp_ms: observed,
+                                        download_bps: dl,
+                                        upload_bps: ul,
+                                    });
+                                    inner.seq += 1;
+                                    tick_event = Some(AppEvent::TrafficTick {
+                                        seq: inner.seq,
+                                        session_id: session_id.clone(),
+                                        observed_at_ms: observed,
+                                        download_bps: dl,
+                                        upload_bps: ul,
+                                        elapsed_secs: status.elapsed_secs,
+                                    });
                                 }
-                                inner.traffic_history.push_back(TrafficPoint {
-                                    timestamp_ms: now,
-                                    download_bps: dl,
-                                    upload_bps: ul,
-                                });
-                                inner.seq += 1;
-                                tick_event = Some(AppEvent::TrafficTick {
-                                    seq: inner.seq,
-                                    session_id: session_id.clone(),
-                                    observed_at_ms: now,
-                                    download_bps: dl,
-                                    upload_bps: ul,
-                                    elapsed_secs: status.elapsed_secs,
-                                });
+                            } else {
+                                phase_changed |= inner.download_bps.is_some();
+                                inner.download_bps = None;
+                                inner.upload_bps = None;
                             }
                         } else {
                             if inner.coordinator.state().phase == ConnectionPhase::Connected {

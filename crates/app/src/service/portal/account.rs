@@ -230,12 +230,11 @@ impl AppService {
                     next.server.clone_from(&session.server);
                     next.routing.clone_from(&session.routing);
                     let inner = self.inner.lock().unwrap();
-                    if !inner.index.profiles.iter().any(|p| p.id == id)
-                        || self.store.read_portal_session::<Session>(id)?.access_token
-                            != session.access_token
-                    {
+                    let current = self.login_for_profile(&inner, id)?;
+                    if current.access_token != session.access_token {
                         return Err(expired());
                     }
+                    next.quota_blocked = current.quota_blocked;
                     self.store.write_portal_session(id, &next)?;
                     session = next;
                 }

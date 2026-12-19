@@ -504,6 +504,62 @@ class FakeClientBackend implements ClientBackend {
     });
   }
 
+  List<PortalAnnouncement> publicAnnouncements = [];
+  List<PortalAnnouncement>? announcements;
+  bool announcementsSupported = false;
+  int publicAnnouncementCalls = 0;
+  final List<({List<String> ids, bool all})> markedAnnouncementReads = [];
+
+  @override
+  Future<PortalAnnouncementList> portalPublicAnnouncements(
+    String baseUrl,
+  ) async {
+    publicAnnouncementCalls++;
+    return PortalAnnouncementList(
+      items: List.unmodifiable(publicAnnouncements),
+      unreadCount: 0,
+      supported: publicAnnouncements.isNotEmpty || announcementsSupported,
+    );
+  }
+
+  @override
+  Future<PortalAnnouncementList> portalAnnouncements(String profileId) async {
+    final list = announcements;
+    if (list == null) {
+      return PortalAnnouncementList(
+        items: const [],
+        unreadCount: 0,
+        supported: announcementsSupported,
+      );
+    }
+    return PortalAnnouncementList(
+      items: List.unmodifiable(list),
+      unreadCount: list.where((item) => !item.read).length,
+      supported: true,
+    );
+  }
+
+  @override
+  Future<int> portalMarkAnnouncementsRead(
+    String profileId, {
+    List<String> ids = const [],
+    bool all = false,
+  }) async {
+    markedAnnouncementReads.add((ids: List.of(ids), all: all));
+    final list = announcements;
+    if (list == null) return 0;
+    final idSet = ids.toSet();
+    final now = DateTime.now();
+    announcements = list
+        .map(
+          (item) => all || idSet.contains(item.id)
+              ? item.copyWith(read: true, readAt: item.readAt ?? now)
+              : item,
+        )
+        .toList();
+    return announcements!.where((item) => !item.read).length;
+  }
+
   @override
   Future<PortalUpdate> syncPortalConfig(String profileId, int revision) async {
     syncCount++;

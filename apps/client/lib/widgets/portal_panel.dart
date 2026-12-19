@@ -238,7 +238,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                         children: [
                           if (data.usage != null)
                             Text(
-                              '${(data.usage! * 100).round()}%',
+                              '${data.usagePercent}%',
                               style: OrbitFonts.mono(
                                 context,
                                 size: 11.5,
@@ -620,7 +620,8 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
             PortalActions(
               controller: ref.read(portalProvider.notifier),
               busy: state.busy,
-              announcement: data?.announcement ?? '',
+              announcements: state.effectiveAnnouncements,
+              unreadAnnouncements: state.unreadAnnouncements,
               display: data?.displayName ?? '',
               overview: data,
             ),

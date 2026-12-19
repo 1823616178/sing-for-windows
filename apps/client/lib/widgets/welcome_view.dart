@@ -4,6 +4,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
+import 'announcement_widgets.dart';
 import 'cap_cat.dart';
 import 'import_dialogs.dart';
 import 'orbit_ui.dart';
@@ -105,6 +106,13 @@ class _UnauthenticatedWelcomeViewState
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          PublicAnnouncementsBanner(
+                            controller: controller,
+                            portalBaseUrl: snap.preferences.portalBaseUrl,
+                            dismissedTokens: snap
+                                .preferences
+                                .dismissedPublicAnnouncements,
+                          ),
                           if (uiState.coreProgress != null) ...[
                             OrbitBanner(
                               tone: OrbitBannerTone.notice,

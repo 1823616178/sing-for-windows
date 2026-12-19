@@ -8,6 +8,7 @@ import '../models/client_models.dart';
 import '../models/portal.dart';
 import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
+import 'announcement_widgets.dart';
 import 'orbit_ui.dart';
 
 part 'portal_management.dart';
@@ -65,13 +66,16 @@ class PortalActions extends StatefulWidget {
     super.key,
     required this.controller,
     required this.busy,
-    required this.announcement,
+    required this.announcements,
+    required this.unreadAnnouncements,
     required this.display,
     this.overview,
   });
   final PortalController controller;
   final bool busy;
-  final String announcement, display;
+  final List<PortalAnnouncement> announcements;
+  final int unreadAnnouncements;
+  final String display;
   final PortalOverview? overview;
   @override
   State<PortalActions> createState() => _PortalActionsState();
@@ -79,7 +83,6 @@ class PortalActions extends StatefulWidget {
 
 class _PortalActionsState extends State<PortalActions> {
   bool expanded = true;
-  String get announcement => widget.announcement;
   bool get busy => widget.busy;
   PortalController get controller => widget.controller;
 
@@ -99,45 +102,11 @@ class _PortalActionsState extends State<PortalActions> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (announcement.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: OrbitBox(
-              backgroundColor: t.surface2,
-              borderColor: t.accentPrimaryRing.withValues(alpha: 0.45),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: Row(
-                children: [
-                  Icon(LucideIcons.megaphone, size: 14, color: t.accentPrimary),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      announcement,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: t.textPrimary),
-                    ),
-                  ),
-                  OrbitButton(
-                    label: '查看公告',
-                    style: OrbitButtonStyle.link,
-                    compact: true,
-                    onPressed: () => open(
-                      '系统公告',
-                      LucideIcons.megaphone,
-                      SelectableText(
-                        announcement,
-                        style: TextStyle(
-                          fontSize: 13,
-                          height: 1.6,
-                          color: t.textPrimary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+        if (widget.announcements.isNotEmpty)
+          AnnouncementSummaryBar(
+            items: widget.announcements,
+            unreadCount: widget.unreadAnnouncements,
+            onOpenCenter: () => showPortalAnnouncementsModal(context),
           ),
         Row(
           children: [

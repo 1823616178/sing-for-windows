@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../bridge/client_backend.dart';
 import '../models/client_models.dart';
+import '../models/portal.dart';
 
 enum NavPage { overview, nodes, profiles, logs, settings }
 
@@ -725,8 +726,9 @@ class ClientController extends StateNotifier<ClientUiState> {
         case 'traffic_tick':
           final sid = event['session_id'] as String?;
           if (sid != null && sid == state.snapshot.sessionId) {
-            final dl = (event['download_bps'] as num?)?.toInt() ?? 0;
-            final ul = (event['upload_bps'] as num?)?.toInt() ?? 0;
+            final dl = (event['download_bps'] as num?)?.toInt();
+            final ul = (event['upload_bps'] as num?)?.toInt();
+            if (dl == null || ul == null || dl < 0 || ul < 0) return;
             final elapsed =
                 (event['elapsed_secs'] as num?)?.toInt() ??
                 state.snapshot.elapsedSecs;
@@ -734,7 +736,8 @@ class ClientController extends StateNotifier<ClientUiState> {
                 (event['observed_at_ms'] as num?)?.toInt() ??
                 DateTime.now().millisecondsSinceEpoch;
             final history = [
-              ...state.snapshot.trafficHistory,
+              for (final p in state.snapshot.trafficHistory)
+                if (p.timestampMs < ts && ts - p.timestampMs < 60000) p,
               TrafficPoint(timestampMs: ts, downloadBps: dl, uploadBps: ul),
             ];
             final trimmed = history.length > 60
@@ -1318,6 +1321,21 @@ class ClientController extends StateNotifier<ClientUiState> {
   }) => _backend.previewImportFile(filePath, suggestedName: suggestedName);
 
   Future<String> portalHealth(String base) => _backend.portalHealth(base);
+
+  Future<PortalAnnouncementList> portalPublicAnnouncements(String base) =>
+      _backend.portalPublicAnnouncements(base);
+
+  Future<void> dismissPublicAnnouncement(String token) async {
+    final trimmed = token.trim();
+    if (trimmed.isEmpty) return;
+    final current = state.snapshot.preferences.dismissedPublicAnnouncements;
+    if (current.contains(trimmed)) return;
+    final next = [...current, trimmed];
+    final capped = next.length > 50 ? next.sublist(next.length - 50) : next;
+    await updatePreferences(
+      state.snapshot.preferences.copyWith(dismissedPublicAnnouncements: capped),
+    );
+  }
 
   Future<bool> setPortalBaseUrl(String baseUrl) => _savePreferences(
     state.snapshot.preferences.copyWith(portalBaseUrl: baseUrl),

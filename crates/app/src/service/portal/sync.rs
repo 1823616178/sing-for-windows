@@ -9,6 +9,8 @@ pub struct Account {
     #[serde(default)]
     pub announcement: String,
     #[serde(default)]
+    pub unread_announcements: Option<usize>,
+    #[serde(default)]
     pub groups: Vec<String>,
     pub limit_bytes: String,
     pub used_bytes: String,
@@ -16,6 +18,8 @@ pub struct Account {
     pub expires_ts: Option<i64>,
     pub period_end_ts: Option<i64>,
     pub recommended_server: Option<String>,
+    #[serde(skip_serializing)]
+    effective_reason: Option<String>,
     pub config_ready: Option<bool>,
     pub config_blocked_reason: Option<String>,
     #[serde(default)]
@@ -177,16 +181,96 @@ impl Portal<'_> {
         self.read_overview(session, true).await
     }
 
+    async fn account(&self, session: &Session) -> Result<Account, AppError> {
+        let mut account: Account = self.get(session, "me").await?;
+        if account.user_name != session.user_name {
+            return Err(invalid_response());
+        }
+        if account.effective_reason.as_deref() == Some("quota") {
+            account.config_blocked_reason = Some("quota".into());
+            account.config_ready = Some(false);
+        }
+        Ok(account)
+    }
+
+    async fn apply_quota(&self, session: &Session, blocked: bool) -> Result<(), AppError> {
+        let Some((svc, id)) = &self.binding else {
+            return Ok(());
+        };
+        // A late response must never stop a new login or a different profile.
+        // Re-read the encrypted session so routing changes are not overwritten.
+        let (running, saved) = {
+            let inner = svc.inner.lock().unwrap();
+            let mut current = svc.login_for_profile(&inner, id)?;
+            if current.access_token != session.access_token {
+                return Err(expired());
+            }
+            let saved = if current.quota_blocked != blocked {
+                current.quota_blocked = blocked;
+                svc.store.write_portal_session(id, &current)
+            } else {
+                Ok(())
+            };
+            (
+                blocked && inner.running.as_ref().is_some_and(|p| &p.id == id),
+                saved,
+            )
+        };
+        if running {
+            let _permit = svc.lifecycle.lock().await;
+            let sid = {
+                let inner = svc.inner.lock().unwrap();
+                if inner.running.as_ref().is_some_and(|p| &p.id == id)
+                    && svc
+                        .login_for_profile(&inner, id)
+                        .is_ok_and(|s| s.access_token == session.access_token)
+                {
+                    inner.coordinator.state().active_session_id.clone()
+                } else {
+                    None
+                }
+            };
+            if let Some(sid) = sid {
+                svc.push_log(LogLevel::Warn, "服务器确认本期流量已用完，正在断开连接");
+                svc.disconnect_locked(Some(sid)).await?;
+            }
+        }
+        saved
+    }
+
     pub(super) async fn read_overview(
         &self,
         session: &Session,
         include_rules: bool,
     ) -> Result<Overview, AppError> {
-        let mut account: Account = self.get(session, "me").await?;
-        if account.user_name != session.user_name {
-            return Err(invalid_response());
+        // Serialize account decisions with connection checks. Apply a denial
+        // immediately, even if the separate nodes request subsequently fails.
+        let guard = match &self.binding {
+            Some((svc, _)) => Some(svc.portal_quota.lock().await),
+            None => None,
+        };
+        let mut account = self.account(session).await?;
+        let blocked = account.config_blocked_reason.as_deref() == Some("quota");
+        if blocked {
+            self.apply_quota(session, true).await?;
         }
-        let nodes: Nodes = self.get(session, "nodes").await?;
+        let nodes: Nodes = match self.get(session, "nodes").await {
+            Ok(nodes) => nodes,
+            Err(e) if blocked && e.code != ErrorCode::PortalSessionExpired => Nodes {
+                config_ready: Some(false),
+                config_blocked_reason: Some("quota".into()),
+                items: vec![],
+            },
+            Err(e) => return Err(e),
+        };
+        if !blocked {
+            self.apply_quota(
+                session,
+                nodes.config_blocked_reason.as_deref() == Some("quota"),
+            )
+            .await?;
+        }
+        drop(guard);
         if nodes.config_ready == Some(false) || account.config_ready.is_none() {
             account.config_ready = nodes.config_ready;
         }
@@ -199,7 +283,8 @@ impl Portal<'_> {
                 "node_pending" | "node_stale" | "node_failed" | "rollback_failed"
             )
         };
-        if account.config_blocked_reason.is_none()
+        if nodes.config_blocked_reason.as_deref() == Some("quota")
+            || account.config_blocked_reason.is_none()
             || (account
                 .config_blocked_reason
                 .as_deref()
@@ -251,7 +336,10 @@ impl Portal<'_> {
                 account.config_blocked_reason = None;
             }
         }
-        let rules_manifest = if include_rules && account.rules_ready == Some(true) {
+        let rules_manifest = if include_rules
+            && account.rules_ready == Some(true)
+            && account.config_blocked_reason.as_deref() != Some("quota")
+        {
             self.rules_manifest().await
         } else {
             None
@@ -267,6 +355,32 @@ impl Portal<'_> {
 }
 
 impl AppService {
+    pub(in crate::service) async fn check_portal_quota(&self, id: &str) -> Result<(), AppError> {
+        let _guard = self.portal_quota.lock().await;
+        let (portal, session, _) = self.portal_context(id).await?;
+        // A transient failure is not a quota decision. The last confirmed
+        // denial is checked again under the lifecycle lock before starting.
+        let check = async {
+            let account = portal.account(&session).await?;
+            if account.config_blocked_reason.as_deref() == Some("quota") {
+                return Ok::<bool, AppError>(true);
+            }
+            // /nodes can also deny a profile. Do not remove a persisted block
+            // until both views agree, including after a restart.
+            if session.quota_blocked {
+                let nodes: Nodes = portal.get(&session, "nodes").await?;
+                return Ok(nodes.config_blocked_reason.as_deref() == Some("quota"));
+            }
+            Ok(false)
+        };
+        if let Ok(Ok(blocked)) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), check).await
+        {
+            portal.apply_quota(&session, blocked).await?;
+        }
+        Ok(())
+    }
+
     pub(super) fn saved_portal_profile(&self, id: &str) -> Result<ProfileSummary, AppError> {
         // Resolve only an indexed SBM profile before touching any file path.
         let profile = {

@@ -88,6 +88,26 @@ Future<String> portalTraffic({required String profileId, required int days}) =>
 Future<String> portalOverview({required String profileId}) =>
     ChengliuRustLib.instance.api.crateApiPortalOverview(profileId: profileId);
 
+Future<String> portalPublicAnnouncements({required String baseUrl}) =>
+    ChengliuRustLib.instance.api.crateApiPortalPublicAnnouncements(
+      baseUrl: baseUrl,
+    );
+
+Future<String> portalAnnouncements({required String profileId}) =>
+    ChengliuRustLib.instance.api.crateApiPortalAnnouncements(
+      profileId: profileId,
+    );
+
+Future<String> portalMarkAnnouncementsRead({
+  required String profileId,
+  required List<String> ids,
+  required bool all,
+}) => ChengliuRustLib.instance.api.crateApiPortalMarkAnnouncementsRead(
+  profileId: profileId,
+  ids: ids,
+  all: all,
+);
+
 Future<String> portalReadiness({required String profileId}) =>
     ChengliuRustLib.instance.api.crateApiPortalReadiness(profileId: profileId);
 

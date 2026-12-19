@@ -250,6 +250,34 @@ pub async fn portal_overview(profile_id: String) -> Result<String, String> {
     serialize_ok(&overview)
 }
 
+pub async fn portal_public_announcements(base_url: String) -> Result<String, String> {
+    let list = get_service()?
+        .portal_public_announcements(&base_url)
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&list)
+}
+
+pub async fn portal_announcements(profile_id: String) -> Result<String, String> {
+    let list = get_service()?
+        .portal_announcements(&profile_id)
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&list)
+}
+
+pub async fn portal_mark_announcements_read(
+    profile_id: String,
+    ids: Vec<String>,
+    all: bool,
+) -> Result<String, String> {
+    let result = get_service()?
+        .portal_mark_announcements_read(&profile_id, ids, all)
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&result)
+}
+
 pub async fn portal_readiness(profile_id: String) -> Result<String, String> {
     let overview = get_service()?
         .portal_readiness(&profile_id)

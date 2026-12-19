@@ -98,7 +98,62 @@ class _Provisioning extends FakeClientBackend {
   }
 }
 
+class _QuotaBackend extends FakeClientBackend {
+  _QuotaBackend() : super(initial: AppSnapshot.empty());
+  int polls = 0;
+  int used = 900;
+
+  @override
+  Future<PortalOverview> portalOverview(String profileId) async =>
+      PortalOverview.fromJson({
+        'account': {
+          'user_name': 'alice',
+          'display_name': '',
+          'groups': [],
+          'limit_bytes': '1000',
+          'used_bytes': used.toString(),
+          'remaining_bytes': (1000 - used).toString(),
+        },
+        'nodes': [],
+      });
+
+  @override
+  Future<PortalOverview> portalReadiness(String profileId) {
+    polls++;
+    return portalOverview(profileId);
+  }
+}
+
 void main() {
+  testWidgets(
+    'Connected quota polling survives hiding, accelerates at 90% and stops after disconnect',
+    (t) async {
+      final backend = _QuotaBackend();
+      final client = ClientController(backend);
+      final portal = PortalController(backend, client, 'id', 1);
+      addTearDown(client.dispose);
+      addTearDown(portal.dispose);
+      await t.pump();
+      portal.onConnectionChanged(true);
+      portal.didChangeAppLifecycleState(AppLifecycleState.hidden);
+      backend.used = 999;
+      await t.pump(const Duration(seconds: 3));
+      expect(backend.polls, 1);
+      expect(portal.state.data!.usagePercent, 99);
+      backend.used = 899;
+      await t.pump(const Duration(seconds: 3));
+      expect(backend.polls, 2);
+      await t.pump(const Duration(seconds: 14));
+      expect(backend.polls, 2);
+      await t.pump(const Duration(seconds: 1));
+      expect(backend.polls, 3);
+      expect(backend.syncCount, 0);
+      portal.onConnectionChanged(false);
+      await t.pump(const Duration(seconds: 30));
+      expect(backend.polls, 3);
+    },
+  );
+
   testWidgets(
     'Background status checks pause and never repeatedly export a config',
     (t) async {

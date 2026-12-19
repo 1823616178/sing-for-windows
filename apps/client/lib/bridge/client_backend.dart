@@ -43,6 +43,13 @@ abstract class ClientBackend {
   Future<PortalHistory> portalTraffic(String profileId, int days);
   Future<PortalOverview> portalOverview(String profileId);
   Future<PortalOverview> portalReadiness(String profileId);
+  Future<PortalAnnouncementList> portalPublicAnnouncements(String baseUrl);
+  Future<PortalAnnouncementList> portalAnnouncements(String profileId);
+  Future<int> portalMarkAnnouncementsRead(
+    String profileId, {
+    List<String> ids = const [],
+    bool all = false,
+  });
   Future<PortalLoginStep> resumePortalLogin(String waitingId, String? server);
   Future<PortalUpdate> syncPortalConfig(String profileId, int revision);
   Future<AppSnapshot> initApp({String? dataDir});
@@ -396,6 +403,33 @@ class RustClientBackend implements ClientBackend {
   Future<PortalOverview> portalOverview(String profileId) => _call(
     () => rust_api.portalOverview(profileId: profileId),
     PortalOverview.fromJson,
+  );
+
+  @override
+  Future<PortalAnnouncementList> portalPublicAnnouncements(String baseUrl) =>
+      _call(
+        () => rust_api.portalPublicAnnouncements(baseUrl: baseUrl),
+        PortalAnnouncementList.fromJson,
+      );
+
+  @override
+  Future<PortalAnnouncementList> portalAnnouncements(String profileId) => _call(
+    () => rust_api.portalAnnouncements(profileId: profileId),
+    PortalAnnouncementList.fromJson,
+  );
+
+  @override
+  Future<int> portalMarkAnnouncementsRead(
+    String profileId, {
+    List<String> ids = const [],
+    bool all = false,
+  }) => _call(
+    () => rust_api.portalMarkAnnouncementsRead(
+      profileId: profileId,
+      ids: ids,
+      all: all,
+    ),
+    (j) => (j['unread_count'] as num?)?.toInt() ?? 0,
   );
 
   @override

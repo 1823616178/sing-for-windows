@@ -124,6 +124,8 @@ async fn clear_all_data_disconnects_revokes_portal_wipes_all_storage_and_resets_
         (ME, 200, account_reply()),
         (NODES, 200, node_reply()),
         (CONFIG, 200, VALID.into()),
+        ("POST /api/v1/portal/token/refresh HTTP/1.1", 200, login_reply()),
+        (ME, 200, account_reply()),
         (LOGOUT, 200, r#"{"ok":true}"#.into()),
     ])
     .await;
@@ -274,6 +276,8 @@ async fn clear_all_data_reports_unrevoked_portal_and_preserves_recovery_ledger()
         (ME, 200, account_reply()),
         (NODES, 200, node_reply()),
         (CONFIG, 200, VALID.into()),
+        ("POST /api/v1/portal/token/refresh HTTP/1.1", 200, login_reply()),
+        (ME, 200, account_reply()),
         (LOGOUT, 503, "{}".into()),
     ])
     .await;

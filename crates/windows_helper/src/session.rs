@@ -26,7 +26,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -515,7 +514,7 @@ impl HelperController {
                 }
                 let routing_mode = sess.routing_mode;
                 let system_proxy_active = sess.system_proxy_active;
-                let traffic_ok = api_ok && sess.traffic.healthy.load(Ordering::SeqCst);
+                let sample = sess.traffic.sample().filter(|_| api_ok);
                 Ok(HelperResponse::StatusReport {
                     session_id,
                     alive,
@@ -526,9 +525,9 @@ impl HelperController {
                     members: selector.map(|s| s.members.clone()).unwrap_or_default(),
                     routing_mode,
                     system_proxy_active,
-                    download_bps: traffic_ok
-                        .then(|| sess.traffic.download_bps.load(Ordering::SeqCst)),
-                    upload_bps: traffic_ok.then(|| sess.traffic.upload_bps.load(Ordering::SeqCst)),
+                    traffic_observed_at_ms: sample.map(|s| s.0),
+                    download_bps: sample.map(|s| s.1),
+                    upload_bps: sample.map(|s| s.2),
                     elapsed_secs: sess.started_at.elapsed().as_secs(),
                     recent_logs: logs,
                     recent_log_lines: log_lines,

@@ -8,6 +8,7 @@ const CONFIG: &str = "config?format=windows-tun&protocols=tuic,vless,hysteria2";
 
 mod account;
 mod activity;
+mod announcements;
 mod management;
 mod sync;
 
@@ -41,6 +42,8 @@ pub(super) struct Session {
     user_name: String,
     access_token: String,
     expires_ts: i64,
+    #[serde(default)]
+    pub(super) quota_blocked: bool,
     #[serde(default)]
     server: Option<String>,
     #[serde(default)]
@@ -294,6 +297,7 @@ impl Portal<'_> {
             user_name: login.user_name,
             access_token: login.access_token,
             expires_ts: login.expires_ts,
+            quota_blocked: false,
             server: None,
             routing: None,
         })

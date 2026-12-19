@@ -779,6 +779,7 @@ class UserPreferences {
     this.bypassLocalAddresses = true,
     this.ipRouting = const IpRouting(),
     this.autoCheckUpdates = true,
+    this.dismissedPublicAnnouncements = const [],
   });
 
   final bool highContrast;
@@ -797,6 +798,7 @@ class UserPreferences {
   final bool bypassLocalAddresses;
   final IpRouting ipRouting;
   final bool autoCheckUpdates;
+  final List<String> dismissedPublicAnnouncements;
 
   UserPreferences copyWith({
     bool? highContrast,
@@ -815,6 +817,7 @@ class UserPreferences {
     bool? bypassLocalAddresses,
     IpRouting? ipRouting,
     bool? autoCheckUpdates,
+    List<String>? dismissedPublicAnnouncements,
   }) => UserPreferences(
     highContrast: highContrast ?? this.highContrast,
     sidebarWidth: sidebarWidth ?? this.sidebarWidth,
@@ -832,6 +835,8 @@ class UserPreferences {
     bypassLocalAddresses: bypassLocalAddresses ?? this.bypassLocalAddresses,
     ipRouting: ipRouting ?? this.ipRouting,
     autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
+    dismissedPublicAnnouncements:
+        dismissedPublicAnnouncements ?? this.dismissedPublicAnnouncements,
   );
 
   Map<String, dynamic> toJson() => {
@@ -853,6 +858,7 @@ class UserPreferences {
     'bypass_local_addresses': bypassLocalAddresses,
     'ip_routing': ipRouting.toJson(),
     'auto_check_updates': autoCheckUpdates,
+    'dismissed_public_announcements': dismissedPublicAnnouncements,
   };
 
   factory UserPreferences.fromJson(Map<String, dynamic> j) => UserPreferences(
@@ -877,6 +883,10 @@ class UserPreferences {
     bypassLocalAddresses: (j['bypass_local_addresses'] as bool?) ?? true,
     ipRouting: IpRouting.fromJson(j['ip_routing'] ?? const <String, dynamic>{}),
     autoCheckUpdates: (j['auto_check_updates'] as bool?) ?? true,
+    dismissedPublicAnnouncements:
+        ((j['dismissed_public_announcements'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(growable: false),
   );
 }
 

@@ -125,6 +125,10 @@ async fn mock(script: Vec<(&'static str, u16, String)>) -> (String, JoinHandle<(
                 assert!(auth.is_none());
                 assert!(bytes.is_empty());
                 assert_eq!(cache_control.as_deref(), Some("no-store"));
+            } else if expected.contains("/announcements/public ") {
+                assert!(auth.is_none());
+                assert!(bytes.is_empty());
+                assert_eq!(cache_control.as_deref(), Some("no-store"));
             } else if expected.contains("/register ") {
                 assert!(auth.is_none());
                 let posted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -301,6 +305,78 @@ async fn invited_registration_and_pending_review() {
 }
 
 #[tokio::test]
+async fn quota_stops_only_on_explicit_denial_and_survives_restart_until_restored() {
+    let metered = json!({"user_name":"alice","display_name":"","limit_bytes":"100",
+        "used_bytes":"100","remaining_bytes":"0","config_ready":true});
+    let mut denied = metered.clone();
+    denied["effective_reason"] = json!("quota");
+    let mut blocked = metered.clone();
+    blocked["config_blocked_reason"] = json!("quota");
+    let (base, task) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (CONFIG, 200, VALID.into()),
+        (ME, 200, metered.to_string()),
+        (ME, 503, "{}".into()),
+        (ME, 200, denied.to_string()),
+        (NODES, 503, "{}".into()),
+        (ME, 503, "{}".into()),
+        (ME, 200, blocked.to_string()),
+        (ME, 200, account_reply()),
+        (
+            NODES,
+            200,
+            json!({"config_blocked_reason":"quota","items":[]}).to_string(),
+        ),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let preview = svc
+        .preview_portal_login(base, "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    let staged = svc
+        .stage_rules(preview.preview_id, preview.raw_sha256, false)
+        .await
+        .unwrap();
+    let id = svc
+        .commit_profile(staged.staged_id, "Portal".into(), None, true)
+        .unwrap()
+        .id;
+    svc.connect(id.clone(), 1).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !svc.get_snapshot().system_proxy_active {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(svc.portal_readiness(&id).await.is_err());
+    assert!(svc.get_snapshot().system_proxy_active);
+    // /me takes effect even when /nodes fails.
+    let account = svc.portal_readiness(&id).await.unwrap().account;
+    assert_eq!(account.config_blocked_reason.as_deref(), Some("quota"));
+    let snap = svc.get_snapshot();
+    assert!(!snap.system_proxy_active && snap.session_id.is_none());
+    assert_eq!(snap.portal_profile_id.as_ref(), Some(&id));
+    drop(svc);
+    let svc = service(&dir);
+    for _ in 0..3 {
+        let err = svc.connect(id.clone(), 1).await.unwrap_err();
+        assert!(err.user_message.contains("流量已用完"));
+        assert!(svc.get_snapshot().session_id.is_none());
+    }
+    svc.connect(id, 1).await.unwrap();
+    svc.disconnect(None).await.unwrap();
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn renewal_devices_traffic_and_logout_survive_restart() {
     const DEVICES: &str = "GET /api/v1/portal/devices HTTP/1.1";
     let other = json!({"id":"other","current":false,"name":"Other","last":123,"expires":999});
@@ -331,6 +407,7 @@ async fn renewal_devices_traffic_and_logout_survive_restart() {
             json!({"ok":true}).to_string(),
         ),
         ("GET /api/v1/portal/traffic", 200, history.to_string()),
+        (ME, 200, account_reply()),
         (
             "POST /api/v1/portal/logout HTTP/1.1",
             200,
@@ -1543,5 +1620,155 @@ async fn changing_scope_reuses_saved_login_and_cancel_revokes_only_pending_login
     let saved: serde_json::Value = store.read_portal_session(&id).unwrap();
     assert_eq!(saved["server"], "hk");
     assert_eq!(saved["access_token"], TOKEN);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn portal_announcements_public_authenticated_read_and_legacy_fallback() {
+    const PUBLIC_ANN: &str = "GET /api/v1/portal/announcements/public HTTP/1.1";
+    const PORTAL_ANN: &str = "GET /api/v1/portal/announcements HTTP/1.1";
+    const READ_ANN: &str = "POST /api/v1/portal/announcements/read HTTP/1.1";
+    let public_reply = json!({
+        "items": [{
+            "id": "pub-1",
+            "title": "维护通知",
+            "content": "今晚维护",
+            "level": "maintenance",
+            "audience": "public",
+            "pinned": true,
+            "popup": true,
+            "starts_ts": null,
+            "ends_ts": null,
+            "created_ts": 1800000000,
+            "updated_ts": 1800000100
+        }]
+    })
+    .to_string();
+    let portal_reply = json!({
+        "items": [
+            {
+                "id": "pub-1",
+                "title": "维护通知",
+                "content": "今晚维护",
+                "level": "maintenance",
+                "audience": "public",
+                "pinned": true,
+                "popup": true,
+                "starts_ts": null,
+                "ends_ts": null,
+                "created_ts": 1800000000,
+                "updated_ts": 1800000100,
+                "read": false,
+                "read_ts": null
+            },
+            {
+                "id": "grp-1",
+                "title": "专线通知",
+                "content": "香港专线已上线",
+                "level": "urgent",
+                "audience": "groups",
+                "pinned": false,
+                "popup": false,
+                "starts_ts": null,
+                "ends_ts": null,
+                "created_ts": 1800000200,
+                "updated_ts": 1800000200,
+                "read": true,
+                "read_ts": 1800000300
+            }
+        ],
+        "unread_count": 1
+    })
+    .to_string();
+
+    let (base, task) = mock(vec![
+        (PUBLIC_ANN, 200, public_reply),
+        (PUBLIC_ANN, 404, "{}".into()),
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (CONFIG, 200, VALID.into()),
+        (PORTAL_ANN, 200, portal_reply),
+        (READ_ANN, 200, json!({"ok": true, "unread_count": 0}).to_string()),
+        (READ_ANN, 200, json!({"ok": true, "unread_count": 0}).to_string()),
+        (PORTAL_ANN, 404, "{}".into()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+
+    let pub_list = svc.portal_public_announcements(&base).await.unwrap();
+    assert!(pub_list.supported);
+    assert_eq!(pub_list.items.len(), 1);
+    assert_eq!(pub_list.items[0].id, "pub-1");
+    assert_eq!(pub_list.items[0].level, "maintenance");
+    assert!(pub_list.items[0].popup);
+
+    // 404 on older center degrades gracefully.
+    let legacy_pub = svc.portal_public_announcements(&base).await.unwrap();
+    assert!(!legacy_pub.supported);
+    assert!(legacy_pub.items.is_empty());
+
+    let p = svc
+        .preview_portal_login(base.clone(), "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    let s = svc
+        .stage_rules(p.preview_id, p.raw_sha256, false)
+        .await
+        .unwrap();
+    let id = svc
+        .commit_profile(s.staged_id, "a".into(), None, true)
+        .unwrap()
+        .id;
+
+    let ann_list = svc.portal_announcements(&id).await.unwrap();
+    assert!(ann_list.supported);
+    assert_eq!(ann_list.items.len(), 2);
+    assert_eq!(ann_list.unread_count, 1);
+
+    // Invalid read payloads are rejected locally before network.
+    assert!(svc
+        .portal_mark_announcements_read(&id, vec![], false)
+        .await
+        .is_err());
+    assert!(svc
+        .portal_mark_announcements_read(&id, vec!["pub-1".into()], true)
+        .await
+        .is_err());
+
+    let read_one = svc
+        .portal_mark_announcements_read(&id, vec!["pub-1".into()], false)
+        .await
+        .unwrap();
+    assert!(read_one.ok);
+    assert_eq!(read_one.unread_count, 0);
+
+    let read_all = svc
+        .portal_mark_announcements_read(&id, vec![], true)
+        .await
+        .unwrap();
+    assert!(read_all.ok);
+
+    // 404 on older center degrades gracefully without error.
+    let legacy_ann = svc.portal_announcements(&id).await.unwrap();
+    assert!(!legacy_ann.supported);
+    assert!(legacy_ann.items.is_empty());
+
+    // Dismissed public announcement tokens are deduplicated and capped.
+    let mut prefs = svc.get_snapshot().preferences;
+    prefs.dismissed_public_announcements = vec![
+        "pub-1:100".into(),
+        "pub-1:100".into(),
+        "  ".into(),
+        "pub-2:200".into(),
+    ];
+    let updated = svc.update_preferences(prefs).unwrap();
+    assert_eq!(
+        updated.dismissed_public_announcements,
+        vec!["pub-1:100".to_string(), "pub-2:200".to_string()]
+    );
+
     task.await.unwrap();
 }

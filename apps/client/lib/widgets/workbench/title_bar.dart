@@ -9,6 +9,9 @@ class _TitleBar extends StatelessWidget {
     this.portalUser,
     this.portalDisplayName,
     required this.portalBusy,
+    this.announcementCount = 0,
+    this.unreadAnnouncementCount = 0,
+    this.onOpenAnnouncements,
     this.onPortalLogout,
     required this.onOpenDrawer,
     this.onCloseWindow,
@@ -21,6 +24,9 @@ class _TitleBar extends StatelessWidget {
   final String? portalUser;
   final String? portalDisplayName;
   final bool portalBusy;
+  final int announcementCount;
+  final int unreadAnnouncementCount;
+  final OrbitCallback? onOpenAnnouncements;
   final OrbitCallback? onPortalLogout;
   final OrbitCallback? onOpenDrawer;
   final OrbitCallback? onCloseWindow;
@@ -57,35 +63,50 @@ class _TitleBar extends StatelessWidget {
                     minHeight: 40,
                   ),
                 ),
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 12),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Image.asset(
-                      'assets/chengliu.png',
-                      width: compact ? 22 : 24,
-                      height: compact ? 22 : 24,
-                      filterQuality: FilterQuality.medium,
-                      excludeFromSemantics: true,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      compact ? _pageLabel(page) : '澄流',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0.3,
-                        color: t.textPrimary,
+              Flexible(
+                child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 12),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Image.asset(
+                        'assets/chengliu.png',
+                        width: compact ? 22 : 24,
+                        height: compact ? 22 : 24,
+                        filterQuality: FilterQuality.medium,
+                        excludeFromSemantics: true,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          compact ? _pageLabel(page) : '澄流',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.3,
+                            color: t.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
           ),
         ),
         if (showPortalAccount) ...[
+          if (announcementCount > 0 &&
+              (!compact || unreadAnnouncementCount > 0) &&
+              onOpenAnnouncements != null) ...[
+            const SizedBox(width: 4),
+            _TitleBarAnnouncementBtn(
+              unreadCount: unreadAnnouncementCount,
+              onTap: onOpenAnnouncements!,
+            ),
+          ],
           const SizedBox(width: 6),
           _TitleBarAccount(
             compact: compact,
@@ -141,6 +162,69 @@ class _TitleBar extends StatelessWidget {
         border: Border(bottom: BorderSide(color: t.border)),
       ),
       child: Material(type: MaterialType.transparency, child: content),
+    );
+  }
+}
+
+class _TitleBarAnnouncementBtn extends StatelessWidget {
+  const _TitleBarAnnouncementBtn({
+    required this.unreadCount,
+    required this.onTap,
+  });
+
+  final int unreadCount;
+  final OrbitCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final hasUnread = unreadCount > 0;
+    return Tooltip(
+      message: hasUnread ? '系统公告（$unreadCount 条未读）' : '系统公告',
+      child: OrbitInkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(4),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 24, minWidth: 26),
+          padding: EdgeInsets.symmetric(
+            horizontal: hasUnread ? 7 : 6,
+            vertical: 2,
+          ),
+          decoration: BoxDecoration(
+            color: hasUnread
+                ? t.error.withValues(alpha: 0.14)
+                : t.surface1,
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(
+              color: hasUnread
+                  ? t.error.withValues(alpha: 0.45)
+                  : t.borderSubtle,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                LucideIcons.megaphone,
+                size: 12.5,
+                color: hasUnread ? t.error : t.textSecondary,
+              ),
+              if (hasUnread) ...[
+                const SizedBox(width: 4),
+                Text(
+                  unreadCount > 99 ? '99+' : '$unreadCount',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    height: 1.1,
+                    fontWeight: FontWeight.w700,
+                    color: t.error,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

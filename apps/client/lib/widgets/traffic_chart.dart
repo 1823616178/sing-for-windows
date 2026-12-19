@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -7,9 +8,28 @@ import '../models/client_models.dart';
 import '../theme/orbit_theme.dart';
 import 'orbit_ui.dart';
 
-/// 60-second unified MB/s real-time traffic panel matching docs/04-ui.md.
+const _kib = 1024;
+const _mib = _kib * _kib;
+
+(int, String) _scale(int bps) => switch (bps) {
+  >= _mib => (_mib, 'MiB/s'),
+  >= _kib => (_kib, 'KiB/s'),
+  _ => (1, 'B/s'),
+};
+
+(String, String) formatTrafficRate(int? bps) {
+  if (bps == null) return ('—', '');
+  final (scale, unit) = _scale(bps);
+  return ((bps / scale).toStringAsFixed(scale == 1 ? 0 : 2), unit);
+}
+
+/// Position relative to the latest observed frame, with gaps kept in real time.
+double trafficX(int timestampMs, int latestMs) =>
+    (1 - (latestMs - timestampMs) / 60000).clamp(0.0, 1.0);
+
+/// 60-second real-time traffic panel.
 /// Shows '—' when disconnected or when control API telemetry is unavailable (W02).
-class TrafficPanel extends StatelessWidget {
+class TrafficPanel extends StatefulWidget {
   const TrafficPanel({
     super.key,
     required this.connectedAndHealthy,
@@ -25,45 +45,73 @@ class TrafficPanel extends StatelessWidget {
   final List<TrafficPoint> history;
   final bool narrow;
 
-  static String _formatMbps(int? bps) {
-    if (bps == null) return '—';
-    final mbs = bps / (1024 * 1024);
-    return mbs.toStringAsFixed(2);
+  @override
+  State<TrafficPanel> createState() => _TrafficPanelState();
+}
+
+class _TrafficPanelState extends State<TrafficPanel> {
+  Timer? _expiry;
+  bool _fresh = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _observe();
+  }
+
+  @override
+  void didUpdateWidget(TrafficPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.history.lastOrNull?.timestampMs !=
+            widget.history.lastOrNull?.timestampMs ||
+        oldWidget.connectedAndHealthy != widget.connectedAndHealthy) {
+      _observe();
+    }
+  }
+
+  // Also expire locally if the bridge itself stops delivering events.
+  void _observe() {
+    _expiry?.cancel();
+    final stamp = widget.history.lastOrNull?.timestampMs;
+    _fresh = false;
+    if (stamp == null || !widget.connectedAndHealthy) return;
+    final age = DateTime.now().millisecondsSinceEpoch - stamp;
+    if (age >= 3000) return;
+    _fresh = true;
+    _expiry = Timer(Duration(milliseconds: 3000 - math.max(0, age)), () {
+      setState(() => _fresh = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _expiry?.cancel();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
-    final dlText = connectedAndHealthy ? _formatMbps(downloadBps) : '—';
-    final ulText = connectedAndHealthy ? _formatMbps(uploadBps) : '—';
-
-    double maxMbs = 12.0;
-    if (connectedAndHealthy && history.isNotEmpty) {
-      double peak = 0;
-      for (final p in history) {
-        peak = math.max(
-          peak,
-          math.max(p.downloadBps, p.uploadBps) / (1024 * 1024),
-        );
-      }
-      if (peak > 12.0) {
-        maxMbs = (peak / 4.0).ceil() * 4.0;
-      }
+    final narrow = widget.narrow;
+    final connectedAndHealthy = widget.connectedAndHealthy;
+    final available =
+        _fresh && widget.downloadBps != null && widget.uploadBps != null;
+    final dlText = formatTrafficRate(available ? widget.downloadBps : null);
+    final ulText = formatTrafficRate(available ? widget.uploadBps : null);
+    final points = available ? widget.history : const <TrafficPoint>[];
+    var peak = 0;
+    for (final p in points) {
+      peak = math.max(peak, math.max(p.downloadBps, p.uploadBps));
     }
+    final (scale, unit) = _scale(peak);
+    final step = math.max(1, (peak / (3 * scale)).ceil());
+    final maximum = 3 * step;
     final scaled = MediaQuery.textScalerOf(context).scale(11);
-    final axisWidth = math.max(
-      24.0,
-      scaled * maxMbs.round().toString().length + 4,
-    );
+    final axisWidth = math.max(24.0, scaled * maximum.toString().length + 4);
     final timeLabels = narrow && scaled > 15
         ? const ['−60s', '−30s', '现在']
         : const ['−60s', '−45s', '−30s', '−15s', '现在'];
-    final ticks = [
-      maxMbs.round(),
-      (maxMbs * 2 / 3).round(),
-      (maxMbs / 3).round(),
-      0,
-    ];
+    final ticks = [maximum, step * 2, step, 0];
 
     return OrbitBox(
       child: Column(
@@ -93,7 +141,7 @@ class TrafficPanel extends StatelessWidget {
                   ],
                 ),
                 Text(
-                  'MB/s · 最近 60 秒',
+                  '$unit · 最近 60 秒',
                   style: TextStyle(fontSize: 12, color: t.textMuted),
                 ),
               ],
@@ -167,23 +215,21 @@ class TrafficPanel extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Semantics(
-                            label: '最近一分钟上下行速率曲线，单位 MB/s',
+                            label: '最近一分钟上下行速率曲线，单位 $unit',
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
                                 CustomPaint(
                                   painter: _TrafficPainter(
-                                    history: connectedAndHealthy
-                                        ? history
-                                        : const [],
-                                    maxMbs: maxMbs,
+                                    history: points,
+                                    maxBps: maximum * scale,
                                     gridColor: t.border,
                                     downloadColor: t.accentSecondary,
                                     uploadColor: t.accentPrimary,
                                   ),
                                   size: Size.infinite,
                                 ),
-                                if (!connectedAndHealthy)
+                                if (!available)
                                   Center(
                                     child: Container(
                                       padding: const EdgeInsets.symmetric(
@@ -200,7 +246,9 @@ class TrafficPanel extends StatelessWidget {
                                         ),
                                       ),
                                       child: Text(
-                                        '未建立隧道 · 连接后显示实时速率',
+                                        connectedAndHealthy
+                                            ? '正在等待实时速率…'
+                                            : '未建立隧道 · 连接后显示实时速率',
                                         style: TextStyle(
                                           fontSize: 11.5,
                                           color: t.textMuted,
@@ -257,33 +305,42 @@ class _RateMetric extends StatelessWidget {
   final String label;
   final IconData icon;
   final Color color;
-  final String value;
+  final (String, String) value;
   final bool narrow;
 
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.baseline,
-      textBaseline: TextBaseline.alphabetic,
-      children: [
-        Icon(icon, size: 14, color: color),
-        const SizedBox(width: 4),
-        Text(label, style: TextStyle(fontSize: 12, color: color)),
-        const SizedBox(width: 6),
-        Text(
-          value,
-          style: OrbitFonts.mono(
-            context,
-            size: narrow ? 19 : 22,
-            weight: FontWeight.w600,
-            color: t.textPrimary,
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 4),
+          Text(label, style: TextStyle(fontSize: 12, color: color)),
+          const SizedBox(width: 6),
+          Text(
+            value.$1,
+            style: OrbitFonts.mono(
+              context,
+              size: narrow ? 19 : 22,
+              weight: FontWeight.w600,
+              color: t.textPrimary,
+            ),
           ),
-        ),
-        const SizedBox(width: 4),
-        Text('MB/s', style: TextStyle(fontSize: 11, color: t.textSecondary)),
-      ],
+          if (value.$2.isNotEmpty) ...[
+            const SizedBox(width: 4),
+            Text(
+              value.$2,
+              style: TextStyle(fontSize: 11, color: t.textSecondary),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -291,14 +348,14 @@ class _RateMetric extends StatelessWidget {
 class _TrafficPainter extends CustomPainter {
   _TrafficPainter({
     required this.history,
-    required this.maxMbs,
+    required this.maxBps,
     required this.gridColor,
     required this.downloadColor,
     required this.uploadColor,
   });
 
   final List<TrafficPoint> history;
-  final double maxMbs;
+  final int maxBps;
   final Color gridColor;
   final Color downloadColor;
   final Color uploadColor;
@@ -325,105 +382,74 @@ class _TrafficPainter extends CustomPainter {
       }
     }
 
-    if (history.length < 2) return;
-
-    const totalSlots = 60;
-    final startSlot = totalSlots - history.length;
-
-    Path buildSeries(double Function(TrafficPoint) getMbs) {
-      final path = Path();
-      for (int i = 0; i < history.length; i++) {
-        final slot = startSlot + i;
-        final x = (slot / (totalSlots - 1)) * size.width;
-        final v = getMbs(history[i]).clamp(0.0, maxMbs);
-        final y = size.height - 1 - (v / maxMbs) * (size.height - 4);
-        if (i == 0) {
-          path.moveTo(x, y);
+    if (history.isEmpty) return;
+    final latest = history.last.timestampMs;
+    void drawSeries(
+      int Function(TrafficPoint) rate,
+      Color color,
+      double opacity,
+    ) {
+      final line = Path();
+      final fill = Path();
+      Offset? previous;
+      int? previousTime;
+      for (final point in history) {
+        final time = point.timestampMs;
+        if (latest - time >= 60000 || time > latest) continue;
+        final x = trafficX(time, latest) * size.width;
+        final y =
+            size.height -
+            1 -
+            (rate(point) / maxBps).clamp(0.0, 1.0) * (size.height - 4);
+        // Never interpolate a stalled stream across an interval without data.
+        if (previous == null ||
+            previousTime == null ||
+            time - previousTime > 2000) {
+          if (previous != null) {
+            fill.lineTo(previous.dx, size.height);
+            fill.close();
+          }
+          line.moveTo(x, y);
+          fill.moveTo(x, size.height);
         } else {
-          path.lineTo(x, y);
+          line.lineTo(x, y);
         }
+        fill.lineTo(x, y);
+        previous = Offset(x, y);
+        previousTime = time;
       }
-      return path;
+      if (previous == null) return;
+      fill.lineTo(previous.dx, size.height);
+      fill.close();
+      final shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          color.withValues(alpha: opacity),
+          color.withValues(alpha: 0.0),
+        ],
+      ).createShader(Offset.zero & size);
+      canvas.drawPath(fill, Paint()..shader = shader);
+      canvas.drawPath(
+        line,
+        Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.7
+          ..strokeJoin = StrokeJoin.round,
+      );
+      canvas.drawCircle(previous, 2.6, Paint()..color = color);
     }
 
-    final dlPath = buildSeries((p) => p.downloadBps / (1024 * 1024));
-    final ulPath = buildSeries((p) => p.uploadBps / (1024 * 1024));
-
-    // Area gradient under download line
-    final firstX = (startSlot / (totalSlots - 1)) * size.width;
-    final dlFillPath = Path.from(dlPath)
-      ..lineTo(size.width, size.height - 1)
-      ..lineTo(firstX, size.height - 1)
-      ..close();
-
-    final dlFillPaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          downloadColor.withValues(alpha: 0.22),
-          downloadColor.withValues(alpha: 0.01),
-        ],
-      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
-    canvas.drawPath(dlFillPath, dlFillPaint);
-
-    // Subtle area gradient under upload line
-    final ulFillPath = Path.from(ulPath)
-      ..lineTo(size.width, size.height - 1)
-      ..lineTo(firstX, size.height - 1)
-      ..close();
-    final ulFillPaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          uploadColor.withValues(alpha: 0.10),
-          uploadColor.withValues(alpha: 0.0),
-        ],
-      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
-    canvas.drawPath(ulFillPath, ulFillPaint);
-
-    final dlStroke = Paint()
-      ..color = downloadColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.7
-      ..strokeJoin = StrokeJoin.round;
-    canvas.drawPath(dlPath, dlStroke);
-
-    final ulStroke = Paint()
-      ..color = uploadColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.6
-      ..strokeJoin = StrokeJoin.round;
-    canvas.drawPath(ulPath, ulStroke);
-
-    // Live endpoint markers at the latest sample
-    final latest = history.last;
-    final lastDlY =
-        size.height -
-        1 -
-        ((latest.downloadBps / (1024 * 1024)).clamp(0.0, maxMbs) / maxMbs) *
-            (size.height - 4);
-    final lastUlY =
-        size.height -
-        1 -
-        ((latest.uploadBps / (1024 * 1024)).clamp(0.0, maxMbs) / maxMbs) *
-            (size.height - 4);
-    canvas.drawCircle(
-      Offset(size.width - 1.5, lastDlY),
-      3.0,
-      Paint()..color = downloadColor,
-    );
-    canvas.drawCircle(
-      Offset(size.width - 1.5, lastUlY),
-      2.6,
-      Paint()..color = uploadColor,
-    );
+    drawSeries((p) => p.downloadBps, downloadColor, 0.22);
+    drawSeries((p) => p.uploadBps, uploadColor, 0.10);
   }
 
   @override
   bool shouldRepaint(covariant _TrafficPainter oldDelegate) =>
       oldDelegate.history != history ||
-      oldDelegate.maxMbs != maxMbs ||
-      oldDelegate.gridColor != gridColor;
+      oldDelegate.maxBps != maxBps ||
+      oldDelegate.gridColor != gridColor ||
+      oldDelegate.downloadColor != downloadColor ||
+      oldDelegate.uploadColor != uploadColor;
 }

@@ -19,6 +19,7 @@ import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
 import 'cap_cat.dart';
 import 'border_racer.dart';
+import 'announcement_widgets.dart';
 import 'import_dialogs.dart';
 import 'node_delay.dart';
 import 'node_title.dart';
@@ -56,6 +57,36 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
   bool _resizeHovered = false;
   bool _connecting = false;
   Timer? _proxyBoost;
+  final Set<String> _promptedAnnouncements = {};
+  bool _announcementPopupOpen = false;
+
+  void _checkAnnouncementPopup(PortalState portalState) {
+    if (_announcementPopupOpen || portalState.expired) return;
+    for (final item in portalState.announcements) {
+      if (!item.popup || item.read || item.isLegacy) continue;
+      final token = item.ackToken;
+      if (_promptedAnnouncements.contains(token)) continue;
+      _promptedAnnouncements.add(token);
+      _announcementPopupOpen = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        try {
+          await showAnnouncementPopupModal(
+            context,
+            item: item,
+            isPublic: false,
+            onAcknowledge: () => ref
+                .read(portalProvider.notifier)
+                .markAnnouncementsRead(ids: [item.id]),
+          );
+        } finally {
+          _announcementPopupOpen = false;
+          if (mounted) _checkAnnouncementPopup(ref.read(portalProvider));
+        }
+      });
+      return;
+    }
+  }
 
   void _playProxyGesture() {
     _proxyBoost?.cancel();
@@ -185,9 +216,15 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
     ref.listen(
       clientControllerProvider.select((s) => s.snapshot.portalProfileId),
       (previous, next) {
-        if (previous != null && next == null) _searchCtrl.clear();
+        if (previous != null && next == null) {
+          _searchCtrl.clear();
+          _promptedAnnouncements.clear();
+        }
       },
     );
+    ref.listen<PortalState>(portalProvider, (_, next) {
+      _checkAnnouncementPopup(next);
+    });
     ref.listen(clientControllerProvider.select((s) => s.searchQuery), (
       _,
       next,
@@ -202,6 +239,8 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           displayName: state.data?.displayName,
           busy: state.busy,
           expired: state.expired,
+          announcementCount: state.effectiveAnnouncements.length,
+          unreadAnnouncements: state.unreadAnnouncements,
         ),
       ),
     );
@@ -294,6 +333,11 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                         portalUser: portalState.user,
                         portalDisplayName: portalState.displayName,
                         portalBusy: portalState.busy,
+                        announcementCount: portalState.announcementCount,
+                        unreadAnnouncementCount:
+                            portalState.unreadAnnouncements,
+                        onOpenAnnouncements: () =>
+                            showPortalAnnouncementsModal(context),
                         onPortalLogout: snap.portalProfile == null
                             ? null
                             : () => _handlePortalLogout(
