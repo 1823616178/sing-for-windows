@@ -214,8 +214,8 @@ class OverviewPage extends StatelessWidget {
                 const SizedBox(height: 8),
                 Text(
                   snap.profiles.isEmpty
-                      ? '登录账号即可同步可用节点，也可以导入本地配置文件或订阅链接。'
-                      : '本机已保存 ${snap.profiles.length} 份配置，请选择一份设为当前使用，或添加新配置。',
+                      ? '登录账号后将自动拉取并保存订阅配置。'
+                      : '本机已保存 ${snap.profiles.length} 份配置，请选择一份设为当前使用。',
                   style: TextStyle(fontSize: 13, color: t.textSecondary),
                 ),
                 const SizedBox(height: 14),
@@ -238,12 +238,6 @@ class OverviewPage extends StatelessWidget {
                         onPressed: () =>
                             showPortalImportFlow(context, controller),
                       ),
-                    OrbitButton(
-                      label: '添加配置',
-                      icon: LucideIcons.fileCode,
-                      onPressed: () =>
-                          showImportConfigFlow(context, controller),
-                    ),
                   ],
                 ),
               ],

@@ -176,7 +176,12 @@ void main() {
         await t.pumpAndSettle();
         expect(find.byType(ProvisioningMarquee), findsNothing);
         expect(backend.requestedServer, action == 'scope' ? 'hk' : null);
-        expect(find.text('导入预览'), findsOneWidget);
+        expect(find.text('导入预览'), findsNothing);
+        expect(find.text('检查完成'), findsNothing);
+        expect(backend.stageCount, 1);
+        expect(backend.commitCount, 1);
+        final snap = await backend.getSnapshot();
+        expect(snap.profiles.any((p) => p.name == '账号'), isTrue);
       }
       expect(backend.loginCount, 1);
     });

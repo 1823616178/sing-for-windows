@@ -225,14 +225,11 @@ void main() {
     await t.pumpAndSettle();
     expect(find.textContaining('推荐线路 ·'), findsOneWidget);
     await press(t, find.byTooltip('仅使用此地区节点 · 香港中心'));
-    expect(find.textContaining('仅使用此地区节点 · hk'), findsOneWidget);
     expect(b.requestedServer, 'hk');
-    expect(find.text('更新预览'), findsOneWidget);
+    expect(find.text('更新预览'), findsNothing);
     expect(find.text('密码'), findsNothing);
-    await press(
-      t,
-      find.descendant(of: find.byType(Dialog), matching: find.byTooltip('关闭')),
-    );
+    expect(b.stageCount, 1);
+    expect(b.commitCount, 1);
     await press(t, find.text('测试延迟'));
     await press(t, find.text('按延迟排序'));
     expect(
@@ -506,26 +503,15 @@ void main() {
     expect(find.textContaining('/proxies HTTP 403'), findsOneWidget);
   });
 
-  testWidgets('import modal choices and desktop inkwells use click cursor', (
+  testWidgets('manual import is removed and desktop inkwells use click cursor', (
     t,
   ) async {
     await start(t, FakeClientBackend());
-    await press(t, find.text('添加配置').first);
+    expect(find.text('添加配置'), findsNothing);
+    expect(find.text('从本地 JSON 文件导入'), findsNothing);
+    expect(find.text('从订阅链接导入'), findsNothing);
 
-    for (final label in ['登录账号获取配置', '从本地 JSON 文件导入', '从订阅链接导入']) {
-      final inkWell = t.widget<InkWell>(
-        find
-            .ancestor(of: find.text(label), matching: find.byType(InkWell))
-            .first,
-      );
-      expect(inkWell.mouseCursor, SystemMouseCursors.click);
-    }
-
-    // Close modal and verify sidebar node row uses click cursor too.
-    await press(
-      t,
-      find.descendant(of: find.byType(Dialog), matching: find.byTooltip('关闭')),
-    );
+    // Verify sidebar node row uses click cursor.
     final nodeInk = t.widget<InkWell>(
       find
           .ancestor(

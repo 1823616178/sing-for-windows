@@ -12,7 +12,8 @@ class _PageHeader extends StatelessWidget {
     required this.starting,
     required this.playGesture,
     required this.onPower,
-    required this.onImport,
+    required this.showLogin,
+    required this.onLogin,
   });
 
   final NavPage page;
@@ -25,7 +26,8 @@ class _PageHeader extends StatelessWidget {
   final bool starting;
   final bool playGesture;
   final OrbitCallback onPower;
-  final OrbitCallback onImport;
+  final bool showLogin;
+  final OrbitCallback onLogin;
 
   @override
   Widget build(BuildContext context) {
@@ -50,7 +52,7 @@ class _PageHeader extends StatelessWidget {
                         : '${prof.name} · 全局网卡（TUN） · 智能分流')),
       NavPage.nodes =>
         prof == null ? '暂未加载可用节点' : '${prof.name} · ${prof.nodeCount} 个可选节点',
-      NavPage.profiles => '管理账号配置、本地文件和订阅链接',
+      NavPage.profiles => '查看与管理账号自动同步的订阅配置',
       NavPage.logs => '查看运行记录与启动故障排查信息',
       NavPage.settings => '代理方式、界面风格、代理核心、更新与数据管理',
     };
@@ -110,12 +112,14 @@ class _PageHeader extends StatelessWidget {
             style: OrbitButtonStyle.primary,
             onPressed: powerDisabled ? null : onPower,
           )
-        else if (page == NavPage.profiles && snap.profiles.isNotEmpty)
+        else if (page == NavPage.profiles &&
+            snap.profiles.isNotEmpty &&
+            showLogin)
           OrbitButton(
-            label: '添加配置',
-            icon: LucideIcons.fileCode,
+            label: '登录账号',
+            icon: LucideIcons.userRound,
             style: OrbitButtonStyle.primary,
-            onPressed: onImport,
+            onPressed: onLogin,
           ),
       ],
     );

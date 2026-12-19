@@ -53,7 +53,7 @@ Future<String?> confirmPortalLogout(
   final ok = await _confirm(
     context,
     '退出登录？',
-    '退出后将断开当前代理并恢复网络，同时清除本机保存的「$profileName」账号配置、节点与登录状态。你自己手动导入的本地配置文件和订阅链接会保留。',
+    '退出后将断开当前代理并恢复网络，同时清除本机保存的「$profileName」账号配置、节点与登录状态。',
     '确认退出',
   );
   if (!ok) return null;

@@ -1,4 +1,3 @@
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -19,105 +18,60 @@ bool _canLogin(BuildContext context, ClientController controller) =>
       listen: false,
     ).read(portalProvider).expired;
 
-/// Multi-step import workflow enforcing preview, controlled kernel check,
-/// and atomic commit (docs/01-product.md & 03-core-config.md).
-Future<void> showImportConfigFlow(
-  BuildContext context,
-  ClientController controller,
-) async {
-  final canLogin = _canLogin(context, controller);
-  final choice = await showOrbitModal<String>(
-    context: context,
-    title: '添加配置',
-    icon: LucideIcons.filePlus,
-    body: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          canLogin
-              ? '登录账号即可同步节点，也可以导入本地配置文件或订阅链接；确认预览前不会修改当前连接。'
-              : '当前已登录账号。如需换号，请先退出当前登录；你仍可继续导入本地配置文件或订阅链接。',
-          style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
-        ),
-        const SizedBox(height: 14),
-        OrbitBox(
-          child: Column(
-            children: [
-              if (canLogin) ...[
-                _SourceChoiceRow(
-                  icon: LucideIcons.userRound,
-                  title: '登录账号获取配置',
-                  subtitle: '登录你的澄流账号，自动同步可用节点与流量额度',
-                  onTap: () => Navigator.of(context).pop('portal'),
-                ),
-                Divider(height: 1, color: context.orbit.border),
-              ],
-              _SourceChoiceRow(
-                icon: LucideIcons.fileCode,
-                title: '从本地 JSON 文件导入',
-                subtitle: '选择电脑上的 sing-box 配置文件（最大 2 MiB）',
-                onTap: () => Navigator.of(context).pop('file'),
-              ),
-              Divider(height: 1, color: context.orbit.border),
-              _SourceChoiceRow(
-                icon: LucideIcons.globe,
-                title: '从订阅链接导入',
-                subtitle: '输入 HTTP 或 HTTPS 配置文件链接',
-                onTap: () => Navigator.of(context).pop('url'),
-              ),
-            ],
-          ),
-        ),
-      ],
-    ),
-    actions: [
-      OrbitButton(label: '取消', onPressed: () => Navigator.of(context).pop()),
-    ],
-  );
-
-  if (!context.mounted || choice == null) return;
-
-  if (choice == 'portal') {
-    await showPortalImportFlow(context, controller);
-  } else if (choice == 'file') {
-    await importFromLocalFileFlow(context, controller);
-  } else if (choice == 'url') {
-    await importFromUrlFlow(context, controller);
-  }
-}
-
-Future<void> importFromLocalFileFlow(
-  BuildContext context,
-  ClientController controller,
-) async {
-  const typeGroup = XTypeGroup(label: 'JSON', extensions: ['json']);
-  final file = await openFile(acceptedTypeGroups: [typeGroup]);
-  if (!context.mounted || file == null) return;
-  try {
-    final preview = await controller.previewImportFile(file.path);
-    if (!context.mounted) return;
-    await _showPreviewAndStageModal(context, controller, preview);
-  } catch (e) {
-    controller.showToast(e.toString());
-  }
-}
-
-Future<void> importFromUrlFlow(
-  BuildContext context,
-  ClientController controller,
-) => _showUrlInputModal(context, controller);
-
-Future<void> completeImportPreviewFlow(
+/// Automatically stage rules, validate, save, and activate a fetched
+/// subscription config without showing any preview or confirmation modals.
+/// Returns `null` on success, or an error message if import failed.
+Future<String?> completeImportPreviewFlow(
   BuildContext context,
   ClientController controller,
   ImportPreview preview, {
   int? expectedRevision,
-}) => _showPreviewAndStageModal(
-  context,
-  controller,
-  preview,
-  expectedRevision: expectedRevision,
-);
+  bool showErrorToast = true,
+}) async {
+  final portal = preview.sourceKind == 'sbm_portal';
+  final finalName = preview.suggestedName.trim().isEmpty
+      ? '账号配置'
+      : preview.suggestedName.trim();
+  String? pendingId = preview.previewId;
+
+  try {
+    if (!preview.canStageRules) {
+      final detail = preview.summary.blockingIssues
+          .map((i) => '[${i.fieldPath}] ${i.message}')
+          .join('；');
+      final message = detail.isNotEmpty
+          ? '订阅配置安全检查未通过：$detail'
+          : '订阅配置安全检查未通过，已取消导入';
+      if (showErrorToast) controller.showToast(message);
+      if (portal) {
+        await controller.discardPortalLogin(preview.previewId);
+      }
+      return message;
+    }
+
+    final stageResult = await controller.stageRules(
+      preview.previewId,
+      consentRawSha256: preview.rawSha256,
+      consentHttpRules: true,
+    );
+    pendingId = stageResult.stagedId;
+
+    await controller.commitProfile(
+      stageResult.stagedId,
+      profileName: finalName,
+      expectedRevision: expectedRevision,
+      activate: expectedRevision == null,
+    );
+    return null;
+  } catch (e) {
+    final message = e is ClientError ? e.userMessage : e.toString();
+    if (showErrorToast) controller.showToast(message);
+    if (portal && pendingId != null) {
+      await controller.discardPortalLogin(pendingId);
+    }
+    return message;
+  }
+}
 
 Future<void> showPortalImportFlow(
   BuildContext context,
@@ -134,56 +88,12 @@ Future<void> showPortalImportFlow(
     await controller.discardPortalLogin(preview.previewId);
     return;
   }
-  await _showPreviewAndStageModal(
+  await completeImportPreviewFlow(
     context,
     controller,
     preview,
     expectedRevision: profile?.revision,
   );
-}
-
-Future<void> _showUrlInputModal(
-  BuildContext context,
-  ClientController controller,
-) async {
-  var url = '';
-  final rawUrl = await showOrbitModal<String>(
-    context: context,
-    title: '从订阅链接导入配置',
-    icon: LucideIcons.globe,
-    body: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          '请输入配置文件链接（支持 HTTP 或 HTTPS，链接中不能包含用户名或密码）。',
-          style: TextStyle(fontSize: 12.5, color: context.orbit.textSecondary),
-        ),
-        const SizedBox(height: 12),
-        _OrbitTextField(
-          onChanged: (value) => url = value,
-          hintText: 'https://example.com/config.json',
-          autofocus: true,
-        ),
-      ],
-    ),
-    actions: [
-      OrbitButton(label: '取消', onPressed: () => Navigator.of(context).pop()),
-      OrbitButton(
-        label: '下一步',
-        style: OrbitButtonStyle.primary,
-        onPressed: () => Navigator.of(context).pop(url.trim()),
-      ),
-    ],
-  );
-  if (!context.mounted || rawUrl == null || rawUrl.isEmpty) return;
-
-  try {
-    final preview = await controller.previewImportUrl(rawUrl, allowHttp: true);
-    if (!context.mounted) return;
-    await _showPreviewAndStageModal(context, controller, preview);
-  } catch (e) {
-    controller.showToast(e.toString());
-  }
 }
 
 Future<void> showPortalScopeFlow(
@@ -195,19 +105,19 @@ Future<void> showPortalScopeFlow(
   try {
     final preview = await controller.previewPortalScope(profile.id, server);
     if (!context.mounted) return;
-    await _showPreviewAndStageModal(
+    await completeImportPreviewFlow(
       context,
       controller,
       preview,
       expectedRevision: profile.revision,
-      scopeLabel: server == null ? '恢复全部地区节点' : '仅使用此地区节点 · $server',
     );
   } catch (e) {
     controller.showToast(e.toString());
   }
 }
 
-/// Switch SBM portal routing mode (follow group / cn / global / direct) with preview & rule staging.
+/// Switch SBM portal routing mode (follow group / cn / global / direct) and
+/// immediately stage rules and save without preview modals.
 Future<void> showPortalRoutingSwitchFlow(
   BuildContext context,
   ClientController controller,
@@ -220,7 +130,7 @@ Future<void> showPortalRoutingSwitchFlow(
       routing: routing,
     );
     if (!context.mounted) return;
-    await _showPreviewAndStageModal(
+    await completeImportPreviewFlow(
       context,
       controller,
       preview,
@@ -240,7 +150,7 @@ Future<void> showPortalRoutingSwitchFlow(
   }
 }
 
-/// Preview refresh for an existing profile (keeps active connection running!).
+/// Refresh an existing subscription profile and directly save the latest revision.
 Future<void> showRefreshProfileFlow(
   BuildContext context,
   ClientController controller,
@@ -252,7 +162,7 @@ Future<void> showRefreshProfileFlow(
       allowHttp: true,
     );
     if (!context.mounted) return;
-    await _showPreviewAndStageModal(
+    await completeImportPreviewFlow(
       context,
       controller,
       preview,
@@ -270,380 +180,6 @@ Future<void> showRefreshProfileFlow(
     }
     controller.showToast(e.toString());
   }
-}
-
-Future<void> _showPreviewAndStageModal(
-  BuildContext context,
-  ClientController controller,
-  ImportPreview preview, {
-  int? expectedRevision,
-  String? scopeLabel,
-}) async {
-  final portal = preview.sourceKind == 'sbm_portal';
-  var name = preview.suggestedName;
-  bool staging = false;
-  String? stageError;
-
-  final stageResult = await showDialog<StageResult>(
-    context: context,
-    barrierDismissible: false,
-    barrierColor: Colors.black.withValues(alpha: 0.62),
-    builder: (ctx) {
-      return StatefulBuilder(
-        builder: (ctx, setLocal) {
-          final t = ctx.orbit;
-          final s = preview.summary;
-          return Dialog(
-            backgroundColor: Colors.transparent,
-            insetPadding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 24,
-            ),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: t.surface1,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: t.accentPrimaryRing),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Container(
-                      color: t.surfaceChrome,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 11,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            LucideIcons.fileCheck,
-                            size: 17,
-                            color: t.accentPrimary,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              expectedRevision != null ? '更新预览' : '导入预览',
-                              style: OrbitFonts.heading(ctx, size: 15),
-                            ),
-                          ),
-                          OrbitIconButton(
-                            tooltip: '关闭',
-                            onPressed: staging
-                                ? null
-                                : () => Navigator.of(ctx).pop(),
-                            icon: Icon(
-                              LucideIcons.x,
-                              size: 16,
-                              color: t.textSecondary,
-                            ),
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(
-                              minWidth: 28,
-                              minHeight: 28,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Divider(height: 1, color: t.borderSubtle),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (scopeLabel != null) ...[
-                              OrbitBanner(
-                                message: '$scopeLabel。保存后更新当前配置，继续使用已登录的账号。',
-                                tone: OrbitBannerTone.notice,
-                              ),
-                              const SizedBox(height: 12),
-                            ],
-                            Text(
-                              '配置名称',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: t.textSecondary,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            _OrbitTextField(
-                              initialValue: preview.suggestedName,
-                              onChanged: (value) => name = value,
-                              hintText: '例如：日常分流',
-                            ),
-                            const SizedBox(height: 12),
-                            OrbitRowLine(
-                              title: '节点与连接方式',
-                              subtitle:
-                                  '${s.nodeCount} 个可选节点 · ${s.tunInterfaceName != null ? "支持全局网卡（TUN）" : "仅本地代理"} · ${s.dnsServerCount} 个 DNS',
-                              trailing: OrbitTag(
-                                label: '${s.routeRuleCount} 条路由',
-                                muted: true,
-                              ),
-                            ),
-                            OrbitRowLine(
-                              title: '分流规则',
-                              subtitle: s.ruleSetCount == 0
-                                  ? '无需下载额外分流规则'
-                                  : '包含 ${s.ruleSetCount} 份分流规则',
-                              showTopBorder: true,
-                            ),
-                            if (s.ruleSources.isNotEmpty) ...[
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Wrap(
-                                  spacing: 6,
-                                  runSpacing: 5,
-                                  children: s.ruleSources
-                                      .map(
-                                        (r) =>
-                                            OrbitTag(label: r.tag, muted: true),
-                                      )
-                                      .toList(growable: false),
-                                ),
-                              ),
-                            ],
-                            if (s.blockingIssues.isNotEmpty) ...[
-                              const SizedBox(height: 10),
-                              OrbitBanner(
-                                tone: OrbitBannerTone.error,
-                                title: portal && expectedRevision != null
-                                    ? '配置安全检查未通过，已保留原配置'
-                                    : '配置安全检查未通过（暂不能启用，仅可保存查看）',
-                                message: s.blockingIssues
-                                    .map((i) => '[${i.fieldPath}] ${i.message}')
-                                    .join('\n'),
-                              ),
-                            ] else if (preview.risks.isNotEmpty) ...[
-                              const SizedBox(height: 10),
-                              OrbitBanner(
-                                tone: OrbitBannerTone.warning,
-                                message: preview.risks.join('\n'),
-                              ),
-                            ],
-                            if (stageError != null) ...[
-                              const SizedBox(height: 10),
-                              OrbitBanner(
-                                tone: OrbitBannerTone.error,
-                                message: stageError!,
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (staging)
-                      Consumer(
-                        builder: (context, ref, _) {
-                          final progress = ref.watch(
-                            clientControllerProvider.select(
-                              (s) => s.ruleStageProgress,
-                            ),
-                          );
-                          return Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Text(
-                                  progress?.label ?? '正在检查配置…',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: t.textSecondary,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                LinearProgressIndicator(
-                                  value: progress?.progress,
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    Divider(height: 1, color: t.borderSubtle),
-                    Container(
-                      color: t.surfaceChrome,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 11,
-                      ),
-                      child: Wrap(
-                        alignment: WrapAlignment.end,
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          OrbitButton(
-                            label: '取消',
-                            onPressed: staging
-                                ? null
-                                : () => Navigator.of(ctx).pop(),
-                          ),
-                          if (!preview.canStageRules &&
-                              !(portal && expectedRevision != null))
-                            OrbitButton(
-                              label: '仅保存配置',
-                              style: OrbitButtonStyle.primary,
-                              onPressed: staging
-                                  ? null
-                                  : () async {
-                                      try {
-                                        await controller.savePreviewOnly(
-                                          preview.previewId,
-                                          profileName: name.trim(),
-                                        );
-                                        if (ctx.mounted) {
-                                          Navigator.of(ctx).pop();
-                                        }
-                                      } catch (e) {
-                                        if (!ctx.mounted) return;
-                                        setLocal(
-                                          () => stageError = e.toString(),
-                                        );
-                                      }
-                                    },
-                            )
-                          else if (preview.canStageRules)
-                            OrbitButton(
-                              label: staging ? '正在下载规则并检查…' : '确认并检查',
-                              style: OrbitButtonStyle.primary,
-                              onPressed: staging
-                                  ? null
-                                  : () async {
-                                      setLocal(() {
-                                        staging = true;
-                                        stageError = null;
-                                      });
-                                      try {
-                                        final res = await controller.stageRules(
-                                          preview.previewId,
-                                          consentRawSha256: preview.rawSha256,
-                                          consentHttpRules: true,
-                                        );
-                                        if (ctx.mounted) {
-                                          Navigator.of(ctx).pop(res);
-                                        } else if (portal) {
-                                          await controller.discardPortalLogin(
-                                            res.stagedId,
-                                          );
-                                        }
-                                      } catch (e) {
-                                        if (!ctx.mounted) return;
-                                        setLocal(() {
-                                          staging = false;
-                                          stageError = e.toString();
-                                        });
-                                      }
-                                    },
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      );
-    },
-  );
-
-  final finalName = name.trim().isEmpty ? preview.suggestedName : name.trim();
-
-  if (!context.mounted || stageResult == null) {
-    if (portal) {
-      await controller.discardPortalLogin(
-        stageResult?.stagedId ?? preview.previewId,
-      );
-    }
-    return;
-  }
-
-  final current = controller.currentSnapshot;
-  final updatingLive =
-      expectedRevision != null &&
-      current.phase == ConnectionPhase.connected &&
-      current.activeProfileId == preview.summary.id &&
-      stageResult.kernelCheckPassed;
-  final commitAction = await showOrbitModal<bool>(
-    context: context,
-    title: '检查完成',
-    icon: LucideIcons.shieldCheck,
-    body: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        OrbitBanner(
-          tone: stageResult.kernelCheckPassed
-              ? OrbitBannerTone.notice
-              : OrbitBannerTone.warning,
-          message:
-              '分流规则已准备 ${stageResult.stagedCount} / ${stageResult.totalCount} 份。${stageResult.kernelCheckMessage}',
-        ),
-        if (stageResult.diffSummary.isNotEmpty) ...[
-          const SizedBox(height: 10),
-          ...stageResult.diffSummary.map(
-            (d) => Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Text(
-                '· $d',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: context.orbit.textSecondary,
-                ),
-              ),
-            ),
-          ),
-        ],
-        const SizedBox(height: 8),
-        Text(
-          !updatingLive
-              ? '保存后不会立即连接，你可以随时点击「连接」开始使用。'
-              : current.needsTunConsent
-              ? '保存后请在概览页确认授权并重连；确认前当前连接不会中断。'
-              : current.preferences.autoApplyConfig
-              ? '保存后会自动重连应用新配置（可能短暂断网几秒）；如果重连失败会自动恢复原连接。'
-              : '保存后继续保持当前连接，下次重新连接时生效。',
-          style: TextStyle(fontSize: 12, color: context.orbit.textMuted),
-        ),
-      ],
-    ),
-    actions: [
-      OrbitButton(
-        label: '放弃',
-        onPressed: () => Navigator.of(context).pop(false),
-      ),
-      OrbitButton(
-        label: '保存配置',
-        style: OrbitButtonStyle.primary,
-        onPressed: () => Navigator.of(context).pop(true),
-      ),
-    ],
-  );
-
-  if (commitAction == true) {
-    try {
-      await controller.commitProfile(
-        stageResult.stagedId,
-        profileName: finalName,
-        expectedRevision: expectedRevision,
-        activate:
-            expectedRevision == null &&
-            controller.currentSnapshot.activeProfileId == null,
-      );
-      return;
-    } catch (e) {
-      controller.showToast(e.toString());
-    }
-  }
-  if (portal) await controller.discardPortalLogin(stageResult.stagedId);
 }
 
 Future<void> confirmConnection(
@@ -1176,99 +712,4 @@ String _formatRuleBytes(int bytes) {
     return '${(bytes / 1024).toStringAsFixed(1)} KiB';
   }
   return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MiB';
-}
-
-class _SourceChoiceRow extends StatelessWidget {
-  const _SourceChoiceRow({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final OrbitCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.orbit;
-    return OrbitInkWell(
-      onTap: onTap,
-      mouseCursor: SystemMouseCursors.click,
-      hoverColor: t.surface2,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
-          children: [
-            OrbitIconTile(icon: icon),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(fontSize: 13, color: t.textPrimary),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: TextStyle(fontSize: 12, color: t.textSecondary),
-                  ),
-                ],
-              ),
-            ),
-            Icon(LucideIcons.chevronRight, size: 16, color: t.textMuted),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _OrbitTextField extends StatelessWidget {
-  const _OrbitTextField({
-    required this.onChanged,
-    this.initialValue,
-    required this.hintText,
-    this.autofocus = false,
-  });
-
-  final ValueChanged<String> onChanged;
-  final String? initialValue;
-  final String hintText;
-  final bool autofocus;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.orbit;
-    return TextFormField(
-      initialValue: initialValue,
-      onChanged: onChanged,
-      autofocus: autofocus,
-      style: TextStyle(fontSize: 12.5, color: t.textPrimary),
-      cursorColor: t.accentPrimary,
-      decoration: InputDecoration(
-        hintText: hintText,
-        hintStyle: TextStyle(fontSize: 12.5, color: t.textMuted),
-        filled: true,
-        fillColor: t.appBg,
-        isDense: true,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 10,
-          vertical: 10,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(5),
-          borderSide: BorderSide(color: t.borderControl),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(5),
-          borderSide: BorderSide(color: t.accentPrimary, width: 1.4),
-        ),
-      ),
-    );
-  }
 }

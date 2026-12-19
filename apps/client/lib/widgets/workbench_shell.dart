@@ -103,7 +103,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
       case ConnectionPhase.missingCore:
         ctrl.setPage(NavPage.settings);
       case ConnectionPhase.missingProfile:
-        await showImportConfigFlow(context, ctrl);
+        await showPortalImportFlow(context, ctrl);
       case ConnectionPhase.profileNeedsReview:
         ctrl.setPage(NavPage.profiles);
       case ConnectionPhase.recoveryPending:
@@ -113,7 +113,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
       case ConnectionPhase.disconnected:
       case ConnectionPhase.failed:
         if (profile == null) {
-          await showImportConfigFlow(context, ctrl);
+          await showPortalImportFlow(context, ctrl);
           return;
         }
         if (_connecting) return;
@@ -133,7 +133,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
     ConnectionPhase.starting => '连接中 · 取消',
     ConnectionPhase.disconnecting => '正在断开…',
     ConnectionPhase.missingCore => '安装核心',
-    ConnectionPhase.missingProfile => '添加配置',
+    ConnectionPhase.missingProfile => '登录账号',
     ConnectionPhase.profileNeedsReview => '查看详情',
     ConnectionPhase.failed => '重试连接',
     ConnectionPhase.recoveryPending => '检查网络',
@@ -338,8 +338,8 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                             uiState,
                                             ctrl,
                                           ),
-                                      onImport: () =>
-                                          showImportConfigFlow(context, ctrl),
+                                      onLogin: () =>
+                                          showPortalImportFlow(context, ctrl),
                                       onManageProfiles: () =>
                                           ctrl.setPage(NavPage.profiles),
                                       onCloseDrawer: () {},
@@ -443,8 +443,11 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                                     uiState,
                                                     ctrl,
                                                   ),
-                                              onImport: () =>
-                                                  showImportConfigFlow(
+                                              showLogin:
+                                                  snap.portalProfileId == null ||
+                                                  portalState.expired,
+                                              onLogin: () =>
+                                                  showPortalImportFlow(
                                                     context,
                                                     ctrl,
                                                   ),
@@ -595,9 +598,9 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                           compact: true,
                           onSelectNode: (n) =>
                               _handleSidebarNodeTap(n, uiState, ctrl),
-                          onImport: () {
+                          onLogin: () {
                             ctrl.setMobileDrawer(false);
-                            return showImportConfigFlow(context, ctrl);
+                            return showPortalImportFlow(context, ctrl);
                           },
                           onManageProfiles: () =>
                               ctrl.setPage(NavPage.profiles),

@@ -424,11 +424,11 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
               const SizedBox(height: 8),
               OrbitBanner(
                 tone: OrbitBannerTone.warning,
-                message: '服务器上的节点列表与本机不同，建议点击「预览更新」同步最新节点。',
+                message: '服务器上的节点列表与本机不同，建议点击「立即更新」同步最新节点。',
                 trailing: data.downloadable
                     ? OrbitButton(
                         compact: true,
-                        label: '预览更新',
+                        label: '立即更新',
                         style: OrbitButtonStyle.tinted,
                         onPressed: () => showRefreshProfileFlow(
                           context,
@@ -606,7 +606,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                     compact: true,
                     style: OrbitButtonStyle.tinted,
                     icon: LucideIcons.refreshCw,
-                    label: '预览更新',
+                    label: '立即更新',
                     onPressed: () =>
                         showRefreshProfileFlow(context, controller, profile),
                   ),

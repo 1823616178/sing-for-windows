@@ -7,7 +7,7 @@ class _NodeSidebar extends ConsumerWidget {
     required this.searchCtrl,
     required this.compact,
     required this.onSelectNode,
-    required this.onImport,
+    required this.onLogin,
     required this.onManageProfiles,
     required this.onCloseDrawer,
   });
@@ -17,7 +17,7 @@ class _NodeSidebar extends ConsumerWidget {
   final TextEditingController searchCtrl;
   final bool compact;
   final OrbitValueCallback<NodeSummary> onSelectNode;
-  final OrbitCallback onImport;
+  final OrbitCallback onLogin;
   final OrbitCallback onManageProfiles;
   final OrbitCallback onCloseDrawer;
 
@@ -25,6 +25,7 @@ class _NodeSidebar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final results = ref.watch(nodeProbeProvider);
     final probe = ref.read(nodeProbeProvider.notifier);
+    final portalExpired = ref.watch(portalProvider.select((s) => s.expired));
     final t = context.orbit;
     final snap = uiState.snapshot;
     final profile = snap.activeProfile;
@@ -404,20 +405,21 @@ class _NodeSidebar extends ConsumerWidget {
                   ),
           ),
 
-          // Fixed bottom action ("添加配置") — tinted gold when profiles exist so page CTA wins focus
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              border: Border(top: BorderSide(color: t.borderSubtle)),
+          // Fixed bottom login action only when unauthenticated (manual import disabled)
+          if (snap.portalProfileId == null || portalExpired)
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: t.borderSubtle)),
+              ),
+              child: OrbitButton(
+                label: '登录账号',
+                icon: LucideIcons.userRound,
+                style: OrbitButtonStyle.tinted,
+                expand: true,
+                onPressed: onLogin,
+              ),
             ),
-            child: OrbitButton(
-              label: '添加配置',
-              icon: LucideIcons.fileCode,
-              style: OrbitButtonStyle.tinted,
-              expand: true,
-              onPressed: onImport,
-            ),
-          ),
         ],
       ),
       ),

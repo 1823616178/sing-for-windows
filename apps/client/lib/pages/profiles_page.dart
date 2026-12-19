@@ -43,7 +43,7 @@ class ProfilesPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '登录账号即可自动同步可用节点，也可以导入本地配置文件或订阅链接；保存前都会先预览并检查是否可用。',
+                  '登录账号后将自动拉取并保存订阅配置。',
                   style: TextStyle(
                     fontSize: 13,
                     height: 1.5,
@@ -51,24 +51,11 @@ class ProfilesPage extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 16),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    OrbitButton(
-                      label: '登录账号获取配置',
-                      icon: LucideIcons.userRound,
-                      style: OrbitButtonStyle.primary,
-                      onPressed: () =>
-                          showPortalImportFlow(context, controller),
-                    ),
-                    OrbitButton(
-                      label: '添加配置',
-                      icon: LucideIcons.fileCode,
-                      onPressed: () =>
-                          showImportConfigFlow(context, controller),
-                    ),
-                  ],
+                OrbitButton(
+                  label: '登录账号获取配置',
+                  icon: LucideIcons.userRound,
+                  style: OrbitButtonStyle.primary,
+                  onPressed: () => showPortalImportFlow(context, controller),
                 ),
               ],
             ),
@@ -445,7 +432,7 @@ class _ProfileRow extends StatelessWidget {
                               value: 'refresh',
                               child: _MenuRow(
                                 icon: LucideIcons.refreshCw,
-                                label: '预览更新',
+                                label: '立即更新',
                               ),
                             ),
                             if (profile.hasRollback)
@@ -507,7 +494,7 @@ class _ProfileRow extends StatelessWidget {
                 runSpacing: 8,
                 children: [
                   OrbitButton(
-                    label: '预览更新',
+                    label: '立即更新',
                     icon: LucideIcons.refreshCw,
                     compact: true,
                     onPressed: onRefresh,

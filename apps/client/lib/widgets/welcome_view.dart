@@ -281,7 +281,7 @@ class _BrandColumn extends StatelessWidget {
         ),
         const SizedBox(height: 14),
         Text(
-          '欢迎使用澄流。登录账号即可自动同步节点和流量额度，也可以导入自己的配置文件或订阅链接。',
+          '欢迎使用澄流。登录账号后将自动拉取并保存订阅配置，开箱即用。',
           style: TextStyle(fontSize: 13, height: 1.65, color: t.textSecondary),
         ),
         const SizedBox(height: 22),
@@ -360,7 +360,7 @@ class _CompactBrandHeader extends StatelessWidget {
                     ],
                   ),
                   Text(
-                    '登录账号同步节点，或导入本地配置',
+                    '登录账号自动拉取并保存订阅配置',
                     style: TextStyle(fontSize: 12, color: t.textSecondary),
                   ),
                 ],
@@ -476,7 +476,7 @@ class _CoreStatusPill extends StatelessWidget {
                   Text(
                     snap.core.bundled
                         ? '安装包已内置核心，前往设置页即可离线一键恢复'
-                        : '可先登录预览配置，连接前再去设置页一键安装即可',
+                        : '可先登录自动拉取配置，连接前再去设置页一键安装即可',
                     style: TextStyle(fontSize: 11.5, color: t.textSecondary),
                   ),
               ],
@@ -565,9 +565,12 @@ class _AuthCard extends StatelessWidget {
                   controller: controller,
                   compactHeader: true,
                   onProvisioningChanged: onProvisioningChanged,
-                  onPreviewReady: (preview) {
-                    completeImportPreviewFlow(context, controller, preview);
-                  },
+                  onPreviewReady: (preview) => completeImportPreviewFlow(
+                    context,
+                    controller,
+                    preview,
+                    showErrorToast: false,
+                  ),
                 ),
                 if (controller.currentSnapshot.profiles.isNotEmpty) ...[
                   const SizedBox(height: 12),
@@ -578,43 +581,6 @@ class _AuthCard extends StatelessWidget {
                     onPressed: () => controller.setPage(NavPage.profiles),
                   ),
                 ],
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(child: Divider(height: 1, color: t.border)),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      child: Text(
-                        '或导入其他配置',
-                        style: TextStyle(fontSize: 11.5, color: t.textMuted),
-                      ),
-                    ),
-                    Expanded(child: Divider(height: 1, color: t.border)),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OrbitButton(
-                        label: '本地配置文件',
-                        icon: LucideIcons.fileCode,
-                        compact: true,
-                        onPressed: () =>
-                            importFromLocalFileFlow(context, controller),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OrbitButton(
-                        label: '订阅链接导入',
-                        icon: LucideIcons.globe,
-                        compact: true,
-                        onPressed: () => importFromUrlFlow(context, controller),
-                      ),
-                    ),
-                  ],
-                ),
               ],
             ),
           ),

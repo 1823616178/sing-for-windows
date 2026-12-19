@@ -39,7 +39,7 @@ class PortalLoginForm extends StatefulWidget {
 
   final ClientController controller;
   final ProfileSummary? profile;
-  final ValueChanged<ImportPreview>? onPreviewReady;
+  final FutureOr<String?> Function(ImportPreview)? onPreviewReady;
   final ValueChanged<bool>? onProvisioningChanged;
   final bool compactHeader;
 
@@ -151,8 +151,27 @@ class _PortalLoginFormState extends State<PortalLoginForm>
     _waiting = null;
     _syncProvisioning(false);
     if (widget.onPreviewReady != null) {
-      setState(() => _busy = false);
-      widget.onPreviewReady!(preview);
+      setState(() {
+        _busy = true;
+        _importing = true;
+        _error = null;
+      });
+      try {
+        final err = await widget.onPreviewReady!(preview);
+        if (!mounted) return;
+        setState(() {
+          _busy = false;
+          _importing = false;
+          if (err != null && err.isNotEmpty) _error = err;
+        });
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _busy = false;
+          _importing = false;
+          _error = e is ClientError ? e.userMessage : e.toString();
+        });
+      }
     } else if (ModalRoute.of(context)?.isCurrent == true) {
       Navigator.of(context).pop(preview);
     } else {
@@ -203,7 +222,7 @@ class _PortalLoginFormState extends State<PortalLoginForm>
         ),
         const SizedBox(height: 8),
         Text(
-          '已生效 ${waiting.applied} / ${waiting.enabled} · ${pending ? "每 3 秒刷新，全部就绪后自动预览" : "请联系管理员检查，每 15 秒刷新"}',
+          '已生效 ${waiting.applied} / ${waiting.enabled} · ${pending ? "每 3 秒刷新，全部就绪后自动导入" : "请联系管理员检查，每 15 秒刷新"}',
           style: TextStyle(fontSize: 12, color: context.orbit.textSecondary),
         ),
         if (waiting.servers.isNotEmpty) ...[
@@ -241,6 +260,7 @@ class _PortalLoginFormState extends State<PortalLoginForm>
   String? _notice;
   String? _error;
   bool _busy = false;
+  bool _importing = false;
   bool _probing = false;
   bool _fetchingInvite = false;
   String? _inviteError;
@@ -760,7 +780,9 @@ class _PortalLoginFormState extends State<PortalLoginForm>
               : (_register ? LucideIcons.userPlus : LucideIcons.logIn),
           label: _register
               ? (_busy && !_probing ? '正在提交注册…' : '提交注册')
-              : (_busy && !_probing ? '正在登录…' : '登录并获取配置'),
+              : (_importing
+                    ? '正在自动导入配置…'
+                    : (_busy && !_probing ? '正在登录…' : '登录并获取配置')),
           loading: _busy && !_probing,
           onPressed: _locked ? null : _submit,
         ),

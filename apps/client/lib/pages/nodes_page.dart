@@ -66,7 +66,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              '登录账号即可同步可用节点，也可以导入本地配置文件或订阅链接。',
+              '登录账号后将自动拉取并保存可用节点配置。',
               style: TextStyle(
                 fontSize: 13,
                 height: 1.5,
@@ -74,22 +74,11 @@ class _NodesPageState extends ConsumerState<NodesPage> {
               ),
             ),
             const SizedBox(height: 16),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                OrbitButton(
-                  label: '登录账号获取配置',
-                  icon: LucideIcons.userRound,
-                  style: OrbitButtonStyle.primary,
-                  onPressed: () => showPortalImportFlow(context, controller),
-                ),
-                OrbitButton(
-                  label: '添加配置',
-                  icon: LucideIcons.fileCode,
-                  onPressed: () => showImportConfigFlow(context, controller),
-                ),
-              ],
+            OrbitButton(
+              label: '登录账号获取配置',
+              icon: LucideIcons.userRound,
+              style: OrbitButtonStyle.primary,
+              onPressed: () => showPortalImportFlow(context, controller),
             ),
           ],
         ),

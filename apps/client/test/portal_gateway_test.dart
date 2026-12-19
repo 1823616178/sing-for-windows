@@ -87,11 +87,20 @@ void main() {
       await t.enterText(fields.at(1), ' test ');
       await _press(t, '登录并获取配置');
       expect(backend.lastLoginBaseUrl, _gateway);
-      expect(find.text('导入预览'), findsOneWidget);
+      expect(find.text('导入预览'), findsNothing);
+      expect(find.text('检查完成'), findsNothing);
+      expect(backend.stageCount, 1);
+      expect(backend.commitCount, 1);
+      expect(
+        (await backend.getSnapshot()).profiles.any(
+          (p) => p.name == '澄流账号 · alice',
+        ),
+        isTrue,
+      );
     },
   );
 
-  testWidgets('Add profile supports validation, cancellation and reset', (
+  testWidgets('Login modal gateway switch supports validation, cancellation and reset', (
     t,
   ) async {
     final backend = FakeClientBackend(
@@ -100,9 +109,9 @@ void main() {
       ),
     );
     await _open(t, backend);
-    await t.tap(find.text('添加配置').first);
+    expect(find.text('添加配置'), findsNothing);
+    await t.tap(find.text('登录账号').first);
     await t.pumpAndSettle();
-    await _press(t, '登录账号获取配置');
     expect(find.text(_gateway), findsOneWidget);
     await _press(t, '切换网关');
     for (final invalid in [

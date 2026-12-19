@@ -530,6 +530,11 @@ class FakeClientBackend implements ClientBackend {
     }),
   );
 
+  int stageCount = 0;
+  int commitCount = 0;
+  Object? failStageRules;
+  bool _pendingPortalLogin = false;
+
   @override
   Future<PortalLoginStep> previewPortalLogin({
     required String baseUrl,
@@ -554,6 +559,7 @@ class FakeClientBackend implements ClientBackend {
         userMessage: '用户名或密码错误',
       );
     }
+    _pendingPortalLogin = true;
     final summary = createSampleConnectedSnapshot().profiles.first;
     return ImportPreview(
       previewId: 'prv-sbm',
@@ -644,6 +650,8 @@ class FakeClientBackend implements ClientBackend {
     required String consentRawSha256,
     required bool consentHttpRules,
   }) async {
+    stageCount++;
+    if (failStageRules != null) throw failStageRules!;
     return StageResult(
       stagedId: 'stg-test',
       previewId: previewId,
@@ -664,6 +672,9 @@ class FakeClientBackend implements ClientBackend {
     int? expectedRevision,
     required bool activate,
   }) async {
+    commitCount++;
+    final fromPortalLogin = _pendingPortalLogin;
+    _pendingPortalLogin = false;
     if (expectedRevision != null) {
       selectedRouting = pendingRouting;
     }
@@ -671,7 +682,7 @@ class FakeClientBackend implements ClientBackend {
     final added = ProfileSummary(
       id: 'prf-${++_seq}',
       name: profileName,
-      sourceKind: p.sourceKind,
+      sourceKind: fromPortalLogin ? 'sbm_portal' : p.sourceKind,
       sourceHost: p.sourceHost,
       sourceIsHttp: p.sourceIsHttp,
       revision: 1,
@@ -704,11 +715,13 @@ class FakeClientBackend implements ClientBackend {
     _snapshot = AppSnapshot(
       seq: ++_seq,
       sessionId: _snapshot.sessionId,
-      phase: _snapshot.phase,
+      phase: _snapshot.phase == ConnectionPhase.missingProfile && activate
+          ? ConnectionPhase.disconnected
+          : _snapshot.phase,
       reachability: _snapshot.reachability,
       core: _snapshot.core,
       activeProfileId: activate ? added.id : _snapshot.activeProfileId,
-      portalProfileId: _snapshot.portalProfileId,
+      portalProfileId: fromPortalLogin ? added.id : _snapshot.portalProfileId,
       profiles: [..._snapshot.profiles, added],
       activeGroup: _snapshot.activeGroup,
       activeNode: _snapshot.activeNode,

@@ -119,13 +119,14 @@ void main() {
     }
     expect(find.text('退出登录'), findsNothing);
     expect(find.text('重新登录'), findsOneWidget);
+    expect(find.text('添加配置'), findsNothing);
     expect(backend.syncCount, 0);
-    await tester.tap(find.text('添加配置').first);
+    await tester.tap(find.text('登录账号').first);
     await tester.pumpAndSettle();
-    expect(find.text('登录账号获取配置'), findsOneWidget);
+    expect(find.text('账号登录'), findsOneWidget);
   });
 
-  testWidgets('Single login remains reachable while using a local profile', (
+  testWidgets('Single login remains reachable and manual import is disabled', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1080, 740);
@@ -148,18 +149,16 @@ void main() {
     await tester.pumpWidget(_buildTestApp(backend));
     await tester.pumpAndSettle();
     expect(find.byType(CapCat), findsOneWidget);
-    await tester.tap(find.text('添加配置').first);
-    await tester.pumpAndSettle();
-    expect(find.text('登录账号获取配置'), findsNothing);
-    expect(find.text('从本地 JSON 文件导入'), findsOneWidget);
-    expect(find.text('从订阅链接导入'), findsOneWidget);
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
+    expect(find.text('添加配置'), findsNothing);
+    expect(find.text('本地配置文件'), findsNothing);
+    expect(find.text('订阅链接导入'), findsNothing);
     await tester.tap(find.text('退出登录'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('确认退出'));
     await tester.pumpAndSettle();
     expect(find.text('登录并获取配置'), findsOneWidget);
+    expect(find.text('本地配置文件'), findsNothing);
+    expect(find.text('订阅链接导入'), findsNothing);
     expect(find.byType(CapCat), findsOneWidget);
     expect(find.byTooltip('节点列表'), findsNothing);
     final loggedOut = await backend.getSnapshot();
@@ -348,35 +347,41 @@ void main() {
     },
   );
 
-  testWidgets('Cancelling a login preview discards the temporary session', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1080, 740);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    final backend = FakeClientBackend();
-    await tester.pumpWidget(_buildTestApp(backend));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('添加配置').first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('登录账号获取配置'));
-    await tester.pumpAndSettle();
-    final fields = find.descendant(
-      of: find.byType(Dialog),
-      matching: find.byType(TextField),
-    );
-    expect(fields, findsNWidgets(2));
-    expect(find.text('中心地址'), findsNothing);
-    await tester.enterText(fields.at(0), 'alice');
-    await tester.enterText(fields.at(1), ' test ');
-    await tester.tap(find.text('登录并获取配置'));
-    await tester.pumpAndSettle();
-    expect(backend.lastLoginBaseUrl, defaultPortalBaseUrl);
-    expect(find.text('导入预览'), findsOneWidget);
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
-    expect(backend.discardedLogin, 'prv-sbm');
-  });
+  testWidgets(
+    'Failed auto-import after login discards the temporary session',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final backend = FakeClientBackend()
+        ..failStageRules = const ClientError(
+          code: 'rule_set_partial_failure',
+          stage: 'rule_stage',
+          retryable: true,
+          userMessage: '规则集下载失败',
+        );
+      await tester.pumpWidget(_buildTestApp(backend));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('登录账号').first);
+      await tester.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(TextField),
+      );
+      expect(fields, findsNWidgets(2));
+      expect(find.text('中心地址'), findsNothing);
+      await tester.enterText(fields.at(0), 'alice');
+      await tester.enterText(fields.at(1), ' test ');
+      await tester.tap(find.text('登录并获取配置'));
+      await tester.pumpAndSettle();
+      expect(backend.lastLoginBaseUrl, defaultPortalBaseUrl);
+      expect(find.text('导入预览'), findsNothing);
+      expect(find.text('检查完成'), findsNothing);
+      expect(backend.stageCount, 1);
+      expect(backend.commitCount, 0);
+      expect(backend.discardedLogin, 'prv-sbm');
+    },
+  );
 
   testWidgets(
     'Account registration uses default gateway, accepts invitation and explains review',
@@ -388,9 +393,7 @@ void main() {
       final backend = FakeClientBackend();
       await tester.pumpWidget(_buildTestApp(backend));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('添加配置').first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('登录账号获取配置'));
+      await tester.tap(find.text('登录账号').first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('注册账号'));
       await tester.pumpAndSettle();
@@ -559,9 +562,7 @@ void main() {
       final backend = FakeClientBackend();
       await tester.pumpWidget(_buildTestApp(backend));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('添加配置').first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('登录账号获取配置'));
+      await tester.tap(find.text('登录账号').first);
       await tester.pumpAndSettle();
       final fields = find.descendant(
         of: find.byType(Dialog),
@@ -594,16 +595,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(backend.loginCount, 2);
       expect(backend.loginRouting, 'global');
-      expect(find.text('导入预览'), findsOneWidget);
-      expect(find.text('澄流账号 · alice'), findsOneWidget);
-      expect(find.byType(CheckboxListTile), findsNothing);
-      expect(find.textContaining('明文'), findsNothing);
-      expect(find.textContaining('风险'), findsNothing);
-      await tester.tap(find.text('确认并检查'));
-      await tester.pumpAndSettle();
-      expect(find.text('检查完成'), findsOneWidget);
-      await tester.tap(find.text('保存配置'));
-      await tester.pumpAndSettle();
+      expect(find.text('导入预览'), findsNothing);
+      expect(find.text('检查完成'), findsNothing);
+      expect(backend.stageCount, 1);
+      expect(backend.commitCount, 1);
       expect(find.text('已连接'), findsOneWidget);
       final snapshot = await backend.getSnapshot();
       expect(snapshot.profiles.any((p) => p.name == '澄流账号 · alice'), isTrue);
@@ -841,44 +836,26 @@ void main() {
       await tester.pumpWidget(_buildTestApp(backend));
       await tester.pumpAndSettle();
 
-      // 1. Add config -> URL import with http:// skips plaintext risk modal and goes directly to preview
-      await tester.tap(find.text('添加配置').first);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('风险'), findsNothing);
-      await tester.tap(find.text('从订阅链接导入'));
-      await tester.pumpAndSettle();
-      final urlField = find.descendant(
-        of: find.byType(Dialog),
-        matching: find.byType(TextField),
-      );
-      await tester.enterText(urlField, 'http://config.example.test/sub.json');
-      await tester.tap(find.text('下一步'));
-      await tester.pumpAndSettle();
+      // 1. Manual import entry points are disabled across the app
+      expect(find.text('添加配置'), findsNothing);
+      expect(find.text('从订阅链接导入'), findsNothing);
+      expect(find.text('从本地 JSON 文件导入'), findsNothing);
 
-      expect(find.text('确认明文来源'), findsNothing);
-      expect(find.text('了解风险并继续'), findsNothing);
-      expect(find.text('导入预览'), findsOneWidget);
-      expect(find.byType(CheckboxListTile), findsNothing);
-      expect(find.textContaining('明文'), findsNothing);
-      expect(find.textContaining('风险'), findsNothing);
-      await tester.tap(find.text('取消'));
-      await tester.pumpAndSettle();
-
-      // 2. Profiles page: HTTP profile shows neutral tag and refreshes directly without risk modal
+      // 2. Profiles page: HTTP profile refreshes and saves directly without preview or risk modal
       await tester.tap(find.byTooltip('配置'));
       await tester.pumpAndSettle();
       expect(find.text('当前配置包含 HTTP 来源'), findsNothing);
       expect(find.text('含 HTTP 规则'), findsNothing);
       expect(find.text('HTTP 订阅'), findsOneWidget);
 
-      await tester.tap(find.text('预览更新'));
+      await tester.tap(find.text('立即更新'));
       await tester.pumpAndSettle();
       expect(find.text('确认刷新明文来源'), findsNothing);
       expect(find.text('了解风险并预览'), findsNothing);
-      expect(find.text('更新预览'), findsOneWidget);
-      expect(find.byType(CheckboxListTile), findsNothing);
-      expect(find.textContaining('明文'), findsNothing);
-      expect(find.textContaining('风险'), findsNothing);
+      expect(find.text('更新预览'), findsNothing);
+      expect(find.text('检查完成'), findsNothing);
+      expect(backend.stageCount, 1);
+      expect(backend.commitCount, 1);
     },
   );
 
@@ -967,15 +944,14 @@ void main() {
       await tester.tap(find.text('知道了'));
       await tester.pumpAndSettle();
 
-      // Switch routing mode to global -> preview -> stage -> save
+      // Switch routing mode to global -> auto stages & saves without preview modal
       await tester.ensureVisible(find.text('全局代理'));
       await tester.tap(find.text('全局代理'));
       await tester.pumpAndSettle();
-      expect(find.text('更新预览'), findsOneWidget);
-      await tester.tap(find.text('确认并检查'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('保存配置'));
-      await tester.pumpAndSettle();
+      expect(find.text('更新预览'), findsNothing);
+      expect(find.text('检查完成'), findsNothing);
+      expect(backend.stageCount, 1);
+      expect(backend.commitCount, 1);
       expect(backend.selectedRouting, 'global');
 
       // Open subscription link dialog and select routing=cn before creating
