@@ -1,8 +1,9 @@
 use chengliu_contract::{AppError, ErrorCode, ErrorStage, LocalProxyRoutingMode, ProbeIssue};
+use chengliu_contract::{TrafficPoint, MAX_TRAFFIC_POINTS};
 use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -50,16 +51,61 @@ struct TrafficFrame {
 }
 
 #[derive(Debug, Default)]
+struct TrafficBuffer {
+    latest: Option<(Instant, TrafficPoint)>,
+    pending: VecDeque<TrafficPoint>,
+}
+
+#[derive(Debug, Default)]
 pub struct LiveTrafficState {
-    latest: Mutex<Option<(Instant, i64, TrafficFrame)>>,
+    buffer: Mutex<TrafficBuffer>,
 }
 
 impl LiveTrafficState {
-    // Return a single coherent frame even when a new one arrives during a poll.
+    fn record(&self, received: Instant, timestamp_ms: i64, frame: TrafficFrame) {
+        let mut buffer = self.buffer.lock().unwrap();
+        // Multiple NDJSON frames can arrive in the same socket read.
+        let timestamp_ms = buffer.latest.as_ref().map_or(timestamp_ms, |(_, p)| {
+            if p.timestamp_ms.saturating_sub(timestamp_ms) < 1000 {
+                timestamp_ms.max(p.timestamp_ms.saturating_add(1))
+            } else {
+                timestamp_ms
+            }
+        });
+        let point = TrafficPoint {
+            timestamp_ms,
+            download_bps: frame.down,
+            upload_bps: frame.up,
+        };
+        if buffer.pending.len() >= MAX_TRAFFIC_POINTS {
+            buffer.pending.pop_front();
+        }
+        buffer.pending.push_back(point.clone());
+        buffer.latest = Some((received, point));
+    }
+
+    // Status queries must not consume samples intended for the periodic monitor.
+    pub fn report(&self, poll: bool) -> (Option<TrafficPoint>, Vec<TrafficPoint>) {
+        let mut buffer = self.buffer.lock().unwrap();
+        let latest = buffer
+            .latest
+            .as_ref()
+            .and_then(|(at, point)| (at.elapsed() < TRAFFIC_TIMEOUT).then(|| point.clone()));
+        let earlier = if poll {
+            if latest.is_some() && buffer.pending.back() == latest.as_ref() {
+                buffer.pending.pop_back();
+            }
+            buffer.pending.drain(..).collect()
+        } else {
+            Vec::new()
+        };
+        (latest, earlier)
+    }
+
     pub fn sample(&self) -> Option<(i64, u64, u64)> {
-        let latest = self.latest.lock().unwrap();
-        let (received, timestamp, frame) = latest.as_ref()?;
-        (received.elapsed() < TRAFFIC_TIMEOUT).then_some((*timestamp, frame.down, frame.up))
+        self.report(false)
+            .0
+            .map(|p| (p.timestamp_ms, p.download_bps, p.upload_bps))
     }
 }
 
@@ -230,7 +276,10 @@ impl ClashApiClient {
             return Err(AppError::new(
                 ErrorCode::ControlApiLost,
                 ErrorStage::ControlApi,
-                format!("切换节点失败，代理核心返回异常 ({})", resp.status().as_u16()),
+                format!(
+                    "切换节点失败，代理核心返回异常 ({})",
+                    resp.status().as_u16()
+                ),
             ));
         }
 
@@ -376,8 +425,7 @@ impl ClashApiClient {
                                 if let Ok(frame) = serde_json::from_slice::<TrafficFrame>(&line) {
                                     let now = Instant::now();
                                     deadline = now + TRAFFIC_TIMEOUT;
-                                    *state.latest.lock().unwrap() =
-                                        Some((now, chrono::Utc::now().timestamp_millis(), frame));
+                                    state.record(now, chrono::Utc::now().timestamp_millis(), frame);
                                 }
                                 line.clear();
                             } else if line.len() < 4096 {
@@ -392,13 +440,13 @@ impl ClashApiClient {
                     _ = shutdown.changed() => break,
                     _ = watch => {}
                 }
-                *state.latest.lock().unwrap() = None;
+                state.buffer.lock().unwrap().latest = None;
                 tokio::select! {
                     _ = shutdown.changed() => break,
                     _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                 }
             }
-            *state.latest.lock().unwrap() = None;
+            state.buffer.lock().unwrap().latest = None;
         })
     }
 }
@@ -410,6 +458,36 @@ pub fn encode_group_segment(group_tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_polls_preserve_peaks_without_replaying_or_stealing_samples() {
+        let state = LiveTrafficState::default();
+        let now = Instant::now();
+        for (stamp, down) in [(1000, 5), (2000, 9000), (3000, 0)] {
+            state.record(now, stamp, TrafficFrame { down, up: 1 });
+        }
+        assert_eq!(state.sample(), Some((3000, 0, 1)));
+        let (latest, history) = state.report(true);
+        assert_eq!(latest.unwrap().download_bps, 0);
+        assert_eq!(
+            history.iter().map(|p| p.download_bps).collect::<Vec<_>>(),
+            [5, 9000]
+        );
+        assert!(state.report(true).1.is_empty());
+        for n in 1..=100 {
+            state.record(now, 4000, TrafficFrame { down: n, up: 1 });
+        }
+        let (latest, history) = state.report(true);
+        assert_eq!(history.len(), MAX_TRAFFIC_POINTS - 1);
+        assert_eq!(latest.unwrap().download_bps, 100);
+        assert!(history
+            .windows(2)
+            .all(|p| p[0].timestamp_ms < p[1].timestamp_ms));
+        state.record(now - TRAFFIC_TIMEOUT, 9000, TrafficFrame { down: 3, up: 2 });
+        let (latest, history) = state.report(true);
+        assert!(latest.is_none());
+        assert_eq!(history[0].download_bps, 3);
+    }
 
     #[tokio::test]
     async fn traffic_needs_complete_fresh_frames_and_recovers_after_stall() {

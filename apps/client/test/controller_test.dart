@@ -209,6 +209,39 @@ void main() {
       );
     },
   );
+  test(
+    'Delayed poll adds missed peaks but displays only the newest speed',
+    () async {
+      final backend = EventBackend();
+      final controller = ClientController(backend);
+      addTearDown(backend.stream.close);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      backend.stream.add({
+        'kind': 'traffic_tick',
+        'seq': 12,
+        'session_id': controller.currentSnapshot.sessionId,
+        'observed_at_ms': 62000,
+        'download_bps': 0,
+        'upload_bps': 3,
+        'earlier_traffic': [
+          for (final time in [2000, 60000, 60000, 61000, 63000])
+            {'timestamp_ms': time, 'download_bps': 9000, 'upload_bps': 0},
+          {'timestamp_ms': 61500, 'download_bps': 5},
+        ],
+      });
+      final snap = controller.currentSnapshot;
+      expect(snap.downloadBps, 0);
+      expect(snap.uploadBps, 3);
+      expect(snap.trafficHistory.map((p) => p.timestampMs), [
+        60000,
+        61000,
+        62000,
+      ]);
+      expect(snap.trafficHistory.map((p) => p.downloadBps), [9000, 9000, 0]);
+    },
+  );
+
   test('Saved and live revisions stay separate during incremental updates', () {
     final snap = AppSnapshot.fromJson({
       'core': <String, dynamic>{},

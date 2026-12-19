@@ -514,7 +514,11 @@ impl HelperController {
                 }
                 let routing_mode = sess.routing_mode;
                 let system_proxy_active = sess.system_proxy_active;
-                let sample = sess.traffic.sample().filter(|_| api_ok);
+                let (sample, earlier_traffic) = if api_ok {
+                    sess.traffic.report(polling)
+                } else {
+                    (None, Vec::new())
+                };
                 Ok(HelperResponse::StatusReport {
                     session_id,
                     alive,
@@ -525,9 +529,10 @@ impl HelperController {
                     members: selector.map(|s| s.members.clone()).unwrap_or_default(),
                     routing_mode,
                     system_proxy_active,
-                    traffic_observed_at_ms: sample.map(|s| s.0),
-                    download_bps: sample.map(|s| s.1),
-                    upload_bps: sample.map(|s| s.2),
+                    traffic_observed_at_ms: sample.as_ref().map(|p| p.timestamp_ms),
+                    earlier_traffic,
+                    download_bps: sample.as_ref().map(|p| p.download_bps),
+                    upload_bps: sample.map(|p| p.upload_bps),
                     elapsed_secs: sess.started_at.elapsed().as_secs(),
                     recent_logs: logs,
                     recent_log_lines: log_lines,

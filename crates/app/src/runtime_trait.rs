@@ -78,6 +78,7 @@ pub struct SessionStatusInfo {
     pub routing_mode: Option<LocalProxyRoutingMode>,
     pub system_proxy_active: bool,
     pub traffic_observed_at_ms: Option<i64>,
+    pub earlier_traffic: Vec<chengliu_contract::TrafficPoint>,
     pub download_bps: Option<u64>,
     pub upload_bps: Option<u64>,
     pub elapsed_secs: u64,
@@ -201,6 +202,7 @@ impl WindowsKernelRuntime {
                 routing_mode,
                 system_proxy_active,
                 traffic_observed_at_ms,
+                earlier_traffic,
                 download_bps,
                 upload_bps,
                 elapsed_secs,
@@ -220,6 +222,7 @@ impl WindowsKernelRuntime {
                 routing_mode,
                 system_proxy_active,
                 traffic_observed_at_ms,
+                earlier_traffic,
                 download_bps,
                 upload_bps,
                 elapsed_secs,
@@ -1109,6 +1112,7 @@ impl KernelRuntime for FakeKernelRuntime {
             routing_mode: *self.current_routing_mode.lock().unwrap(),
             system_proxy_active: *self.current_system_proxy_active.lock().unwrap(),
             traffic_observed_at_ms: None,
+            earlier_traffic: Vec::new(),
             download_bps: if running && !api_lost {
                 Some(1_250_000)
             } else {

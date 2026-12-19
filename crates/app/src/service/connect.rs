@@ -16,8 +16,10 @@ impl AppService {
             if let Some(op) = &inner.coordinator.state().active_operation_id {
                 return Ok(op.clone());
             }
-            inner.portal_profile_id.as_ref() == Some(&profile_id)
-                && inner.index.active_profile_id.as_ref() == Some(&profile_id)
+            inner.index.active_profile_id.as_ref() == Some(&profile_id)
+                && inner.index.profiles.iter().any(|p| {
+                    p.id == profile_id && p.source_kind == ProfileSourceKind::SbmPortal
+                })
         };
         if check_quota {
             self.check_portal_quota(&profile_id).await?;
@@ -41,18 +43,13 @@ impl AppService {
                 .iter()
                 .any(|p| p.id == profile_id && p.source_kind == ProfileSourceKind::SbmPortal)
             {
-                let session = self
-                    .store
-                    .read_portal_session::<portal::Session>(&profile_id)?;
-                if session.quota_blocked {
+                let session = self.ensure_portal_login(&inner, &profile_id)?;
+                if let Some(block) = session.block() {
                     return Err(AppError::new(
                         ErrorCode::ValidationFailed,
                         ErrorStage::Launch,
-                        "本期流量已用完，请恢复额度后再连接",
+                        block.message(),
                     ));
-                }
-                if check_quota {
-                    self.ensure_portal_login(&inner, &profile_id)?;
                 }
             }
             let (op_id, started_new) = inner.coordinator.begin_connect(new_op, new_sid.clone())?;

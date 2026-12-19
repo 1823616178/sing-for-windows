@@ -90,6 +90,35 @@ pub enum SyncResult {
     Saved,
 }
 
+impl Account {
+    fn block(&self) -> Option<AccountBlock> {
+        AccountBlock::parse(self.config_blocked_reason.as_deref())
+    }
+
+    // Missing readiness fields, unknown denials and empty node responses
+    // cannot revoke a previously confirmed account restriction.
+    fn confirmed_restored(&self, nodes: &Nodes, server: Option<&str>) -> bool {
+        let allowed = |reason: Option<&str>| {
+            matches!(
+                reason,
+                None | Some("node_pending" | "node_stale" | "node_failed" | "rollback_failed")
+            )
+        };
+        allowed(self.config_blocked_reason.as_deref())
+            && allowed(nodes.config_blocked_reason.as_deref())
+            && self
+                .effective_reason
+                .as_deref()
+                .is_none_or(|r| r == "enabled")
+            && (self.config_ready == Some(true)
+                || self.effective_reason.as_deref() == Some("enabled"))
+            && nodes
+                .items
+                .iter()
+                .any(|n| n.selected(server) && n.status == "applied")
+    }
+}
+
 impl Overview {
     pub(super) fn available_servers(&self) -> BTreeMap<String, String> {
         let mut servers = BTreeMap::new();
@@ -186,14 +215,20 @@ impl Portal<'_> {
         if account.user_name != session.user_name {
             return Err(invalid_response());
         }
-        if account.effective_reason.as_deref() == Some("quota") {
-            account.config_blocked_reason = Some("quota".into());
+        if AccountBlock::parse(account.effective_reason.as_deref()).is_some() {
+            account
+                .config_blocked_reason
+                .clone_from(&account.effective_reason);
             account.config_ready = Some(false);
         }
         Ok(account)
     }
 
-    async fn apply_quota(&self, session: &Session, blocked: bool) -> Result<(), AppError> {
+    async fn apply_block(
+        &self,
+        session: &Session,
+        block: Option<AccountBlock>,
+    ) -> Result<(), AppError> {
         let Some((svc, id)) = &self.binding else {
             return Ok(());
         };
@@ -205,14 +240,15 @@ impl Portal<'_> {
             if current.access_token != session.access_token {
                 return Err(expired());
             }
-            let saved = if current.quota_blocked != blocked {
-                current.quota_blocked = blocked;
+            let saved = if current.block() != block {
+                current.account_block = block;
+                current.quota_blocked = block == Some(AccountBlock::Quota);
                 svc.store.write_portal_session(id, &current)
             } else {
                 Ok(())
             };
             (
-                blocked && inner.running.as_ref().is_some_and(|p| &p.id == id),
+                block.is_some() && inner.running.as_ref().is_some_and(|p| &p.id == id),
                 saved,
             )
         };
@@ -231,7 +267,7 @@ impl Portal<'_> {
                 }
             };
             if let Some(sid) = sid {
-                svc.push_log(LogLevel::Warn, "服务器确认本期流量已用完，正在断开连接");
+                svc.push_log(LogLevel::Warn, "服务器已限制该账号，正在断开连接");
                 svc.disconnect_locked(Some(sid)).await?;
             }
         }
@@ -250,25 +286,24 @@ impl Portal<'_> {
             None => None,
         };
         let mut account = self.account(session).await?;
-        let blocked = account.config_blocked_reason.as_deref() == Some("quota");
-        if blocked {
-            self.apply_quota(session, true).await?;
+        let block = account.block();
+        if block.is_some() {
+            self.apply_block(session, block).await?;
         }
         let nodes: Nodes = match self.get(session, "nodes").await {
             Ok(nodes) => nodes,
-            Err(e) if blocked && e.code != ErrorCode::PortalSessionExpired => Nodes {
+            Err(e) if block.is_some() && e.code != ErrorCode::PortalSessionExpired => Nodes {
                 config_ready: Some(false),
-                config_blocked_reason: Some("quota".into()),
+                config_blocked_reason: account.config_blocked_reason.clone(),
                 items: vec![],
             },
             Err(e) => return Err(e),
         };
-        if !blocked {
-            self.apply_quota(
-                session,
-                nodes.config_blocked_reason.as_deref() == Some("quota"),
-            )
-            .await?;
+        if block.is_none() {
+            let decision = AccountBlock::parse(nodes.config_blocked_reason.as_deref());
+            if decision.is_some() || account.confirmed_restored(&nodes, session.server.as_deref()) {
+                self.apply_block(session, decision).await?;
+            }
         }
         drop(guard);
         if nodes.config_ready == Some(false) || account.config_ready.is_none() {
@@ -283,7 +318,8 @@ impl Portal<'_> {
                 "node_pending" | "node_stale" | "node_failed" | "rollback_failed"
             )
         };
-        if nodes.config_blocked_reason.as_deref() == Some("quota")
+        if (block.is_none()
+            && AccountBlock::parse(nodes.config_blocked_reason.as_deref()).is_some())
             || account.config_blocked_reason.is_none()
             || (account
                 .config_blocked_reason
@@ -336,14 +372,12 @@ impl Portal<'_> {
                 account.config_blocked_reason = None;
             }
         }
-        let rules_manifest = if include_rules
-            && account.rules_ready == Some(true)
-            && account.config_blocked_reason.as_deref() != Some("quota")
-        {
-            self.rules_manifest().await
-        } else {
-            None
-        };
+        let rules_manifest =
+            if include_rules && account.rules_ready == Some(true) && account.block().is_none() {
+                self.rules_manifest().await
+            } else {
+                None
+            };
         Ok(Overview {
             account,
             nodes: nodes.items,
@@ -362,21 +396,21 @@ impl AppService {
         // denial is checked again under the lifecycle lock before starting.
         let check = async {
             let account = portal.account(&session).await?;
-            if account.config_blocked_reason.as_deref() == Some("quota") {
-                return Ok::<bool, AppError>(true);
+            if let Some(denial) = account.block() {
+                return Ok::<_, AppError>(Some(denial));
             }
-            // /nodes can also deny a profile. Do not remove a persisted block
-            // until both views agree, including after a restart.
-            if session.quota_blocked {
+            if let Some(previous) = session.block() {
                 let nodes: Nodes = portal.get(&session, "nodes").await?;
-                return Ok(nodes.config_blocked_reason.as_deref() == Some("quota"));
+                if !account.confirmed_restored(&nodes, session.server.as_deref()) {
+                    return Ok(AccountBlock::parse(nodes.config_blocked_reason.as_deref())
+                        .or(Some(previous)));
+                }
             }
-            Ok(false)
+            Ok(None)
         };
-        if let Ok(Ok(blocked)) =
-            tokio::time::timeout(std::time::Duration::from_secs(3), check).await
+        if let Ok(Ok(block)) = tokio::time::timeout(std::time::Duration::from_secs(3), check).await
         {
-            portal.apply_quota(&session, blocked).await?;
+            portal.apply_block(&session, block).await?;
         }
         Ok(())
     }

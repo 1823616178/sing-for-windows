@@ -733,6 +733,8 @@ pub enum AppEvent {
         observed_at_ms: i64,
         download_bps: u64,
         upload_bps: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        earlier_traffic: Vec<TrafficPoint>,
         elapsed_secs: u64,
     },
     LogAppended {
@@ -924,6 +926,9 @@ pub enum HelperResponse {
         system_proxy_active: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         traffic_observed_at_ms: Option<i64>,
+        /// Earlier complete samples since the last poll, oldest first.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        earlier_traffic: Vec<TrafficPoint>,
         download_bps: Option<u64>,
         upload_bps: Option<u64>,
         elapsed_secs: u64,

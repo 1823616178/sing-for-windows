@@ -738,8 +738,35 @@ class ClientController extends StateNotifier<ClientUiState> {
             final history = [
               for (final p in state.snapshot.trafficHistory)
                 if (p.timestampMs < ts && ts - p.timestampMs < 60000) p,
-              TrafficPoint(timestampMs: ts, downloadBps: dl, uploadBps: ul),
             ];
+            final earlier = event['earlier_traffic'];
+            if (earlier is List) {
+              for (final row in earlier.whereType<Map<String, dynamic>>()) {
+                final time = row['timestamp_ms'];
+                final down = row['download_bps'];
+                final up = row['upload_bps'];
+                if (time is! int ||
+                    down is! int ||
+                    up is! int ||
+                    down < 0 ||
+                    up < 0 ||
+                    time >= ts ||
+                    ts - time >= 60000 ||
+                    (history.isNotEmpty && time <= history.last.timestampMs)) {
+                  continue;
+                }
+                history.add(
+                  TrafficPoint(
+                    timestampMs: time,
+                    downloadBps: down,
+                    uploadBps: up,
+                  ),
+                );
+              }
+            }
+            history.add(
+              TrafficPoint(timestampMs: ts, downloadBps: dl, uploadBps: ul),
+            );
             final trimmed = history.length > 60
                 ? history.sublist(history.length - 60)
                 : history;

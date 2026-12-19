@@ -35,6 +35,37 @@ pub enum LoginStep {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum AccountBlock {
+    Quota,
+    Expired,
+    Disabled,
+    Retiring,
+    Retired,
+}
+
+impl AccountBlock {
+    fn parse(reason: Option<&str>) -> Option<Self> {
+        match reason? {
+            "quota" => Some(Self::Quota),
+            "expired" => Some(Self::Expired),
+            "disabled" => Some(Self::Disabled),
+            "retiring" => Some(Self::Retiring),
+            "retired" => Some(Self::Retired),
+            _ => None,
+        }
+    }
+
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::Quota => "本期流量已用完，请恢复额度后再连接",
+            Self::Expired => "账号已到期，请续费后再连接",
+            _ => "账号已停用或正在注销，请联系管理员",
+        }
+    }
+}
+
 // This object stays in Rust. Never include the session in a bridge response.
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Session {
@@ -43,7 +74,9 @@ pub(super) struct Session {
     access_token: String,
     expires_ts: i64,
     #[serde(default)]
-    pub(super) quota_blocked: bool,
+    quota_blocked: bool, // Retain compatibility with sessions written by older clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account_block: Option<AccountBlock>,
     #[serde(default)]
     server: Option<String>,
     #[serde(default)]
@@ -57,6 +90,11 @@ pub(super) enum Change {
 }
 
 impl Session {
+    pub(super) fn block(&self) -> Option<AccountBlock> {
+        self.account_block
+            .or(self.quota_blocked.then_some(AccountBlock::Quota))
+    }
+
     pub(in crate::service) fn valid(&self) -> bool {
         !self.access_token.is_empty() && self.expires_ts > Utc::now().timestamp()
     }
@@ -298,6 +336,7 @@ impl Portal<'_> {
             access_token: login.access_token,
             expires_ts: login.expires_ts,
             quota_blocked: false,
+            account_block: None,
             server: None,
             routing: None,
         })
@@ -490,11 +529,12 @@ impl AppService {
         Ok(session)
     }
 
-    pub(super) fn ensure_portal_login(&self, inner: &AppInner, id: &str) -> Result<(), AppError> {
-        if !self.login_for_profile(inner, id)?.valid() {
+    pub(super) fn ensure_portal_login(&self, inner: &AppInner, id: &str) -> Result<Session, AppError> {
+        let session = self.login_for_profile(inner, id)?;
+        if !session.valid() {
             return Err(expired());
         }
-        Ok(())
+        Ok(session)
     }
 
     pub async fn preview_portal_login(

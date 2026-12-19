@@ -235,6 +235,7 @@ impl AppService {
                         return Err(expired());
                     }
                     next.quota_blocked = current.quota_blocked;
+                    next.account_block = current.account_block;
                     self.store.write_portal_session(id, &next)?;
                     session = next;
                 }

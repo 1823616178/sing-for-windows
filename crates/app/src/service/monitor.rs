@@ -1,6 +1,35 @@
 use super::*;
 use std::time::Duration;
 
+// Merge a delayed poll once, without replaying its peaks as current speeds.
+fn append_traffic(history: &mut VecDeque<TrafficPoint>, point: TrafficPoint, now: i64) -> bool {
+    let stamp = point.timestamp_ms;
+    if !(-1000..60_000).contains(&now.saturating_sub(stamp)) {
+        return false;
+    }
+    if history
+        .back()
+        .is_some_and(|p| p.timestamp_ms > now.saturating_add(1000))
+    {
+        // A backward system time adjustment must not block the new stream.
+        history.clear();
+    }
+    while history
+        .front()
+        .is_some_and(|p| now.saturating_sub(p.timestamp_ms) >= 60_000)
+    {
+        history.pop_front();
+    }
+    if history.back().is_some_and(|p| p.timestamp_ms >= stamp) {
+        return false;
+    }
+    if history.len() >= MAX_TRAFFIC_POINTS {
+        history.pop_front();
+    }
+    history.push_back(point);
+    true
+}
+
 impl AppService {
     async fn finish_lost_session(&self, session_id: &str, error: AppError) {
         let mode = self
@@ -127,24 +156,21 @@ impl AppService {
                             let sample = status
                                 .download_bps
                                 .zip(status.upload_bps)
-                                .filter(|_| now.saturating_sub(observed) < 3000);
-                            let previous = inner.traffic_history.back().map(|p| p.timestamp_ms);
+                                .filter(|_| (-1000..3000).contains(&now.saturating_sub(observed)));
+                            let mut earlier_traffic = status.earlier_traffic;
+                            earlier_traffic.retain(|p| {
+                                (sample.is_none() || p.timestamp_ms < observed)
+                                    && append_traffic(&mut inner.traffic_history, p.clone(), now)
+                            });
                             if let Some((dl, ul)) = sample {
                                 inner.download_bps = Some(dl);
                                 inner.upload_bps = Some(ul);
-                                if previous != Some(observed) {
-                                    inner.traffic_history.retain(|p| {
-                                        p.timestamp_ms <= observed
-                                            && observed.saturating_sub(p.timestamp_ms) < 60_000
-                                    });
-                                    if inner.traffic_history.len() >= MAX_TRAFFIC_POINTS {
-                                        inner.traffic_history.pop_front();
-                                    }
-                                    inner.traffic_history.push_back(TrafficPoint {
-                                        timestamp_ms: observed,
-                                        download_bps: dl,
-                                        upload_bps: ul,
-                                    });
+                                let point = TrafficPoint {
+                                    timestamp_ms: observed,
+                                    download_bps: dl,
+                                    upload_bps: ul,
+                                };
+                                if append_traffic(&mut inner.traffic_history, point, now) {
                                     inner.seq += 1;
                                     tick_event = Some(AppEvent::TrafficTick {
                                         seq: inner.seq,
@@ -152,11 +178,13 @@ impl AppService {
                                         observed_at_ms: observed,
                                         download_bps: dl,
                                         upload_bps: ul,
+                                        earlier_traffic,
                                         elapsed_secs: status.elapsed_secs,
                                     });
                                 }
                             } else {
-                                phase_changed |= inner.download_bps.is_some();
+                                phase_changed |=
+                                    inner.download_bps.is_some() || !earlier_traffic.is_empty();
                                 inner.download_bps = None;
                                 inner.upload_bps = None;
                             }
@@ -188,7 +216,10 @@ impl AppService {
                     }
                 }
                 Err(error) if error.code == ErrorCode::IpcDisconnected => {
-                    self.push_log(LogLevel::Error, "后台助手通信意外中断，正在检查并还原网络设置");
+                    self.push_log(
+                        LogLevel::Error,
+                        "后台助手通信意外中断，正在检查并还原网络设置",
+                    );
                     self.finish_lost_session(&session_id, error).await;
                     break;
                 }
@@ -213,5 +244,32 @@ impl AppService {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod traffic_tests {
+    use super::*;
+
+    #[test]
+    fn delayed_points_keep_order_and_expire_by_time() {
+        let mut history = VecDeque::new();
+        let sample = |timestamp_ms| TrafficPoint {
+            timestamp_ms,
+            download_bps: 4096,
+            upload_bps: 128,
+        };
+        for n in 0..70 {
+            assert!(append_traffic(&mut history, sample(1000 + n * 500), 36000));
+        }
+        assert_eq!(history.len(), MAX_TRAFFIC_POINTS);
+        assert!(!append_traffic(&mut history, sample(35500), 36000));
+        assert!(!append_traffic(&mut history, sample(34500), 36000));
+        assert!(!append_traffic(&mut history, sample(50000), 36000));
+        assert!(append_traffic(&mut history, sample(95000), 95000));
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].timestamp_ms, 35500);
+        assert!(append_traffic(&mut history, sample(2000), 2000));
+        assert_eq!(history.len(), 1);
     }
 }

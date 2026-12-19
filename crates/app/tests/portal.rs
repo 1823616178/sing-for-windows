@@ -375,6 +375,54 @@ async fn quota_stops_only_on_explicit_denial_and_survives_restart_until_restored
 }
 
 #[tokio::test]
+async fn account_restrictions_survive_incomplete_recovery_and_signed_out_profiles_cannot_connect() {
+    let mut denied: serde_json::Value = serde_json::from_str(&account_reply()).unwrap();
+    denied["effective_reason"] = json!("expired");
+    let (base, task) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (CONFIG, 200, VALID.into()),
+        (ME, 200, denied.to_string()),
+        (ME, 200, account_reply()),
+        (NODES, 200, json!({"items":[]}).to_string()),
+        (ME, 200, account_reply()),
+        (
+            NODES,
+            200,
+            json!({"config_blocked_reason":"disabled","items":[]}).to_string(),
+        ),
+        (ME, 503, "{}".into()),
+        (ME, 401, "{}".into()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let preview = svc
+        .preview_portal_login(base, "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    let staged = svc
+        .stage_rules(preview.preview_id, preview.raw_sha256, false)
+        .await
+        .unwrap();
+    let id = svc
+        .commit_profile(staged.staged_id, "Portal".into(), None, true)
+        .unwrap()
+        .id;
+    for reason in ["到期", "到期", "停用", "停用"] {
+        let err = svc.connect(id.clone(), 1).await.unwrap_err();
+        assert!(err.user_message.contains(reason), "{}", err.user_message);
+        assert!(svc.get_snapshot().session_id.is_none());
+    }
+    assert!(svc.connect(id.clone(), 1).await.is_err());
+    assert!(svc.get_snapshot().portal_profile_id.is_none());
+    assert!(svc.connect(id, 1).await.is_err());
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn renewal_devices_traffic_and_logout_survive_restart() {
     const DEVICES: &str = "GET /api/v1/portal/devices HTTP/1.1";
     let other = json!({"id":"other","current":false,"name":"Other","last":123,"expires":999});
