@@ -121,11 +121,9 @@ async fn mock(script: Vec<(&'static str, u16, String)>) -> (String, JoinHandle<(
                 assert_eq!(posted["password"], " test ");
                 assert_eq!(posted["auth_mode"], "bearer");
                 assert!(!posted["device_name"].as_str().unwrap().is_empty());
-            } else if expected.contains("/invitation ") {
-                assert!(auth.is_none());
-                assert!(bytes.is_empty());
-                assert_eq!(cache_control.as_deref(), Some("no-store"));
-            } else if expected.contains("/announcements/public ") {
+            } else if expected.contains("/invitation ")
+                || expected.contains("/announcements/public ")
+            {
                 assert!(auth.is_none());
                 assert!(bytes.is_empty());
                 assert_eq!(cache_control.as_deref(), Some("no-store"));
