@@ -150,7 +150,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
         if (_connecting) return;
         setState(() => _connecting = true);
         try {
-          await confirmConnection(context, ctrl, profile);
+          await ctrl.connectActive();
         } finally {
           if (mounted) setState(() => _connecting = false);
         }

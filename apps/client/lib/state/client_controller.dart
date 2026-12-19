@@ -22,13 +22,16 @@ typedef ModeRestore = ({
   LocalProxyRoutingMode routing,
 });
 
-bool _canStartMode(AppSnapshot snap, ModeRestore previous) =>
+bool _canStartSession(AppSnapshot snap) =>
     (snap.phase == ConnectionPhase.disconnected ||
         snap.phase == ConnectionPhase.failed) &&
     !snap.cleanupRequired &&
     snap.sessionId == null &&
     snap.operationId == null &&
-    snap.recoveryItems.isEmpty &&
+    snap.recoveryItems.isEmpty;
+
+bool _canStartMode(AppSnapshot snap, ModeRestore previous) =>
+    _canStartSession(snap) &&
     snap.savedProfile?.id == previous.profileId &&
     snap.savedProfile?.revision == previous.revision;
 
@@ -1213,8 +1216,8 @@ class ClientController extends StateNotifier<ClientUiState> {
   ), () => _connectActive(restoreOnFailure: restoreOnFailure));
 
   Future<void> _connectActive({ModeRestore? restoreOnFailure}) async {
+    if (_stopping || !_canStartSession(state.snapshot)) return;
     _cancelConfigApply();
-    if (_stopping) return;
     dismissModeRestore();
     cancelReconnect();
     final profile = state.snapshot.activeProfile;

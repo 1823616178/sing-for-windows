@@ -29,3 +29,5 @@ Type: files; Name: "{app}\chengliu.setup"
 [Icons]
 Name: "{autoprograms}\澄流 (Setup)"; Filename: "{app}\chengliu.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\澄流 (Setup)"; Filename: "{app}\chengliu.exe"; WorkingDir: "{app}"
+[Run]
+Filename: "{app}\chengliu.exe"; WorkingDir: "{app}"; Description: "安装完成后启动澄流"; Flags: postinstall nowait skipifsilent runasoriginaluser

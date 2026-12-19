@@ -1,4 +1,7 @@
 import 'fake_client_backend.dart';
+import 'package:chengliu/desktop/desktop_host.dart';
+import 'package:chengliu/widgets/import_dialogs.dart';
+import 'package:tray_manager/tray_manager.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:chengliu/main.dart';
 import 'package:chengliu/widgets/cap_cat.dart';
@@ -223,9 +226,46 @@ void main() {
     });
   }
 
-  testWidgets('TUN fallback only changes preferences after local consent', (
-    tester,
-  ) async {
+  testWidgets('One click connects TUN without an app dialog', (tester) async {
+    tester.view.physicalSize = const Size(1080, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final backend = FakeClientBackend(
+      initial: FakeClientBackend.createSampleConnectedSnapshot(
+        phase: ConnectionPhase.disconnected,
+        preferences: const UserPreferences(proxyMode: ProxyMode.tun),
+      ),
+    );
+    await tester.pumpWidget(_buildTestApp(backend));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('连接').first);
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(backend.connectCount, 1);
+    expect((await backend.getSnapshot()).activeProxyMode, ProxyMode.tun);
+  });
+
+  testWidgets('Tray connects without opening a window', (tester) async {
+    final backend = FakeClientBackend(
+      initial: FakeClientBackend.createSampleConnectedSnapshot(
+        phase: ConnectionPhase.disconnected,
+      ),
+    );
+    final ctrl = ClientController(backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    final host = DesktopHost(
+      controller: ctrl,
+      navigatorKey: GlobalKey<NavigatorState>(),
+    );
+    host.onTrayMenuItemClick(MenuItem(key: 'toggle_power', label: '连接'));
+    await tester.pump();
+    expect(backend.connectCount, 1);
+    expect(ctrl.currentSnapshot.phase, ConnectionPhase.connected);
+  });
+
+  testWidgets('TUN reconnect fallback requires local consent', (tester) async {
     tester.view.physicalSize = const Size(1080, 740);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -239,7 +279,16 @@ void main() {
     await tester.pumpWidget(_buildTestApp(backend));
     await tester.pumpAndSettle();
     for (final consent in [false, true]) {
-      await tester.tap(find.text('连接').first);
+      final context = tester.element(find.text('连接').first);
+      final ctrl = ProviderScope.containerOf(
+        context,
+        listen: false,
+      ).read(clientControllerProvider.notifier);
+      final result = confirmConnection(
+        context,
+        ctrl,
+        ctrl.currentSnapshot.activeProfile!,
+      );
       await tester.pumpAndSettle();
       expect(find.textContaining('chengliu-helper.exe'), findsOneWidget);
       expect(find.text('授权并连接'), findsOneWidget);
@@ -248,6 +297,7 @@ void main() {
       expect(find.text('准备启动本地代理'), findsOneWidget);
       await tester.tap(find.text(consent ? '启动本地代理' : '取消'));
       await tester.pumpAndSettle();
+      await result;
       expect(backend.connectCount, consent ? 1 : 0);
       expect(
         (await backend.getSnapshot()).preferences.proxyMode,
@@ -800,25 +850,18 @@ void main() {
       await tester.pumpAndSettle();
       expect((await backend.getSnapshot()).preferences.localProxyPort, 7890);
 
-      // Switch back to LocalProxy disconnected & verify LocalProxy connect dialog
+      // Connect directly with the saved local proxy port.
       await tester.tap(find.byTooltip('概览'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('断开连接'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('本地代理'));
       await tester.pumpAndSettle();
+      final before = backend.connectCount;
       await tester.tap(find.text('连接'));
       await tester.pumpAndSettle();
-      expect(find.text('准备启动本地代理'), findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.byType(Dialog),
-          matching: find.textContaining('127.0.0.1:7890'),
-        ),
-        findsAtLeastNWidgets(1),
-      );
-      await tester.tap(find.text('启动本地代理'));
-      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      expect(backend.connectCount, before + 1);
       expect(find.text('已连接'), findsOneWidget);
       expect(find.text('127.0.0.1:7890'), findsOneWidget);
     },

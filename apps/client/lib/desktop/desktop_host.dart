@@ -398,11 +398,10 @@ class DesktopHost with WindowListener, TrayListener {
       final snap = controller.currentSnapshot;
       if (snap.phase.isConnectedOrDegraded) {
         await controller.disconnectActive();
-      } else {
-        final p = snap.activeProfile;
-        if (p != null) {
-          await _withWindow((ctx) => confirmConnection(ctx, controller, p));
-        }
+      } else if (!_confirming &&
+          snap.core.verified &&
+          snap.activeProfile?.checkPassed == true) {
+        await controller.connectActive();
       }
     } else if (key == 'mode:local_rule' || key == 'mode:local_global') {
       final targetRouting = key == 'mode:local_global'
