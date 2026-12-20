@@ -1,7 +1,26 @@
 use super::*;
 use crate::win_net::loopback_listener_pid;
-use chengliu_contract::{ReadinessReport, ReadinessStep};
+use chengliu_contract::{ReadinessReport, ReadinessStep, SlowStartupTask};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+// The kernel may be configuring Windows routes before opening its control port.
+// Allow one bounded extension only with evidence of a live, session-owned adapter.
+fn slow_tun_grace(
+    limit: Duration,
+    mode: ProxyMode,
+    step: ReadinessStep,
+    task: Option<SlowStartupTask>,
+    active_adapter: impl FnOnce() -> Option<u64>,
+) -> Option<(Duration, u64)> {
+    if limit != STARTUP_READINESS_TIMEOUT
+        || mode != ProxyMode::Tun
+        || step != ReadinessStep::ControlPort
+        || task != Some(SlowStartupTask::TunInterface)
+    {
+        return None;
+    }
+    Some((limit + Duration::from_secs(15), active_adapter()?))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TunExpectConfig {
@@ -675,7 +694,7 @@ impl HelperController {
                 }
             };
             let started = Instant::now();
-            let deadline = started + STARTUP_READINESS_TIMEOUT;
+            let mut limit = STARTUP_READINESS_TIMEOUT;
             let elapsed_ms = || started.elapsed().as_millis() as u64;
             let mut report = ReadinessReport {
                 step: ReadinessStep::ControlPort,
@@ -694,16 +713,43 @@ impl HelperController {
             };
             let mut port_verified = false;
             let mut api_snapshot = None;
-            let mut tun_luid = None;
+            let mut expect = TunReadinessExpectation {
+                expected_name: ledger.adapter_name.clone(),
+                expected_luid: None,
+                expect_auto_route: tun_cfg.expect_auto_route,
+                expect_ipv4: tun_cfg.expect_ipv4,
+                expect_ipv6: tun_cfg.expect_ipv6,
+                custom_routes: tun_cfg.custom_routes,
+                expected_dns: tun_cfg.expected_dns_ips.clone(),
+            };
             let mut tun_ready_confirmed = false;
             let observed_tun_dns = tun_cfg.expected_dns_ips.clone();
             let mut mixed_port_verified = proxy_mode != ProxyMode::LocalProxy;
             let mut confirmed_routing_mode: Option<LocalProxyRoutingMode> = None;
             let mut port_conflict = false;
 
-            while Instant::now() < deadline {
-                if !process.is_alive() {
-                    break;
+            while process.is_alive() {
+                if started.elapsed() >= limit {
+                    if test_no_tun {
+                        break;
+                    }
+                    let Some((extended, luid)) = slow_tun_grace(
+                        limit,
+                        proxy_mode,
+                        report.step,
+                        process.slow_startup_task(),
+                        || {
+                            let tun = check_tun_ready(&expect, &baseline).ok()?;
+                            tun.adapter_luid
+                                .filter(|_| tun.adapter_present && tun.adapter_up)
+                        },
+                    ) else {
+                        break;
+                    };
+                    limit = extended;
+                    expect.expected_luid = Some(luid);
+                    // Probe again under the same PID, authenticated API and network checks.
+                    continue;
                 }
                 report.attempts += 1;
                 if !port_verified {
@@ -751,21 +797,12 @@ impl HelperController {
                                 tun_ready_confirmed = true;
                                 break;
                             }
-                            let expect = TunReadinessExpectation {
-                                expected_name: ledger.adapter_name.clone(),
-                                expected_luid: tun_luid,
-                                expect_auto_route: tun_cfg.expect_auto_route,
-                                expect_ipv4: tun_cfg.expect_ipv4,
-                                expect_ipv6: tun_cfg.expect_ipv6,
-                                custom_routes: tun_cfg.custom_routes,
-                                expected_dns: tun_cfg.expected_dns_ips.clone(),
-                            };
                             match check_tun_ready(&expect, &baseline) {
                                 Err(_) => report.step = ReadinessStep::NetworkQuery,
                                 Ok(tun) => {
                                     // Pin subsequent polls and rollback checks to this LUID.
                                     if let Some(luid) = tun.adapter_luid {
-                                        tun_luid = Some(luid);
+                                        expect.expected_luid = Some(luid);
                                     }
                                     if !tun.adapter_present {
                                         report.step = ReadinessStep::AdapterMissing;
@@ -820,6 +857,7 @@ impl HelperController {
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
 
+            let tun_luid = expect.expected_luid;
             let ready = process.is_alive()
                 && port_verified
                 && api_snapshot.is_some()
@@ -910,15 +948,7 @@ impl HelperController {
                     adapter_luid: tun_luid,
                     tun_dns_servers: observed_tun_dns,
                     test_no_tun,
-                    tun_readiness: TunReadinessExpectation {
-                        expected_name: final_adapter_name.clone(),
-                        expected_luid: tun_luid,
-                        expect_auto_route: tun_cfg.expect_auto_route,
-                        expect_ipv4: tun_cfg.expect_ipv4,
-                        expect_ipv6: tun_cfg.expect_ipv6,
-                        custom_routes: tun_cfg.custom_routes,
-                        expected_dns: tun_cfg.expected_dns_ips.clone(),
-                    },
+                    tun_readiness: expect,
                     tun_checked: Instant::now(),
                     tun_network_healthy: true,
                     session_dir,
@@ -969,6 +999,8 @@ impl HelperController {
             } else {
                 let msg = if report.exited {
                     "代理核心启动中途意外退出，请查看故障记录了解原因"
+                } else if !port_verified && limit > STARTUP_READINESS_TIMEOUT {
+                    "TUN 网卡已启用，但等待控制端口超时，已停止本次连接，请稍后重试"
                 } else if !port_verified {
                     "代理核心未能正常启动，连接已停止，请查看故障记录"
                 } else if api_snapshot.is_none() {
@@ -1063,6 +1095,27 @@ fn generate_random_secret_hex() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_tun_interface_gets_one_bounded_grace_period() {
+        let slow = Some(SlowStartupTask::TunInterface);
+        let extend =
+            |limit, mode, step, task, adapter| slow_tun_grace(limit, mode, step, task, || adapter);
+        let base = STARTUP_READINESS_TIMEOUT;
+        let port = ReadinessStep::ControlPort;
+        let tun = ProxyMode::Tun;
+        let active = Some(42);
+        let (limit, luid) = extend(base, tun, port, slow, active).unwrap();
+        assert_eq!(limit, Duration::from_secs(35));
+        assert_eq!(luid, 42);
+        assert!(extend(limit, tun, port, slow, active).is_none());
+        assert!(extend(base, tun, port, slow, None).is_none());
+        assert!(extend(base, tun, port, None, active).is_none());
+        assert!(extend(base, ProxyMode::LocalProxy, port, slow, active).is_none());
+        assert!(extend(base, tun, ReadinessStep::PortLookup, slow, active).is_none());
+        assert!(extend(base, tun, ReadinessStep::DnsMissing, slow, active).is_none());
+        assert!(extend(base, tun, port, Some(SlowStartupTask::ClashServer), active).is_none());
+    }
 
     #[test]
     fn respects_explicit_dns_and_only_uses_first_address_in_each_family() {

@@ -223,7 +223,12 @@ fn describe_failure(failure: &StartupFailure) -> String {
             msg.push('。');
         }
         if let Some(code) = r.exit_code {
-            let _ = write!(msg, "\n内核退出码：{}。", format_exit_code(code));
+            let label = if r.exited {
+                "内核退出码"
+            } else {
+                "启动回滚后的退出码"
+            };
+            let _ = write!(msg, "\n{label}：{}。", format_exit_code(code));
         }
         if !r.error_kinds.is_empty() {
             let labels: Vec<&str> = r
@@ -591,6 +596,10 @@ mod tests {
         failure.report.as_mut().unwrap().step = ReadinessStep::DnsMissing;
         let msg = describe_failure(&failure);
         assert!(msg.contains("隧道 DNS"));
+        failure.report.as_mut().unwrap().exit_code = Some(1);
+        let msg = describe_failure(&failure);
+        assert!(msg.contains("启动回滚后的退出码"));
+        assert!(!msg.contains("内核提前退出"));
         let r = failure.report.as_mut().unwrap();
         r.step = ReadinessStep::Version(ProbeIssue::Timeout);
         r.api_ready_ms = None;
