@@ -31,7 +31,9 @@ use std::time::{Duration, Instant};
 
 const STARTUP_READINESS_TIMEOUT: Duration = Duration::from_secs(20);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
-const NETWORK_TEARDOWN_WAIT: Duration = Duration::from_secs(5);
+const NETWORK_TEARDOWN_WAIT: Duration = Duration::from_secs(8);
+const TUN_POST_TEARDOWN_SETTLE: Duration = Duration::from_millis(600);
+const TUN_BASELINE_CLEAR_WAIT: Duration = Duration::from_secs(2);
 const LOG_DRAIN_WAIT: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

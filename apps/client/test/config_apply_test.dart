@@ -10,13 +10,18 @@ class ConfigBackend extends FakeClientBackend {
   final events = StreamController<Map<String, dynamic>>.broadcast(sync: true);
   var prefs = const UserPreferences();
   var activeIpRouting = const IpRouting();
-  int seq = 0, saved = 1, running = 1, stops = 0, rollbacks = 0;
+  int seq = 0, saved = 1, running = 1, stops = 0, rollbacks = 0, rechecks = 0;
   int port = defaultLocalProxyPort;
   bool bypass = true, service = false, cleanup = false, valid = true;
+  bool recoveryClears = true;
   String phase = 'connected';
+  String? disconnectPhase;
   String sid = 'original';
+  Map<String, dynamic>? lastError;
   final starts = <int>[];
   final outcomes = <String>[];
+  final outcomeErrors = <Map<String, dynamic>?>[];
+  final connectThrows = <Object?>[];
 
   Map<String, dynamic> profile(int revision) => {
     'id': 'id',
@@ -33,6 +38,17 @@ class ConfigBackend extends FakeClientBackend {
     'phase': phase,
     'core': {'verified': true},
     'cleanup_required': cleanup,
+    if (phase == 'recovery_pending')
+      'recovery_items': [
+        {
+          'category': 'adapter',
+          'identifier': 'ChengliuTun',
+          'description': '网卡正在释放',
+          'owned_by_session': true,
+          'modified_externally': false,
+        },
+      ],
+    if (lastError != null) 'last_error': lastError,
     'capabilities': {'tun_service_installed': service},
     'preferences': prefs.toJson(),
     'active_profile_id': 'id',
@@ -71,7 +87,20 @@ class ConfigBackend extends FakeClientBackend {
   Future<AppSnapshot> disconnect({String? sessionId}) async {
     assert(sessionId == sid);
     stops++;
-    phase = 'disconnected';
+    phase = disconnectPhase ?? 'disconnected';
+    disconnectPhase = null;
+    lastError = null;
+    emit();
+    return getSnapshot();
+  }
+
+  @override
+  Future<AppSnapshot> recheckRecovery() async {
+    rechecks++;
+    if (recoveryClears && phase == 'recovery_pending') {
+      phase = 'disconnected';
+      lastError = null;
+    }
     emit();
     return getSnapshot();
   }
@@ -81,13 +110,19 @@ class ConfigBackend extends FakeClientBackend {
     assert(profileId == 'id');
     assert(expectedRevision == saved);
     starts.add(expectedRevision);
+    if (connectThrows.isNotEmpty) {
+      final err = connectThrows.removeAt(0);
+      if (err != null) throw err;
+    }
     phase = outcomes.isEmpty ? 'connected' : outcomes.removeAt(0);
+    lastError = outcomeErrors.isEmpty ? null : outcomeErrors.removeAt(0);
     if (phase == 'connected') {
       running = saved;
       port = prefs.localProxyPort;
       bypass = prefs.bypassLocalAddresses;
       activeIpRouting = prefs.ipRouting;
       sid = 'session-${starts.length}';
+      lastError = null;
     }
     emit();
     return 'op';
@@ -343,6 +378,163 @@ void main() {
       await ctrl.toggleHighContrast();
       await tester.pump(debounce);
       expect(backend.stops, 0);
+    },
+  );
+
+  const retryableTunError = {
+    'code': 'readiness_timeout',
+    'stage': 'readiness',
+    'retryable': true,
+    'user_message': '全局网卡（TUN）或系统路由未能生效，已自动停止本次连接',
+  };
+  const retryableIpcError = {
+    'code': 'ipc_disconnected',
+    'stage': 'control_api',
+    'retryable': true,
+    'user_message': '与后台助手通信断开或超时，请稍后重试',
+  };
+
+  configTest(
+    'TUN retryable failure retries new config once and succeeds without rollback',
+    (tester) async {
+      backend
+        ..service = true
+        ..prefs = const UserPreferences(proxyMode: ProxyMode.tun)
+        ..outcomes.addAll(['failed', 'connected'])
+        ..outcomeErrors.addAll([retryableTunError, null]);
+      await ctrl.initialize();
+      backend
+        ..saved = 2
+        ..emit();
+      await tester.pump(debounce);
+      expect(backend.starts, [2]);
+      await tester.pump(const Duration(milliseconds: 1300));
+      expect(backend.starts, [2, 2]);
+      expect(backend.rollbacks, 0);
+      expect(ctrl.currentSnapshot.phase, ConnectionPhase.connected);
+      expect(ctrl.currentSnapshot.activeProfile?.revision, 2);
+    },
+  );
+
+  configTest(
+    'TUN persistent retryable failure retries target once then rolls back and retries restore once',
+    (tester) async {
+      backend
+        ..service = true
+        ..prefs = const UserPreferences(proxyMode: ProxyMode.tun)
+        ..outcomes.addAll(['failed', 'failed', 'failed', 'connected'])
+        ..outcomeErrors.addAll([
+          retryableTunError,
+          retryableTunError,
+          retryableIpcError,
+          null,
+        ]);
+      await ctrl.initialize();
+      backend
+        ..saved = 2
+        ..emit();
+      await tester.pump(debounce);
+      expect(backend.starts, [2]);
+      await tester.pump(const Duration(milliseconds: 1300));
+      expect(backend.starts, [2, 2, 1]);
+      expect(backend.rollbacks, 1);
+      await tester.pump(const Duration(milliseconds: 1300));
+      expect(backend.starts, [2, 2, 1, 1]);
+      expect(ctrl.currentSnapshot.phase, ConnectionPhase.connected);
+      expect(ctrl.currentSnapshot.activeProfile?.revision, 1);
+    },
+  );
+
+  configTest(
+    'TUN transient recovery_pending after disconnect auto-rechecks and connects',
+    (tester) async {
+      backend
+        ..service = true
+        ..prefs = const UserPreferences(proxyMode: ProxyMode.tun)
+        ..disconnectPhase = 'recovery_pending';
+      await ctrl.initialize();
+      backend
+        ..saved = 2
+        ..emit();
+      await tester.pump(debounce);
+      expect(backend.starts, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1300));
+      expect(backend.rechecks, 1);
+      expect(backend.starts, [2]);
+      expect(ctrl.currentSnapshot.phase, ConnectionPhase.connected);
+      expect(ctrl.currentSnapshot.activeProfile?.revision, 2);
+    },
+  );
+
+  configTest(
+    'TUN transient recovery_pending after failed start auto-rechecks and retries once',
+    (tester) async {
+      backend
+        ..service = true
+        ..prefs = const UserPreferences(proxyMode: ProxyMode.tun)
+        ..outcomes.addAll(['recovery_pending', 'connected'])
+        ..outcomeErrors.addAll([null, null]);
+      await ctrl.initialize();
+      backend
+        ..saved = 2
+        ..emit();
+      await tester.pump(debounce);
+      expect(backend.starts, [2]);
+      await tester.pump(const Duration(milliseconds: 1300));
+      expect(backend.rechecks, 1);
+      expect(backend.starts, [2, 2]);
+      expect(backend.rollbacks, 0);
+      expect(ctrl.currentSnapshot.phase, ConnectionPhase.connected);
+      expect(ctrl.currentSnapshot.activeProfile?.revision, 2);
+    },
+  );
+
+  configTest(
+    'TUN synchronous busy error from connect() retries once and succeeds',
+    (tester) async {
+      backend
+        ..service = true
+        ..prefs = const UserPreferences(proxyMode: ProxyMode.tun)
+        ..connectThrows.addAll([
+          const ClientError(
+            code: 'busy',
+            stage: 'recovery',
+            retryable: true,
+            userMessage: '另一个助手正在使用会话目录',
+          ),
+          null,
+        ]);
+      await ctrl.initialize();
+      backend
+        ..saved = 2
+        ..emit();
+      await tester.pump(debounce);
+      expect(backend.starts, [2]);
+      await tester.pump(const Duration(milliseconds: 1300));
+      expect(backend.starts, [2, 2]);
+      expect(backend.rollbacks, 0);
+      expect(ctrl.currentSnapshot.phase, ConnectionPhase.connected);
+      expect(ctrl.currentSnapshot.activeProfile?.revision, 2);
+    },
+  );
+
+  configTest(
+    'TUN without service never silently retries UAC after retryable failure',
+    (tester) async {
+      backend
+        ..service = false
+        ..prefs = const UserPreferences(proxyMode: ProxyMode.tun)
+        ..outcomes.add('failed')
+        ..outcomeErrors.add(retryableTunError);
+      await ctrl.initialize();
+      backend
+        ..saved = 2
+        ..emit();
+      await ctrl.applyPendingConfig();
+      await tester.pump(const Duration(seconds: 4));
+      expect(backend.starts, [2]);
+      expect(backend.rollbacks, 1);
+      expect(ctrl.currentSnapshot.savedProfile?.revision, 1);
     },
   );
 }

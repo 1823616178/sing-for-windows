@@ -397,7 +397,18 @@ impl Portal<'_> {
 
 impl AppService {
     pub(in crate::service) async fn check_portal_quota(&self, id: &str) -> Result<(), AppError> {
-        let _guard = self.portal_quota.lock().await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        // Bound the mutex wait so an in-flight overview/readiness request interrupted
+        // by TUN teardown cannot stall connect() for 15–30s. The last confirmed denial
+        // is still enforced under `self.inner` before launching the kernel.
+        let Ok(_guard) = tokio::time::timeout(
+            std::time::Duration::from_millis(800),
+            self.portal_quota.lock(),
+        )
+        .await
+        else {
+            return Ok(());
+        };
         let (portal, session, _) = self.portal_context(id).await?;
         // A transient failure is not a quota decision. The last confirmed
         // denial is checked again under the lifecycle lock before starting.
@@ -415,8 +426,7 @@ impl AppService {
             }
             Ok(None)
         };
-        if let Ok(Ok(block)) = tokio::time::timeout(std::time::Duration::from_secs(3), check).await
-        {
+        if let Ok(Ok(block)) = tokio::time::timeout_at(deadline, check).await {
             portal.apply_block(&session, block).await?;
         }
         Ok(())

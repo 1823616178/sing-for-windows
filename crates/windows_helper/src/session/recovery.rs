@@ -108,7 +108,13 @@ impl HelperController {
                     modified_externally: false,
                 }]
             });
+            let tun_clean = tun_res.is_empty();
             residual_items.append(&mut tun_res);
+            // Allow Windows NDIS/Wintun PnP teardown to settle briefly before a
+            // rapid rule-switch reconnect reopens the same TUN adapter name.
+            if tun_clean {
+                std::thread::sleep(TUN_POST_TEARDOWN_SETTLE);
+            }
         }
 
         if sess.session_dir.try_exists().unwrap_or(true) {
@@ -169,7 +175,8 @@ impl HelperController {
                             ErrorCode::Busy,
                             ErrorStage::Recovery,
                             "另一个助手正在使用会话目录或目录不可写",
-                        ));
+                        )
+                        .retryable(true));
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }

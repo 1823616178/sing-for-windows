@@ -2142,3 +2142,101 @@ async fn dns_whitelist_uses_bearer_identity_and_rejects_stale_writes() {
     assert!(svc.get_snapshot().portal_profile_id.is_none());
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn connect_does_not_stall_behind_slow_portal_overview() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (me_reached_tx, me_reached_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let setup = [
+            (CHECK, STATUS.to_owned()),
+            (LOGIN, login_reply()),
+            (ME, account_reply()),
+            (NODES, node_reply()),
+            (CONFIG, VALID.to_owned()),
+        ];
+        for (expected, body) in setup {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(socket);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert_eq!(line.trim(), expected);
+            let mut size = 0usize;
+            loop {
+                line.clear();
+                stream.read_line(&mut line).await.unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        size = v.trim().parse().unwrap();
+                    }
+                }
+            }
+            let mut req_body = vec![0; size];
+            stream.read_exact(&mut req_body).await.unwrap();
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+        // Hold the overview /me request open (simulating a TCP stall across TUN teardown).
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(socket);
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim(), ME);
+        loop {
+            line.clear();
+            stream.read_line(&mut line).await.unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+        }
+        let _ = me_reached_tx.send(());
+        let _ = release_rx.await;
+        let body = account_reply();
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(reply.as_bytes()).await;
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let preview = svc
+        .preview_portal_login(base, "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    let staged = svc
+        .stage_rules(preview.preview_id, preview.raw_sha256, false)
+        .await
+        .unwrap();
+    let id = svc
+        .commit_profile(staged.staged_id, "Portal".into(), None, true)
+        .unwrap()
+        .id;
+
+    let svc_bg = Arc::clone(&svc);
+    let id_bg = id.clone();
+    let overview_task = tokio::spawn(async move { svc_bg.portal_overview(&id_bg).await });
+    me_reached_rx.await.unwrap();
+
+    // connect() must bound its wait on portal_quota and proceed instead of hanging for 15–30s.
+    let started = std::time::Instant::now();
+    svc.connect(id, 1).await.unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "connect() stalled behind slow portal_overview for {:?}",
+        started.elapsed()
+    );
+    svc.disconnect(None).await.unwrap();
+    let _ = release_tx.send(());
+    overview_task.abort();
+    server.abort();
+}

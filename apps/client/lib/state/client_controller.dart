@@ -176,7 +176,11 @@ class ClientController extends StateNotifier<ClientUiState> {
   bool _switchingMode = false;
   ModeRestore? _pendingSwitch;
 
+  static const Duration _configRetryDelay = Duration(milliseconds: 1200);
+
   Timer? _configTimer;
+  Timer? _configRetryTimer;
+  Completer<void>? _configWait;
   int _configEpoch = 0;
   bool _applyingConfig = false;
   Completer<void>? _startupSettled;
@@ -184,13 +188,87 @@ class ClientController extends StateNotifier<ClientUiState> {
   void _cancelConfigApply() {
     _configTimer?.cancel();
     _configTimer = null;
+    _configRetryTimer?.cancel();
+    _configRetryTimer = null;
+    _completeConfigWait();
     _configEpoch++;
     _settleStart();
+  }
+
+  void _completeConfigWait() {
+    if (_configWait != null && !_configWait!.isCompleted) {
+      _configWait!.complete();
+    }
+    _configWait = null;
   }
 
   void _settleStart() {
     _startupSettled?.complete();
     _startupSettled = null;
+  }
+
+  Future<bool> _waitConfigApply(int epoch, Duration delay) async {
+    if (!mounted || _stopping || epoch != _configEpoch) return false;
+    _configRetryTimer?.cancel();
+    _completeConfigWait();
+    final waiter = _configWait = Completer<void>();
+    _configRetryTimer = Timer(delay, () {
+      _configRetryTimer = null;
+      _completeConfigWait();
+    });
+    await waiter.future;
+    return mounted && !_stopping && epoch == _configEpoch;
+  }
+
+  bool _isRetryableError(ClientError? err) {
+    if (err == null) return false;
+    if (err.code == 'operation_cancelled' || err.code == 'elevation_denied') {
+      return false;
+    }
+    return err.retryable ||
+        const {
+          'readiness_timeout',
+          'ipc_disconnected',
+          'busy',
+          'kernel_exited',
+          'port_conflict',
+          'elevation_failed',
+        }.contains(err.code);
+  }
+
+  Future<bool> _recoverTransientPending(int epoch) async {
+    if (!mounted ||
+        _stopping ||
+        epoch != _configEpoch ||
+        state.snapshot.phase != ConnectionPhase.recoveryPending ||
+        state.snapshot.cleanupRequired ||
+        state.snapshot.needsTunConsent) {
+      return false;
+    }
+    if (!await _waitConfigApply(epoch, _configRetryDelay)) return false;
+    if (state.snapshot.phase != ConnectionPhase.recoveryPending ||
+        state.snapshot.cleanupRequired ||
+        state.snapshot.needsTunConsent) {
+      return state.snapshot.phase == ConnectionPhase.disconnected &&
+          state.snapshot.recoveryItems.isEmpty &&
+          !state.snapshot.cleanupRequired;
+    }
+    try {
+      final recovered = await _backend.recheckRecovery();
+      if (!mounted || _stopping || epoch != _configEpoch) return false;
+      _acceptSnapshot(recovered);
+    } catch (_) {
+      if (!mounted || _stopping || epoch != _configEpoch) return false;
+      try {
+        _acceptSnapshot(await _backend.getSnapshot());
+      } catch (_) {}
+    }
+    return mounted &&
+        !_stopping &&
+        epoch == _configEpoch &&
+        state.snapshot.phase == ConnectionPhase.disconnected &&
+        state.snapshot.recoveryItems.isEmpty &&
+        !state.snapshot.cleanupRequired;
   }
 
   bool _canApply(AppSnapshot snap) {
@@ -232,17 +310,33 @@ class ClientController extends StateNotifier<ClientUiState> {
 
   // connect() returns an operation ID before the helper has finished starting.
   // A failure is final only after the network cleanup snapshot has arrived.
-  Future<void> _startAndWait(int epoch, ProfileSummary target) async {
+  Future<({bool connected, ClientError? error})> _attemptStart(
+    int epoch,
+    ProfileSummary target,
+  ) async {
+    ClientError? thrown;
     try {
       await _submitStart(target);
+    } on ClientError catch (e) {
+      thrown = e;
+      if (!mounted || epoch != _configEpoch) {
+        return (connected: false, error: e);
+      }
+      _acceptSnapshot(await _backend.getSnapshot());
     } catch (_) {
-      if (!mounted || epoch != _configEpoch) return;
+      if (!mounted || epoch != _configEpoch) {
+        return (connected: false, error: null);
+      }
       _acceptSnapshot(await _backend.getSnapshot());
       if (state.snapshot.phase != ConnectionPhase.failed) rethrow;
     }
-    if (!mounted || epoch != _configEpoch) return;
+    if (!mounted || epoch != _configEpoch) {
+      return (connected: false, error: thrown);
+    }
     _acceptSnapshot(await _backend.getSnapshot());
-    if (!mounted || epoch != _configEpoch) return;
+    if (!mounted || epoch != _configEpoch) {
+      return (connected: false, error: thrown);
+    }
     if (state.snapshot.phase.isBusyStarting || state.snapshot.cleanupRequired) {
       final settled = _startupSettled = Completer<void>();
       // A stream reconnect can miss the final snapshot. Only poll while
@@ -257,6 +351,14 @@ class ClientController extends StateNotifier<ClientUiState> {
         }
       }
     }
+    if (!mounted || epoch != _configEpoch) {
+      return (connected: false, error: thrown);
+    }
+    final snap = state.snapshot;
+    return (
+      connected: snap.phase == ConnectionPhase.connected,
+      error: snap.lastError ?? thrown,
+    );
   }
 
   Future<void> applyPendingConfig({bool automatic = false}) async {
@@ -320,24 +422,108 @@ class ClientController extends StateNotifier<ClientUiState> {
       final stopped = await _backend.disconnect(sessionId: live.sessionId);
       if (!current()) return;
       _acceptSnapshot(stopped);
+      if (state.snapshot.phase == ConnectionPhase.recoveryPending &&
+          mode == ProxyMode.tun &&
+          !state.snapshot.needsTunConsent) {
+        showToast('正在等待网络状态还原…');
+        final cleared = await _recoverTransientPending(epoch);
+        if (!current()) return;
+        if (!cleared) {
+          showToast('网络状态尚未完全还原，请在概览页点击检查恢复');
+          return;
+        }
+      }
       if (!ready(target.revision) ||
           state.snapshot.phase != ConnectionPhase.disconnected) {
         return;
       }
-      await _startAndWait(epoch, target);
+
+      var attempt = await _attemptStart(epoch, target);
       if (!current()) return;
-      final result = state.snapshot;
-      if (result.phase == ConnectionPhase.connected) {
-        if (result.activeProfile?.id == target.id &&
-            result.activeProfile?.revision == target.revision) {
+      if (attempt.connected) {
+        final connected = state.snapshot;
+        if (connected.activeProfile?.id == target.id &&
+            connected.activeProfile?.revision == target.revision) {
           showToast('已重新连接，配置 v${target.revision} 已生效');
         }
         return;
       }
-      if (result.phase != ConnectionPhase.failed ||
+      if (attempt.error?.code == 'operation_cancelled' ||
+          attempt.error?.code == 'elevation_denied') {
+        return;
+      }
+
+      // If TUN cleanup briefly lagged into recovery_pending, verify once before deciding.
+      var recoveredFromPending = false;
+      if (state.snapshot.phase == ConnectionPhase.recoveryPending &&
+          mode == ProxyMode.tun &&
+          !state.snapshot.needsTunConsent) {
+        showToast('重连中断，正在检查网络还原后重试…');
+        recoveredFromPending = await _recoverTransientPending(epoch);
+        if (!current()) return;
+        if (!recoveredFromPending) {
+          showToast('重连失败且网络尚未完全还原，请点击检查恢复');
+          return;
+        }
+      }
+
+      // Retry the new configuration once after a brief settle pause for transient
+      // startup failures (e.g. TUN readiness timeout, Wintun busy, or IPC drop).
+      final canAutoRetryTarget =
+          !state.snapshot.needsTunConsent &&
+          ready(target.revision) &&
+          (recoveredFromPending || _isRetryableError(attempt.error));
+      if (canAutoRetryTarget) {
+        if (!recoveredFromPending) {
+          showToast('重连失败，正在自动重试一次…');
+          if (!await _waitConfigApply(epoch, _configRetryDelay)) return;
+        }
+        if (!state.snapshot.needsTunConsent && ready(target.revision)) {
+          attempt = await _attemptStart(epoch, target);
+          if (!current()) return;
+          if (attempt.connected) {
+            final connected = state.snapshot;
+            if (connected.activeProfile?.id == target.id &&
+                connected.activeProfile?.revision == target.revision) {
+              showToast('自动重试重连成功，配置 v${target.revision} 已生效');
+            }
+            return;
+          }
+          if (attempt.error?.code == 'operation_cancelled' ||
+              attempt.error?.code == 'elevation_denied') {
+            return;
+          }
+          if (state.snapshot.phase == ConnectionPhase.recoveryPending &&
+              mode == ProxyMode.tun &&
+              !state.snapshot.needsTunConsent) {
+            recoveredFromPending = await _recoverTransientPending(epoch);
+            if (!current()) return;
+          }
+        }
+      }
+
+      final result = state.snapshot;
+      if (result.phase == ConnectionPhase.recoveryPending) {
+        if (mode == ProxyMode.tun) {
+          showToast('重连失败且网络尚未完全还原，请点击检查恢复');
+        }
+        return;
+      }
+      if (result.phase == ConnectionPhase.disconnected &&
+          attempt.error != null &&
+          !_isRetryableError(attempt.error) &&
+          !recoveredFromPending) {
+        showToast('重连失败：${attempt.error!.userMessage}');
+        return;
+      }
+      final failedForRollback =
+          result.phase == ConnectionPhase.failed ||
+          (result.phase == ConnectionPhase.disconnected &&
+              (recoveredFromPending || _isRetryableError(attempt.error)));
+      if (!failedForRollback ||
           !ready(target.revision) ||
-          result.lastError?.code == 'operation_cancelled' ||
-          result.lastError?.code == 'elevation_denied') {
+          attempt.error?.code == 'operation_cancelled' ||
+          attempt.error?.code == 'elevation_denied') {
         return;
       }
 
@@ -385,7 +571,31 @@ class ClientController extends StateNotifier<ClientUiState> {
         return;
       }
       showToast('启动失败，正在恢复原连接…');
-      await _startAndWait(epoch, previous);
+      var restore = await _attemptStart(epoch, previous);
+      if (!current()) return;
+      if (!restore.connected &&
+          restore.error?.code != 'operation_cancelled' &&
+          restore.error?.code != 'elevation_denied') {
+        var restoreRecovered = false;
+        if (state.snapshot.phase == ConnectionPhase.recoveryPending &&
+            mode == ProxyMode.tun &&
+            !state.snapshot.needsTunConsent) {
+          restoreRecovered = await _recoverTransientPending(epoch);
+          if (!current()) return;
+        }
+        if (!state.snapshot.needsTunConsent &&
+            ready(previous.revision) &&
+            (restoreRecovered || _isRetryableError(restore.error))) {
+          if (!restoreRecovered) {
+            showToast('恢复连接失败，正在再试一次…');
+            if (!await _waitConfigApply(epoch, _configRetryDelay)) return;
+          }
+          if (!state.snapshot.needsTunConsent && ready(previous.revision)) {
+            restore = await _attemptStart(epoch, previous);
+            if (!current()) return;
+          }
+        }
+      }
       if (current()) {
         showToast(
           state.snapshot.phase == ConnectionPhase.connected &&
@@ -398,6 +608,9 @@ class ClientController extends StateNotifier<ClientUiState> {
       if (current()) showToast('应用配置失败：$e');
     } finally {
       _applyingConfig = false;
+      _configRetryTimer?.cancel();
+      _configRetryTimer = null;
+      _completeConfigWait();
       _settleStart();
       if (current() &&
           state.snapshot.sessionId == before.sessionId &&

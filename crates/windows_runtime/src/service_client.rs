@@ -232,11 +232,13 @@ pub fn connect_verified_tun_service(
         return Ok(None);
     }
 
+    // Wait longer than a single TUN teardown cycle so rapid reconnects wait for the
+    // single-instance service pipe to reopen instead of spuriously falling back to UAC.
     let Ok(client) = HelperPipeClient::connect_service_and_handshake(
         TUN_SERVICE_PIPE_NAME,
         session_id,
         service_pid,
-        Duration::from_secs(8),
+        Duration::from_secs(15),
     ) else {
         return Ok(None);
     };

@@ -3,23 +3,56 @@ use crate::win_net::loopback_listener_pid;
 use chengliu_contract::{ReadinessReport, ReadinessStep, SlowStartupTask};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-// The kernel may be configuring Windows routes before opening its control port.
-// Allow one bounded extension only with evidence of a live, session-owned adapter.
+// The kernel may still be opening Wintun or configuring Windows routes/DNS.
+// Allow one bounded +15s extension when TUN startup shows concrete progress:
+// either sing-box reported a slow TUN/inbound task, or Clash API is already
+// live and the session-owned adapter exists while Windows finishes routes/DNS.
 fn slow_tun_grace(
     limit: Duration,
     mode: ProxyMode,
     step: ReadinessStep,
     task: Option<SlowStartupTask>,
     active_adapter: impl FnOnce() -> Option<u64>,
-) -> Option<(Duration, u64)> {
-    if limit != STARTUP_READINESS_TIMEOUT
-        || mode != ProxyMode::Tun
-        || step != ReadinessStep::ControlPort
-        || task != Some(SlowStartupTask::TunInterface)
-    {
+) -> Option<(Duration, Option<u64>)> {
+    if limit != STARTUP_READINESS_TIMEOUT || mode != ProxyMode::Tun {
         return None;
     }
-    Some((limit + Duration::from_secs(15), active_adapter()?))
+    let extended = limit + Duration::from_secs(15);
+    match step {
+        ReadinessStep::ControlPort => match task {
+            Some(SlowStartupTask::TunOpen) => Some((extended, active_adapter())),
+            Some(
+                SlowStartupTask::TunInterface
+                | SlowStartupTask::TunStack
+                | SlowStartupTask::Inbound,
+            ) => Some((extended, Some(active_adapter()?))),
+            _ => None,
+        },
+        ReadinessStep::AdapterDown | ReadinessStep::RouteMissing | ReadinessStep::DnsMissing => {
+            Some((extended, Some(active_adapter()?)))
+        }
+        _ => None,
+    }
+}
+
+/// Wait briefly for a just-closed Wintun adapter with the target name to finish
+/// disappearing from Windows IP Helper before capturing the network baseline, so
+/// a rapid TUN restart does not poison `owned_adapter_luid()` with its own dying adapter.
+async fn capture_clean_tun_baseline(adapter_name: Option<&str>) -> Result<NetworkBaseline, AppError> {
+    let deadline = Instant::now() + TUN_BASELINE_CLEAR_WAIT;
+    loop {
+        let baseline = capture_network_baseline()?;
+        let lingering = adapter_name.is_some_and(|name| {
+            baseline
+                .adapters
+                .values()
+                .any(|adapter| adapter.friendly_name.eq_ignore_ascii_case(name))
+        });
+        if !lingering || Instant::now() >= deadline {
+            return Ok(baseline);
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,7 +299,13 @@ impl HelperController {
                 tun_dns,
                 NETWORK_TEARDOWN_WAIT,
             ) {
-                Ok(mut net_items) => residuals.append(&mut net_items),
+                Ok(mut net_items) => {
+                    let tun_clean = net_items.is_empty();
+                    residuals.append(&mut net_items);
+                    if tun_clean {
+                        std::thread::sleep(TUN_POST_TEARDOWN_SETTLE);
+                    }
+                }
                 Err(_) => residuals.push(RecoveryItem {
                     category: "network".into(),
                     identifier: "verify".into(),
@@ -599,7 +638,7 @@ impl HelperController {
 
             // 7. Capture network baseline (for TUN) and persist recovery ledger before starting kernel.
             let mut baseline = if proxy_mode == ProxyMode::Tun && !test_no_tun {
-                match capture_network_baseline() {
+                match capture_clean_tun_baseline(effective_adapter_name.as_deref()).await {
                     Ok(b) => b,
                     Err(e) => return Err(self.cleanup_session_dir_only(&session_dir, e)),
                 }
@@ -740,14 +779,19 @@ impl HelperController {
                         process.slow_startup_task(),
                         || {
                             let tun = check_tun_ready(&expect, &baseline).ok()?;
-                            tun.adapter_luid
-                                .filter(|_| tun.adapter_present && tun.adapter_up)
+                            let ready_enough = match report.step {
+                                ReadinessStep::AdapterDown => tun.adapter_present,
+                                _ => tun.adapter_present && tun.adapter_up,
+                            };
+                            tun.adapter_luid.filter(|_| ready_enough)
                         },
                     ) else {
                         break;
                     };
                     limit = extended;
-                    expect.expected_luid = Some(luid);
+                    if let Some(luid) = luid {
+                        expect.expected_luid = Some(luid);
+                    }
                     // Probe again under the same PID, authenticated API and network checks.
                     continue;
                 }
@@ -1000,8 +1044,11 @@ impl HelperController {
             } else {
                 let msg = if report.exited {
                     "代理核心启动中途意外退出，请查看故障记录了解原因"
-                } else if !port_verified && limit > STARTUP_READINESS_TIMEOUT {
+                } else if !port_verified && limit > STARTUP_READINESS_TIMEOUT && tun_luid.is_some()
+                {
                     "TUN 网卡已启用，但等待控制端口超时，已停止本次连接，请稍后重试"
+                } else if !port_verified && limit > STARTUP_READINESS_TIMEOUT {
+                    "等待 TUN 网卡初始化超时，已停止本次连接，请稍后重试"
                 } else if !port_verified {
                     "代理核心未能正常启动，连接已停止，请查看故障记录"
                 } else if api_snapshot.is_none() {
@@ -1108,13 +1155,45 @@ mod tests {
         let active = Some(42);
         let (limit, luid) = extend(base, tun, port, slow, active).unwrap();
         assert_eq!(limit, Duration::from_secs(35));
-        assert_eq!(luid, 42);
+        assert_eq!(luid, Some(42));
+        // Never extends twice.
         assert!(extend(limit, tun, port, slow, active).is_none());
+        // TunStack and Inbound extend when the adapter is already live.
+        assert_eq!(
+            extend(base, tun, port, Some(SlowStartupTask::TunStack), active),
+            Some((Duration::from_secs(35), Some(42)))
+        );
+        assert_eq!(
+            extend(base, tun, port, Some(SlowStartupTask::Inbound), active),
+            Some((Duration::from_secs(35), Some(42)))
+        );
+        // TunOpen may still be opening Wintun before the adapter appears.
+        assert_eq!(
+            extend(base, tun, port, Some(SlowStartupTask::TunOpen), None),
+            Some((Duration::from_secs(35), None))
+        );
+        assert_eq!(
+            extend(base, tun, port, Some(SlowStartupTask::TunOpen), active),
+            Some((Duration::from_secs(35), Some(42)))
+        );
+        // Post-API adapter/route/DNS steps extend once when the owned adapter exists.
+        for step in [
+            ReadinessStep::AdapterDown,
+            ReadinessStep::RouteMissing,
+            ReadinessStep::DnsMissing,
+        ] {
+            assert_eq!(
+                extend(base, tun, step, None, active),
+                Some((Duration::from_secs(35), Some(42)))
+            );
+            assert!(extend(base, tun, step, None, None).is_none());
+        }
+        // Unrelated or stalled states still fail fast at 20s.
         assert!(extend(base, tun, port, slow, None).is_none());
         assert!(extend(base, tun, port, None, active).is_none());
         assert!(extend(base, ProxyMode::LocalProxy, port, slow, active).is_none());
         assert!(extend(base, tun, ReadinessStep::PortLookup, slow, active).is_none());
-        assert!(extend(base, tun, ReadinessStep::DnsMissing, slow, active).is_none());
+        assert!(extend(base, tun, ReadinessStep::AdapterMissing, None, active).is_none());
         assert!(extend(base, tun, port, Some(SlowStartupTask::ClashServer), active).is_none());
     }
 
