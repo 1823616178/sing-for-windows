@@ -1,4 +1,5 @@
 use super::*;
+use ipnet::IpNet;
 use std::net::IpAddr;
 
 const DEFAULT_TUN_IPV6_ADDRESS: &str = "fd00::1/126";
@@ -49,6 +50,45 @@ fn ensure_tun_ipv6(obj: &mut Map<String, Value>, stripped_fields: &mut Vec<Strin
     stripped_fields.push(format!("inbounds[{index}].address(ipv6-default)"));
 }
 
+fn ensure_tun_route_exclude_address(obj: &mut Map<String, Value>) {
+    if obj.get("auto_route").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+
+    let tun_networks: Vec<String> = ["address", "inet4_address", "inet6_address"]
+        .iter()
+        .filter_map(|key| obj.get(*key))
+        .flat_map(|value| {
+            if let Some(entries) = value.as_array() {
+                entries.iter().collect::<Vec<_>>()
+            } else {
+                vec![value]
+            }
+        })
+        .filter_map(Value::as_str)
+        .filter_map(|cidr| cidr.parse::<IpNet>().ok())
+        .map(|network| network.trunc().to_string())
+        .collect();
+    if tun_networks.is_empty() {
+        return;
+    }
+
+    let excludes = obj
+        .entry("route_exclude_address".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let Some(excludes) = excludes.as_array_mut() else {
+        return;
+    };
+    for network in tun_networks {
+        if !excludes
+            .iter()
+            .any(|entry| entry.as_str() == Some(network.as_str()))
+        {
+            excludes.push(Value::String(network));
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimeMaterializePlan {
     /// Map of rule_set tag -> controlled local read-only file path.
@@ -65,7 +105,7 @@ pub struct RuntimeMaterializePlan {
     pub tun_interface_override: Option<String>,
     /// Active access mode: TUN virtual adapter or loopback mixed local proxy.
     pub proxy_mode: ProxyMode,
-    /// Routing mode for LocalProxy (`rule` or `global`).
+    /// Routing mode for LocalProxy (`rule`, `global` or `direct`).
     pub routing_mode: LocalProxyRoutingMode,
     pub ip_routing: chengliu_contract::IpRouting,
     /// Loopback TCP port for the mixed HTTP+SOCKS5 inbound in LocalProxy mode.
@@ -169,6 +209,7 @@ pub fn materialize_runtime_config(
                             if let Value::Object(obj) = item {
                                 if obj.get("type").and_then(Value::as_str) == Some("tun") {
                                     ensure_tun_ipv6(obj, &mut stripped_fields, i);
+                                    ensure_tun_route_exclude_address(obj);
                                     if !obj.contains_key("stack") {
                                         obj.insert(
                                             "stack".to_string(),
@@ -214,6 +255,7 @@ pub fn materialize_runtime_config(
                         tun.insert("stack".to_string(), Value::String("gvisor".to_string()));
                         tun.insert("auto_route".to_string(), Value::Bool(true));
                         tun.insert("strict_route".to_string(), Value::Bool(true));
+                        ensure_tun_route_exclude_address(&mut tun);
                         inbounds.clear();
                         inbounds.push(Value::Object(tun));
                     }
@@ -221,6 +263,12 @@ pub fn materialize_runtime_config(
             }
         }
     }
+
+    // Karing keeps DNS interception enabled for both its TUN and mixed entry
+    // points. When a profile already declares DNS servers but omits the rule,
+    // make the controlled runtime copy safe by adding it before user rules.
+    // The raw profile stays unchanged and the runtime config remains isolated.
+    ensure_dns_hijack_rule(&mut root);
 
     // A synthesized TUN also captures the core's own outbound sockets. Keep
     // explicit interface choices (per-outbound bindings take precedence).
@@ -313,7 +361,7 @@ pub fn materialize_runtime_config(
     // Local global mode must take precedence over the custom IP rules.
     super::ip_routing::apply(&mut root, &selector_tag, &plan.ip_routing)?;
 
-    // 4b. In LocalProxy mode, wire `clash_mode` rules so `rule` and `global` modes can be
+    // 4b. In LocalProxy mode, wire `clash_mode` rules so `rule`, `global` and `direct` modes can be
     //     selected at launch and switched live via Clash API PATCH /configs without restarting.
     if plan.proxy_mode == ProxyMode::LocalProxy {
         inject_local_proxy_clash_mode_rules(&mut root, &selector_tag);
@@ -402,12 +450,161 @@ pub(super) fn is_leading_infra_route_rule(rule: &Value) -> bool {
     false
 }
 
+fn is_leading_infra_dns_rule(rule: &Value) -> bool {
+    let Some(obj) = rule.as_object() else {
+        return false;
+    };
+    if obj.contains_key("clash_mode") {
+        return false;
+    }
+    // Keep the outbound:any resolver rule ahead of mode selectors. Karing uses
+    // it to keep DNS lookups made by core outbounds on the dedicated resolver.
+    obj.get("outbound")
+        .and_then(Value::as_str)
+        .is_some_and(|outbound| outbound.eq_ignore_ascii_case("any"))
+}
+
+fn ensure_dns_hijack_rule(root: &mut Map<String, Value>) {
+    let has_dns_servers = root
+        .get("dns")
+        .and_then(Value::as_object)
+        .and_then(|dns| dns.get("servers"))
+        .and_then(Value::as_array)
+        .is_some_and(|servers| !servers.is_empty());
+    if !has_dns_servers {
+        return;
+    }
+
+    let route_entry = root
+        .entry("route".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(route_obj) = route_entry.as_object_mut() else {
+        return;
+    };
+    let rules_entry = route_obj
+        .entry("rules".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let Some(rules) = rules_entry.as_array_mut() else {
+        return;
+    };
+
+    let has_hijack = rules.iter().any(|rule| {
+        rule.get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|action| action.eq_ignore_ascii_case("hijack-dns"))
+    });
+    if has_hijack {
+        return;
+    }
+
+    let insert_at = rules
+        .iter()
+        .take_while(|rule| {
+            rule.get("action")
+                .and_then(Value::as_str)
+                .is_some_and(|action| action.eq_ignore_ascii_case("sniff"))
+        })
+        .count();
+    rules.insert(
+        insert_at,
+        serde_json::json!({"protocol":"dns", "action":"hijack-dns"}),
+    );
+}
+
+fn ensure_direct_outbound(root: &mut Map<String, Value>) -> Option<String> {
+    let outbounds = root.get_mut("outbounds")?.as_array_mut()?;
+    if let Some(tag) = outbounds
+        .iter()
+        .find(|outbound| outbound["type"] == "direct" && outbound.get("detour").is_none())
+        .and_then(|outbound| outbound["tag"].as_str())
+    {
+        return Some(tag.to_owned());
+    }
+
+    let mut tag = "chengliu-direct".to_string();
+    while outbounds.iter().any(|outbound| outbound["tag"] == tag) {
+        tag.push('_');
+    }
+    outbounds.push(serde_json::json!({"type":"direct", "tag":tag}));
+    Some(tag)
+}
+
+fn has_catchall_clash_mode_rule(rules: &[Value], mode: &str, outbound: &str) -> bool {
+    rules.iter().any(|rule| {
+        let Some(obj) = rule.as_object() else {
+            return false;
+        };
+        obj.len() == 2
+            && obj.get("clash_mode")
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.eq_ignore_ascii_case(mode))
+            && obj.get("outbound").and_then(Value::as_str) == Some(outbound)
+    })
+}
+
+fn has_catchall_dns_mode_rule(rules: &[Value], mode: &str, server: &str) -> bool {
+    rules.iter().any(|rule| {
+        let Some(obj) = rule.as_object() else {
+            return false;
+        };
+        obj.len() == 2
+            && obj.get("clash_mode")
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.eq_ignore_ascii_case(mode))
+            && obj.get("server").and_then(Value::as_str) == Some(server)
+    })
+}
+
+fn find_direct_dns_server(root: &Map<String, Value>) -> Option<String> {
+    let direct_outbounds: HashSet<&str> = root
+        .get("outbounds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flat_map(|outbounds| outbounds.iter())
+        .filter_map(|outbound| {
+            let obj = outbound.as_object()?;
+            (obj.get("type").and_then(Value::as_str) == Some("direct")
+                && obj.get("detour").is_none())
+                .then(|| obj.get("tag")?.as_str())
+                .flatten()
+        })
+        .collect();
+    let servers = root
+        .get("dns")
+        .and_then(Value::as_object)
+        .and_then(|dns| dns.get("servers"))
+        .and_then(Value::as_array)?;
+
+    // Prefer an explicitly direct DNS server. This follows Karing's split-DNS
+    // convention and avoids selecting a first local resolver when a profile
+    // declares a dedicated direct remote resolver later in the list.
+    servers
+        .iter()
+        .find_map(|server| {
+            let obj = server.as_object()?;
+            let tag = obj.get("tag")?.as_str()?;
+            obj.get("detour")
+                .and_then(Value::as_str)
+                .filter(|detour| direct_outbounds.contains(detour))
+                .map(|_| tag.to_owned())
+        })
+        .or_else(|| {
+            servers.iter().find_map(|server| {
+                let obj = server.as_object()?;
+                let tag = obj.get("tag")?.as_str()?;
+                obj.get("detour").is_none().then(|| tag.to_owned())
+            })
+        })
+}
+
 fn inject_local_proxy_clash_mode_rules(root: &mut Map<String, Value>, selector_tag: &str) {
     // Omitting route.final selects the first outbound, even if it is direct.
     let first_outbound = root["outbounds"][0]["tag"]
         .as_str()
         .unwrap_or(selector_tag)
         .to_owned();
+    let direct_tag = ensure_direct_outbound(root);
+    let direct_dns_server = find_direct_dns_server(root);
     let route_entry = root
         .entry("route".to_string())
         .or_insert_with(|| Value::Object(Map::new()));
@@ -423,15 +620,24 @@ fn inject_local_proxy_clash_mode_rules(root: &mut Map<String, Value>, selector_t
             .entry("rules".to_string())
             .or_insert_with(|| Value::Array(Vec::new()));
         if let Value::Array(rules) = rules_entry {
-            // A mode match with other predicates is not a catch-all. Take
-            // precedence over user routing rules only while global is active.
-            let insert_at = rules
+            // Mode catch-alls stay after sniff, DNS hijack and private-network
+            // rules, so Direct and Global do not override those safety rules.
+            let mut insert_at = rules
                 .iter()
                 .take_while(|r| is_leading_infra_route_rule(r))
                 .count();
             let global = serde_json::json!({"clash_mode":"global","outbound":selector_tag});
-            if rules.get(insert_at) != Some(&global) {
+            if !has_catchall_clash_mode_rule(rules, "global", selector_tag) {
                 rules.insert(insert_at, global);
+                insert_at += 1;
+            }
+            if let Some(direct_tag) = direct_tag.as_deref() {
+                if !has_catchall_clash_mode_rule(rules, "direct", direct_tag) {
+                    rules.insert(
+                        insert_at,
+                        serde_json::json!({"clash_mode":"direct","outbound":direct_tag}),
+                    );
+                }
             }
             let has_rule = rules.iter().any(|r| {
                 r.get("clash_mode")
@@ -448,21 +654,39 @@ fn inject_local_proxy_clash_mode_rules(root: &mut Map<String, Value>, selector_t
         }
     }
 
-    // In global mode, route DNS queries to `dns.final` (proxy DNS) instead of regional direct DNS.
+    // Global mode uses dns.final. Direct mode selects the first DNS server that
+    // does not detour through another outbound, preserving split-DNS profiles.
     if let Some(Value::Object(dns_obj)) = root.get_mut("dns") {
-        if let Some(final_dns) = dns_obj
+        let final_dns = dns_obj
             .get("final")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-        {
+            .map(ToString::to_string);
+        if final_dns.is_some() || direct_dns_server.is_some() {
             let rules_entry = dns_obj
                 .entry("rules".to_string())
                 .or_insert_with(|| Value::Array(Vec::new()));
             if let Value::Array(rules) = rules_entry {
-                let global = serde_json::json!({"clash_mode":"global","server":final_dns});
-                if rules.first() != Some(&global) {
-                    rules.insert(0, global);
+                let mut insert_at = rules
+                    .iter()
+                    .take_while(|rule| is_leading_infra_dns_rule(rule))
+                    .count();
+                if let Some(final_dns) = final_dns {
+                    if !has_catchall_dns_mode_rule(rules, "global", &final_dns) {
+                        rules.insert(
+                            insert_at,
+                            serde_json::json!({"clash_mode":"global","server":final_dns}),
+                        );
+                    }
+                    insert_at += 1;
+                }
+                if let Some(direct_dns_server) = direct_dns_server {
+                    if !has_catchall_dns_mode_rule(rules, "direct", &direct_dns_server) {
+                        rules.insert(
+                            insert_at,
+                            serde_json::json!({"clash_mode":"direct","server":direct_dns_server}),
+                        );
+                    }
                 }
             }
         }

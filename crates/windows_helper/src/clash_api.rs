@@ -401,7 +401,7 @@ impl ClashApiClient {
             .and_then(LocalProxyRoutingMode::from_clash_mode))
     }
 
-    /// Switch Clash routing mode (`rule` / `global`) via `PATCH /configs` and read back to confirm.
+    /// Switch Clash routing mode via `PATCH /configs` and read back to confirm.
     pub async fn set_mode(
         &self,
         mode: LocalProxyRoutingMode,

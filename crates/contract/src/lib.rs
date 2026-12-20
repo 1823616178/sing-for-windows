@@ -536,6 +536,7 @@ pub enum LocalProxyRoutingMode {
     #[default]
     Rule,
     Global,
+    Direct,
 }
 
 impl LocalProxyRoutingMode {
@@ -543,12 +544,15 @@ impl LocalProxyRoutingMode {
         match self {
             Self::Rule => "rule",
             Self::Global => "global",
+            Self::Direct => "direct",
         }
     }
 
     pub fn from_clash_mode(raw: &str) -> Option<Self> {
         if raw.eq_ignore_ascii_case("global") {
             Some(Self::Global)
+        } else if raw.eq_ignore_ascii_case("direct") {
+            Some(Self::Direct)
         } else if raw.eq_ignore_ascii_case("rule") {
             Some(Self::Rule)
         } else {

@@ -70,6 +70,7 @@ impl Diagnostic {
             Self::RoutingModeChanged(mode) => match mode {
                 LocalProxyRoutingMode::Rule => "已切换为规则模式（国内直连，海外走代理）".into(),
                 LocalProxyRoutingMode::Global => "已切换为全局模式（全部流量走代理）".into(),
+                LocalProxyRoutingMode::Direct => "已切换为直连模式（本地代理流量全部直连）".into(),
             },
             Self::RoutingModeFailure(code) => {
                 format!("切换分流模式失败：{}", describe_error_code(code))

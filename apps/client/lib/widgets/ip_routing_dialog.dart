@@ -189,7 +189,7 @@ class _IpEditorState extends State<_IpEditor> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            '适用于本机全部配置。TUN 和本地代理规则模式按目标 IP 从上到下匹配，首条命中生效。本地全局模式优先。'
+            '适用于本机全部配置。TUN 和本地代理规则模式按目标 IP 从上到下匹配，首条命中生效。本地代理全局和直连模式优先。'
             '保存后按自动重连设置生效，重连时会短暂断网。',
             style: hint,
           ),

@@ -176,6 +176,14 @@ class DesktopHost with WindowListener, TrayListener {
         disabled: busy || snap.phase == ConnectionPhase.controlApiLost,
       ),
       MenuItem.checkbox(
+        key: 'mode:local_direct',
+        label: '本地代理 · 直连模式',
+        checked:
+            mode == ProxyMode.localProxy &&
+            routing == LocalProxyRoutingMode.direct,
+        disabled: busy || snap.phase == ConnectionPhase.controlApiLost,
+      ),
+      MenuItem.checkbox(
         key: 'mode:tun',
         label: '全局网卡模式（TUN）',
         checked: mode == ProxyMode.tun,
@@ -403,10 +411,14 @@ class DesktopHost with WindowListener, TrayListener {
           snap.activeProfile?.checkPassed == true) {
         await controller.connectActive();
       }
-    } else if (key == 'mode:local_rule' || key == 'mode:local_global') {
-      final targetRouting = key == 'mode:local_global'
-          ? LocalProxyRoutingMode.global
-          : LocalProxyRoutingMode.rule;
+    } else if (key == 'mode:local_rule' ||
+        key == 'mode:local_global' ||
+        key == 'mode:local_direct') {
+      final targetRouting = switch (key) {
+        'mode:local_global' => LocalProxyRoutingMode.global,
+        'mode:local_direct' => LocalProxyRoutingMode.direct,
+        _ => LocalProxyRoutingMode.rule,
+      };
       final snap = controller.currentSnapshot;
       if (snap.phase.isConnectedOrDegraded &&
           snap.effectiveProxyMode == ProxyMode.tun) {

@@ -138,7 +138,25 @@ async fn local_proxy_connect_live_routing_and_system_proxy_lifecycle() {
         Some(LocalProxyRoutingMode::Global)
     );
 
-    // Live switch Global -> Rule
+    // Live switch Global -> Direct
+    let snap = svc
+        .set_routing_mode(LocalProxyRoutingMode::Direct)
+        .await
+        .unwrap();
+    assert_eq!(
+        snap.active_routing_mode,
+        Some(LocalProxyRoutingMode::Direct)
+    );
+    assert_eq!(
+        snap.preferences.local_proxy_routing_mode,
+        LocalProxyRoutingMode::Direct
+    );
+    assert_eq!(
+        *rt.current_routing_mode.lock().unwrap(),
+        Some(LocalProxyRoutingMode::Direct)
+    );
+
+    // Live switch Direct -> Rule
     let snap = svc
         .set_routing_mode(LocalProxyRoutingMode::Rule)
         .await

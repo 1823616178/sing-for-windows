@@ -286,6 +286,7 @@ impl AppService {
                 match mode {
                     LocalProxyRoutingMode::Rule => "已设为规则模式（国内直连，海外走代理），下次连接生效",
                     LocalProxyRoutingMode::Global => "已设为全局模式（全部流量走代理），下次连接生效",
+                    LocalProxyRoutingMode::Direct => "已设为直连模式（本地代理流量全部直连），下次连接生效",
                 },
             );
             self.emit_snapshot();

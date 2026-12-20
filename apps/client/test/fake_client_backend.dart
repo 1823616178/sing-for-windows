@@ -936,9 +936,11 @@ class FakeClientBackend implements ClientBackend {
           seq: _seq,
           timestampMs: DateTime.now().millisecondsSinceEpoch,
           level: LogLevel.info,
-          message: mode == LocalProxyRoutingMode.global
-              ? '本地代理已切换为全局模式并回读核实'
-              : '本地代理已切换为规则模式并回读核实',
+          message: switch (mode) {
+            LocalProxyRoutingMode.global => '本地代理已切换为全局模式并回读核实',
+            LocalProxyRoutingMode.direct => '本地代理已切换为直连模式并回读核实',
+            LocalProxyRoutingMode.rule => '本地代理已切换为规则模式并回读核实',
+          },
         ),
         ..._snapshot.logs,
       ],

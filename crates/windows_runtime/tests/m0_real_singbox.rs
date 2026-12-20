@@ -90,8 +90,9 @@ async fn ip_routing_passes_real_kernel_check_without_starting_network() {
             let rules = &doc["route"]["rules"];
             let start = if proxy_mode == ProxyMode::LocalProxy {
                 assert_eq!(rules[2]["clash_mode"], "global");
-                assert_eq!(rules[5]["outbound"], doc["route"]["final"]);
-                3
+                assert_eq!(rules[3]["clash_mode"], "direct");
+                assert_eq!(rules[6]["outbound"], doc["route"]["final"]);
+                4
             } else {
                 2
             };
@@ -476,6 +477,23 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
         other => panic!("unexpected SetRoutingMode(Global) response: {other:?}"),
     }
 
+    // Live switch Global -> Direct. The generated runtime config contains a
+    // direct catch-all route and DNS rule, so this must remain a real core API
+    // operation instead of a UI-only preference change.
+    match local_helper
+        .client
+        .send_request(&HelperRequest::SetRoutingMode {
+            session_id: sid_local.to_string(),
+            mode: LocalProxyRoutingMode::Direct,
+        })
+        .unwrap()
+    {
+        HelperResponse::RoutingModeSet { mode, .. } => {
+            assert_eq!(mode, LocalProxyRoutingMode::Direct);
+        }
+        other => panic!("unexpected SetRoutingMode(Direct) response: {other:?}"),
+    }
+
     // Toggle simulated system proxy off, then check cached and forced status
     match local_helper
         .client
@@ -500,7 +518,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
         HelperResponse::StatusReport {
             alive: true,
             control_api_healthy: true,
-            routing_mode: Some(LocalProxyRoutingMode::Global),
+            routing_mode: Some(LocalProxyRoutingMode::Direct),
             system_proxy_active: false,
             ..
         }
@@ -522,13 +540,13 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
         } => {
             assert!(alive);
             assert!(control_api_healthy);
-            assert_eq!(routing_mode, Some(LocalProxyRoutingMode::Global));
+            assert_eq!(routing_mode, Some(LocalProxyRoutingMode::Direct));
             assert!(!system_proxy_active);
         }
         other => panic!("unexpected LocalProxy QueryStatus response: {other:?}"),
     }
 
-    // Live switch back Global -> Rule
+    // Live switch back Direct -> Rule
     match local_helper
         .client
         .send_request(&HelperRequest::SetRoutingMode {

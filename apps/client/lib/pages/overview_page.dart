@@ -476,6 +476,11 @@ class _ProxyModeCard extends StatelessWidget {
                       label: '全局模式',
                       icon: LucideIcons.earth,
                     ),
+                    OrbitSegmentOption(
+                      value: LocalProxyRoutingMode.direct,
+                      label: '直连模式',
+                      icon: LucideIcons.arrowRight,
+                    ),
                   ],
                 ),
                 Tooltip(
@@ -597,9 +602,12 @@ class _PropertiesCard extends StatelessWidget {
             ? '分流策略'
             : '路由规则',
         value: snap.effectiveProxyMode == ProxyMode.localProxy
-            ? (snap.effectiveRoutingMode == LocalProxyRoutingMode.global
-                  ? '全局代理'
-                  : '规则 · ${profile.routeRuleCount} 条')
+            ? switch (snap.effectiveRoutingMode) {
+                LocalProxyRoutingMode.global => '全局代理',
+                LocalProxyRoutingMode.direct => '直连代理',
+                LocalProxyRoutingMode.rule =>
+                  '规则 · ${profile.routeRuleCount} 条',
+              }
             : '${profile.routeRuleCount} 条规则',
         onTap: onTapDetail,
       ),

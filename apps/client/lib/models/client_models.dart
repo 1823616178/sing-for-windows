@@ -149,10 +149,12 @@ enum ProxyMode {
 
 enum LocalProxyRoutingMode {
   rule,
-  global;
+  global,
+  direct;
 
   static LocalProxyRoutingMode fromWire(String value) => switch (value) {
     'global' => global,
+    'direct' => direct,
     'rule' => rule,
     _ => rule,
   };
@@ -160,16 +162,19 @@ enum LocalProxyRoutingMode {
   String get wire => switch (this) {
     rule => 'rule',
     global => 'global',
+    direct => 'direct',
   };
 
   String get label => switch (this) {
     rule => '规则模式',
     global => '全局模式',
+    direct => '直连模式',
   };
 
   String get shortLabel => switch (this) {
     rule => '规则',
     global => '全局',
+    direct => '直连',
   };
 }
 

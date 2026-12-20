@@ -108,11 +108,13 @@ class SettingsPage extends StatelessWidget {
                     ),
                     OrbitRowLine(
                       title: '本地代理分流方式',
-                      subtitle:
-                          snap.effectiveRoutingMode ==
-                              LocalProxyRoutingMode.global
-                          ? '全局模式：除局域网外，所有经本地代理的网络流量都走当前节点'
-                          : '规则模式：按自定义 IP 规则和当前配置分流',
+                      subtitle: switch (snap.effectiveRoutingMode) {
+                        LocalProxyRoutingMode.global =>
+                          '全局模式：除局域网外，所有经本地代理的网络流量都走当前节点',
+                        LocalProxyRoutingMode.direct =>
+                          '直连模式：所有经本地代理的网络流量都直接连接目标',
+                        LocalProxyRoutingMode.rule => '规则模式：按自定义 IP 规则和当前配置分流',
+                      },
                       showTopBorder: true,
                       trailing: OrbitSegmentedControl<LocalProxyRoutingMode>(
                         value: snap.effectiveRoutingMode,
@@ -137,6 +139,11 @@ class SettingsPage extends StatelessWidget {
                             value: LocalProxyRoutingMode.global,
                             label: '全局模式',
                             icon: LucideIcons.earth,
+                          ),
+                          OrbitSegmentOption(
+                            value: LocalProxyRoutingMode.direct,
+                            label: '直连模式',
+                            icon: LucideIcons.arrowRight,
                           ),
                         ],
                       ),

@@ -794,7 +794,7 @@ void main() {
   );
 
   testWidgets(
-    'LocalProxy Rule/Global live switching, system proxy toggle, TUN switch modal, and port settings',
+    'LocalProxy Rule/Global/Direct live switching, system proxy toggle, TUN switch modal, and port settings',
     (tester) async {
       tester.view.physicalSize = const Size(1080, 740);
       tester.view.devicePixelRatio = 1.0;
@@ -820,6 +820,16 @@ void main() {
       expect(
         (await backend.getSnapshot()).activeRoutingMode,
         LocalProxyRoutingMode.global,
+      );
+
+      // Live switch Global -> Direct without reconnecting
+      await tester.tap(find.text('直连模式'));
+      await tester.pumpAndSettle();
+      expect(find.text('直连代理'), findsOneWidget);
+      expect(find.text('本地代理 · 直连 :3067'), findsOneWidget);
+      expect(
+        (await backend.getSnapshot()).activeRoutingMode,
+        LocalProxyRoutingMode.direct,
       );
 
       // Toggle Windows System Proxy off live

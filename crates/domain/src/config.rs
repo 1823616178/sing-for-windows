@@ -1165,6 +1165,43 @@ mod tests {
             .unwrap()
             .iter()
             .any(|address| address.as_str().is_some_and(|text| text.starts_with("fd"))));
+        let route_excludes = parsed["inbounds"][0]["route_exclude_address"]
+            .as_array()
+            .unwrap();
+        assert!(route_excludes.iter().any(|entry| entry == "172.27.88.0/30"));
+        assert!(route_excludes.iter().any(|entry| entry == "fd00::/126"));
+        assert!(analyzed.root["inbounds"][0]
+            .get("route_exclude_address")
+            .is_none());
+
+        let mut with_existing_exclusion: Value = serde_json::from_str(STRUCTURE_ONLY).unwrap();
+        with_existing_exclusion["inbounds"][0]["route_exclude_address"] =
+            serde_json::json!(["192.0.2.0/24"]);
+        let analyzed_with_existing =
+            analyze_config_bytes(with_existing_exclusion.to_string().as_bytes(), false).unwrap();
+        let preserved = materialize_runtime_config(
+            &analyzed_with_existing,
+            &RuntimeMaterializePlan {
+                rule_local_paths: rule_paths.clone(),
+                cache_db_path: "C:\\ProgramData\\Chengliu\\cache\\p1-r1.db".to_string(),
+                clash_api_port: 19091,
+                clash_api_secret: "0123456789abcdef0123456789abcdef".to_string(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
+                local_proxy_port: 3067,
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let preserved_json: Value = serde_json::from_str(&preserved.json_text).unwrap();
+        let preserved_excludes = preserved_json["inbounds"][0]["route_exclude_address"]
+            .as_array()
+            .unwrap();
+        assert!(preserved_excludes.iter().any(|entry| entry == "192.0.2.0/24"));
+        assert!(preserved_excludes.iter().any(|entry| entry == "172.27.88.0/30"));
         assert!(parsed["inbounds"][0].get("iproute2_table_index").is_none());
         assert!(parsed["inbounds"][0].get("auto_redirect").is_none());
         assert_eq!(parsed["route"]["rule_set"][0]["type"], "local");
@@ -1271,6 +1308,190 @@ mod tests {
     }
 
     #[test]
+    fn materialization_adds_dns_hijack_for_tun_and_local_proxy_without_mutating_raw_config() {
+        let mut raw: Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/valid_minimal.json"))
+                .unwrap();
+        raw["dns"] = serde_json::json!({
+            "servers": [{"type": "local", "tag": "local-dns"}],
+            "final": "local-dns"
+        });
+        let analyzed = analyze_config_bytes(raw.to_string().as_bytes(), false).unwrap();
+        assert!(!analyzed.root["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| rule["action"] == "hijack-dns"));
+
+        for proxy_mode in [ProxyMode::Tun, ProxyMode::LocalProxy] {
+            let materialized = materialize_runtime_config(
+                &analyzed,
+                &RuntimeMaterializePlan {
+                    rule_local_paths: BTreeMap::new(),
+                    cache_db_path: "cache.db".into(),
+                    clash_api_port: 19093,
+                    clash_api_secret: "secret".into(),
+                    preferred_node: None,
+                    tun_interface_override: None,
+                    proxy_mode,
+                    routing_mode: LocalProxyRoutingMode::Rule,
+                    ip_routing: Default::default(),
+                    local_proxy_port: 3067,
+                    test_no_tun: false,
+                },
+            )
+            .unwrap();
+            let rendered: Value = serde_json::from_str(&materialized.json_text).unwrap();
+            let rules = rendered["route"]["rules"].as_array().unwrap();
+            assert_eq!(rules[0]["action"], "sniff");
+            assert_eq!(rules[1]["action"], "hijack-dns");
+            if proxy_mode == ProxyMode::Tun {
+                assert_eq!(rules[2]["ip_is_private"], true);
+            } else {
+                assert_eq!(rules[2]["ip_is_private"], true);
+                assert!(rules
+                    .iter()
+                    .any(|rule| rule["clash_mode"] == "global"));
+            }
+        }
+
+        assert!(!analyzed.root["route"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|rule| rule["action"] == "hijack-dns"));
+    }
+
+    #[test]
+    fn materialization_preserves_outbound_detours_in_tun_and_local_proxy_modes() {
+        let mut raw: Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/valid_minimal.json"))
+                .unwrap();
+        raw["outbounds"][1]["detour"] = Value::String("direct".into());
+        raw["outbounds"][2]["detour"] = Value::String("direct".into());
+        let analyzed = analyze_config_bytes(raw.to_string().as_bytes(), false).unwrap();
+
+        for proxy_mode in [ProxyMode::Tun, ProxyMode::LocalProxy] {
+            let materialized = materialize_runtime_config(
+                &analyzed,
+                &RuntimeMaterializePlan {
+                    rule_local_paths: BTreeMap::new(),
+                    cache_db_path: "cache.db".into(),
+                    clash_api_port: 19094,
+                    clash_api_secret: "secret".into(),
+                    preferred_node: None,
+                    tun_interface_override: None,
+                    proxy_mode,
+                    routing_mode: LocalProxyRoutingMode::Rule,
+                    ip_routing: Default::default(),
+                    local_proxy_port: 3067,
+                    test_no_tun: false,
+                },
+            )
+            .unwrap();
+            let rendered: Value = serde_json::from_str(&materialized.json_text).unwrap();
+            assert_eq!(rendered["outbounds"][1]["detour"], "direct");
+            assert_eq!(rendered["outbounds"][2]["detour"], "direct");
+        }
+    }
+
+    #[test]
+    fn materializes_direct_local_proxy_mode_with_direct_route_and_dns_rules() {
+        let mut raw: Value = serde_json::from_str(STRUCTURE_ONLY).unwrap();
+        raw["dns"]["rules"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, serde_json::json!({"outbound":"any","server":"boot"}));
+        let analyzed = analyze_config_bytes(raw.to_string().as_bytes(), false).unwrap();
+        let materialized = materialize_runtime_config(
+            &analyzed,
+            &RuntimeMaterializePlan {
+                rule_local_paths: analyzed
+                    .remote_rules
+                    .iter()
+                    .map(|rule| {
+                        (
+                            rule.tag.clone(),
+                            format!("C:\\Rules\\{}.srs", rule.tag),
+                        )
+                    })
+                    .collect(),
+                cache_db_path: "cache.db".into(),
+                clash_api_port: 19095,
+                clash_api_secret: "secret".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::LocalProxy,
+                routing_mode: LocalProxyRoutingMode::Direct,
+                ip_routing: Default::default(),
+                local_proxy_port: 3067,
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let rendered: Value = serde_json::from_str(&materialized.json_text).unwrap();
+        assert_eq!(
+            rendered["experimental"]["clash_api"]["default_mode"],
+            "direct"
+        );
+        let route_rules = rendered["route"]["rules"].as_array().unwrap();
+        assert!(route_rules.iter().any(|rule| {
+            rule == &serde_json::json!({"clash_mode":"direct","outbound":"local"})
+        }));
+        assert!(route_rules.iter().any(|rule| {
+            rule == &serde_json::json!({"clash_mode":"global","outbound":"pick"})
+        }));
+        let dns_rules = rendered["dns"]["rules"].as_array().unwrap();
+        assert_eq!(dns_rules[0], serde_json::json!({"outbound":"any","server":"boot"}));
+        assert_eq!(dns_rules[1]["clash_mode"], "global");
+        assert_eq!(dns_rules[2]["clash_mode"], "direct");
+        assert!(dns_rules.iter().any(|rule| {
+            rule == &serde_json::json!({"clash_mode":"direct","server":"regional"})
+        }));
+    }
+
+    #[test]
+    fn direct_mode_prefers_explicitly_direct_dns_server() {
+        let mut raw: Value = serde_json::from_str(STRUCTURE_ONLY).unwrap();
+        raw["dns"]["servers"][1]["detour"] = Value::String("local".into());
+        let analyzed = analyze_config_bytes(raw.to_string().as_bytes(), false).unwrap();
+        let materialized = materialize_runtime_config(
+            &analyzed,
+            &RuntimeMaterializePlan {
+                rule_local_paths: analyzed
+                    .remote_rules
+                    .iter()
+                    .map(|rule| {
+                        (
+                            rule.tag.clone(),
+                            format!("C:\\Rules\\{}.srs", rule.tag),
+                        )
+                    })
+                    .collect(),
+                cache_db_path: "cache.db".into(),
+                clash_api_port: 19096,
+                clash_api_secret: "secret".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::LocalProxy,
+                routing_mode: LocalProxyRoutingMode::Direct,
+                ip_routing: Default::default(),
+                local_proxy_port: 3067,
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let rendered: Value = serde_json::from_str(&materialized.json_text).unwrap();
+        let dns_rules = rendered["dns"]["rules"].as_array().unwrap();
+        assert!(dns_rules.iter().any(|rule| {
+            rule == &serde_json::json!({"clash_mode":"direct","server":"regional"})
+        }));
+        assert!(!dns_rules.iter().any(|rule| {
+            rule == &serde_json::json!({"clash_mode":"direct","server":"boot"})
+        }));
+    }
+
+    #[test]
     fn accepts_loopback_mixed_config_and_synthesizes_tun_in_tun_mode() {
         let cfg = br#"{
           "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890}],
@@ -1318,6 +1539,7 @@ mod tests {
         input["outbounds"].as_array_mut().unwrap().rotate_right(1);
         input["route"] = serde_json::json!({"rules":[
             {"action":"sniff"},
+            {"protocol":"dns","action":"hijack-dns"},
             {"clash_mode":"global","domain":"one.example","outbound":"direct"},
             {"domain":"other.example","outbound":"direct"}
         ]});
@@ -1346,11 +1568,13 @@ mod tests {
         };
         let local = render(&input, &plan);
         let rules = local["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules[1]["action"], "hijack-dns");
         assert_eq!(
-            rules[1],
+            rules[2],
             serde_json::json!({"clash_mode":"global","outbound":"节点 选择"})
         );
-        assert_eq!(rules[2], input["route"]["rules"][1]);
+        assert_eq!(rules[3], serde_json::json!({"clash_mode":"direct","outbound":"direct"}));
+        assert_eq!(rules[4], input["route"]["rules"][2]);
         assert_eq!(rules.last().unwrap()["outbound"], "direct");
         assert!(local["route"].get("auto_detect_interface").is_none());
         plan.proxy_mode = ProxyMode::Tun;

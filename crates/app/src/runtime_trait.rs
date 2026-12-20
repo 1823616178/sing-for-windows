@@ -1103,7 +1103,7 @@ impl KernelRuntime for FakeKernelRuntime {
             return Err(AppError::new(
                 ErrorCode::ValidationFailed,
                 ErrorStage::ControlApi,
-                "仅本地代理模式支持切换规则与全局模式",
+                "仅本地代理模式支持切换规则、全局与直连模式",
             ));
         }
         *self.current_routing_mode.lock().unwrap() = Some(mode);

@@ -335,7 +335,7 @@ impl HelperController {
                     return Err(AppError::new(
                         ErrorCode::ValidationFailed,
                         ErrorStage::ControlApi,
-                        "仅本地代理模式支持切换规则与全局模式",
+                        "仅本地代理模式支持切换规则、全局与直连模式",
                     ));
                 }
                 if !verify_loopback_tcp_port_owner(sess.api_port, sess.process.pid())? {
