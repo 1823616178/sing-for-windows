@@ -10,7 +10,11 @@ mod account;
 mod activity;
 mod announcements;
 mod management;
+mod nodes;
 mod sync;
+
+pub(super) use nodes::NodeCatalog;
+use sync::Overview;
 
 // Only the random handle and sanitized progress cross the bridge. No password
 // or bearer is persisted while waiting for the first provisioning receipt.
@@ -361,18 +365,12 @@ impl Portal<'_> {
         response: reqwest::Response,
     ) -> Result<Vec<u8>, AppError> {
         use sha2::{Digest, Sha256};
-        if session.server.is_some() {
-            match response.status() {
-                StatusCode::FORBIDDEN => {
-                    return Err(error("账号未获授权使用该地区，请检查地区编号和权限"))
-                }
-                StatusCode::CONFLICT => {
-                    return Err(error(
-                        "该地区配置尚未生效、回执已过期或没有匹配协议，请稍后重试",
-                    ))
-                }
-                _ => (),
-            }
+        if response.status() == StatusCode::CONFLICT {
+            self.read_overview(session, false).await?.check_ready()?;
+            return Err(error("配置或授权范围已变化，请检查节点权限后重新同步"));
+        }
+        if session.server.is_some() && response.status() == StatusCode::FORBIDDEN {
+            return Err(error("账号未获授权使用该地区，请检查地区编号和权限"));
         }
         let digest = response.headers().get("X-Config-Sha256").cloned();
         let raw = self.read(session, response).await?;
@@ -742,7 +740,6 @@ impl AppService {
                     return Ok(step);
                 }
             }
-            overview.check_ready()?;
             let preview = self
                 .portal_preview(
                     &portal,
@@ -750,7 +747,7 @@ impl AppService {
                     login.title,
                     login.profile_id,
                     Some(SourceSecret::Portal(session.clone())),
-                    false,
+                    overview,
                 )
                 .await?;
             Ok(LoginStep::Ready(Box::new(preview)))
@@ -875,13 +872,14 @@ impl AppService {
     ) -> Result<ImportPreview, AppError> {
         let (portal, mut session, profile) = self.portal_context(&id).await?;
         session.apply_change(&change);
+        let overview = portal.overview(&session).await?;
         self.portal_preview(
             &portal,
             session,
             profile.name,
             Some(id),
             Some(SourceSecret::PortalChange(change)),
-            true,
+            overview,
         )
         .await
     }
@@ -892,7 +890,8 @@ impl AppService {
         name: String,
     ) -> Result<ImportPreview, AppError> {
         let (portal, session, _) = self.portal_context(&id).await?;
-        self.portal_preview(&portal, session, name, Some(id), None, false)
+        let overview = portal.read_overview(&session, false).await?;
+        self.portal_preview(&portal, session, name, Some(id), None, overview)
             .await
     }
 
@@ -903,12 +902,12 @@ impl AppService {
         title: String,
         id: Option<String>,
         secret: Option<SourceSecret>,
-        check_ready: bool,
+        overview: Overview,
     ) -> Result<ImportPreview, AppError> {
-        if check_ready {
-            portal.overview(&session).await?.check_ready()?;
-        }
-        let raw = portal.config(&session).await?;
+        let mut catalog = overview.catalog()?;
+        let mut raw = portal.config(&session).await?;
+        self.verify_catalog(portal, &session, &mut raw, &mut catalog)
+            .await?;
         let (scheme, host) = portal.origin.split_once("://").unwrap();
         self.create_preview(
             raw,
@@ -918,6 +917,7 @@ impl AppService {
             Some(host.to_string()),
             scheme == "http",
             id,
+            Some(&catalog),
         )
     }
 }

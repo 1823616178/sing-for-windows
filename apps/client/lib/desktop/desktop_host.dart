@@ -143,8 +143,8 @@ class DesktopHost with WindowListener, TrayListener {
       if (activeProf != null)
         for (final node in activeProf.nodes)
           MenuItem.checkbox(
-            key: 'node:${node.tag}',
-            label: node.tag,
+            key: 'node:${node.key}',
+            label: node.displayName,
             checked: connected
                 ? snap.activeNode == node.tag
                 : snap.preferredNode == node.tag,
@@ -443,19 +443,19 @@ class DesktopHost with WindowListener, TrayListener {
           : snap.preferences.autoSetSystemProxy;
       await controller.setSystemProxy(!currentOn);
     } else if (key.startsWith('node:')) {
-      final tag = key.substring(5);
+      final nodeKey = key.substring(5);
       final snap = controller.currentSnapshot;
       final node = snap.activeProfile?.nodes
-          .where((n) => n.tag == tag)
+          .where((n) => n.key == nodeKey)
           .firstOrNull;
-      if (node == null || snap.activeNode == tag) return;
+      if (node == null || snap.activeNode == node.tag) return;
       if (snap.phase == ConnectionPhase.connected &&
           (snap.activeProfile?.interruptExistConnections ?? true)) {
         await _withWindow((ctx) => selectWithConsent(ctx, controller, node));
       } else if (!snap.phase.isBusyStarting &&
           snap.phase != ConnectionPhase.controlApiLost &&
           snap.phase != ConnectionPhase.disconnecting) {
-        await controller.selectNode(tag);
+        await controller.selectNode(node.tag);
       }
     } else if (key == 'quit') {
       await safeQuit();

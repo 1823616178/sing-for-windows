@@ -429,6 +429,8 @@ class NodeMeasurement {
 
 class NodeSummary {
   const NodeSummary({
+    this.portalProfileId,
+    this.portalDisplayName,
     required this.tag,
     required this.protocol,
     required this.transportSummary,
@@ -437,6 +439,9 @@ class NodeSummary {
     required this.isActive,
   });
 
+  final String? portalProfileId, portalDisplayName;
+  String get displayName => portalDisplayName ?? tag;
+  String get key => portalProfileId == null ? tag : 'profile:$portalProfileId';
   final String tag;
   final String protocol;
   final String transportSummary;
@@ -445,6 +450,8 @@ class NodeSummary {
   final bool isActive;
 
   factory NodeSummary.fromJson(Map<String, dynamic> j) => NodeSummary(
+    portalProfileId: j['portal']?['profile_id'] as String?,
+    portalDisplayName: j['portal']?['display_name'] as String?,
     tag: (j['tag'] as String?) ?? '',
     protocol: (j['protocol'] as String?) ?? '',
     transportSummary: (j['transport_summary'] as String?) ?? '',
@@ -543,6 +550,7 @@ class ProfileSummary {
     required this.interruptExistConnections,
     this.defaultNode,
     this.preferredNode,
+    this.requiresNodeSelection = false,
     required this.nodes,
     required this.ruleSources,
     required this.strippedFields,
@@ -577,7 +585,12 @@ class ProfileSummary {
   final bool interruptExistConnections;
   final String? defaultNode;
   final String? preferredNode;
+  final bool requiresNodeSelection;
   final List<NodeSummary> nodes;
+
+  String nodeLabel(String? tag) =>
+      nodes.where((n) => n.tag == tag).firstOrNull?.displayName ?? tag ?? '—';
+
   final List<RuleSourceSummary> ruleSources;
   final List<String> strippedFields;
   final List<String> warnings;
@@ -615,6 +628,7 @@ class ProfileSummary {
         (j['interrupt_exist_connections'] as bool?) ?? false,
     defaultNode: j['default_node'] as String?,
     preferredNode: j['preferred_node'] as String?,
+    requiresNodeSelection: j['requires_node_selection'] as bool? ?? false,
     nodes: ((j['nodes'] as List?) ?? const [])
         .map((e) => NodeSummary.fromJson(e as Map<String, dynamic>))
         .toList(growable: false),
@@ -1060,8 +1074,14 @@ class AppSnapshot {
     return null;
   }
 
-  String get displayNodeName =>
-      activeNode ?? preferredNode ?? activeProfile?.defaultNode ?? '—';
+  String get displayNodeName {
+    final profile = activeProfile;
+    if (activeNode == null && profile?.requiresNodeSelection == true) {
+      return '请重新选择节点';
+    }
+    final tag = activeNode ?? preferredNode ?? profile?.defaultNode;
+    return profile?.nodeLabel(tag) ?? tag ?? '—';
+  }
 
   String get formattedElapsed {
     if (!phase.isConnectedOrDegraded) return '—';

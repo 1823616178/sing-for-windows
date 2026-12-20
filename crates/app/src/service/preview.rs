@@ -46,6 +46,7 @@ impl AppService {
             None,
             false,
             None,
+            None,
         )
     }
 
@@ -82,6 +83,7 @@ impl AppService {
             Some(SourceSecret::Url(raw_url)),
             source_host,
             source_is_http,
+            None,
             None,
         )
     }
@@ -124,6 +126,7 @@ impl AppService {
                 None,
                 false,
                 Some(profile_id),
+                None,
             );
         }
 
@@ -153,6 +156,7 @@ impl AppService {
             redacted.as_ref().map(|r| r.host.clone()),
             redacted.as_ref().map(|r| r.is_http).unwrap_or(false),
             Some(profile_id),
+            None,
         )
     }
 
@@ -166,14 +170,20 @@ impl AppService {
         source_host: Option<String>,
         source_is_http: bool,
         target_profile_id: Option<String>,
+        catalog: Option<&portal::NodeCatalog>,
     ) -> Result<ImportPreview, AppError> {
         let trusted_origin =
             portal_trusted_origin(source_kind, source_host.as_deref(), source_is_http);
-        let analyzed = analyze_config_bytes_with_trusted_origin(
+        let mut analyzed = analyze_config_bytes_with_trusted_origin(
             &raw_bytes,
             self.cfg.allow_loopback_urls_for_tests,
             trusted_origin.as_deref(),
         )?;
+        if let Some(catalog) = catalog {
+            for node in &mut analyzed.nodes {
+                node.portal = catalog.get(&node.tag).cloned();
+            }
+        }
         let preview_id = format!("prv-{}", Uuid::new_v4().simple());
         let now = Utc::now().timestamp_millis();
 

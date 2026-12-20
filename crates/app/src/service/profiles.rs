@@ -1,5 +1,38 @@
 use super::*;
 
+fn node_catalog(config: &AnalyzedConfig) -> portal::NodeCatalog {
+    config
+        .nodes
+        .iter()
+        .filter_map(|n| Some((n.tag.clone(), n.portal.clone()?)))
+        .collect()
+}
+
+// The preferred ID belongs to this login, while selector tags belong to a
+// particular revision. A tag reused by a different inbound must not win.
+pub(super) fn remap_preference(record: &mut StoredProfileRecord) {
+    let Some(rev) = record
+        .revisions
+        .iter()
+        .find(|r| r.revision == record.current_revision)
+    else {
+        return;
+    };
+    if let Some(id) = &record.preferred_profile_id {
+        record.preferred_node = rev
+            .portal_nodes
+            .iter()
+            .find(|(_, n)| &n.profile_id == id)
+            .map(|(tag, _)| tag.clone());
+    } else {
+        record.preferred_profile_id = record
+            .preferred_node
+            .as_ref()
+            .and_then(|tag| rev.portal_nodes.get(tag))
+            .map(|n| n.profile_id.clone());
+    }
+}
+
 impl AppService {
     /// Commit a staged candidate revision into DPAPI-protected local storage.
     /// Does NOT silently restart an active connection!
@@ -114,14 +147,18 @@ impl AppService {
             existing.source_is_http = staged.source_is_http;
             existing.current_revision = next_rev;
             existing.updated_at_ms = now;
-            // Fallback preferred node if previous choice disappeared in the new revision.
-            if let Some(ref pref) = existing.preferred_node {
-                if !staged.analyzed.nodes.iter().any(|n| n.tag == *pref) {
-                    existing.preferred_node = staged.analyzed.default_node.clone();
-                }
+            if existing.preferred_profile_id.is_none()
+                && !staged
+                    .analyzed
+                    .nodes
+                    .iter()
+                    .any(|n| Some(&n.tag) == existing.preferred_node.as_ref())
+            {
+                existing.preferred_node = staged.analyzed.default_node.clone();
             }
             existing.revisions.push(ProfileRevisionRecord {
                 revision: next_rev,
+                portal_nodes: node_catalog(&staged.analyzed),
                 raw_sha256: staged.analyzed.raw_sha256.clone(),
                 core_version,
                 rules_ready: true,
@@ -129,6 +166,7 @@ impl AppService {
                 rule_hashes: staged.rule_hashes.clone(),
                 created_at_ms: now,
             });
+            remap_preference(existing);
             // Keep only current and last_good revisions in index/disk.
             let keep_good = existing.last_good_revision;
             existing
@@ -147,8 +185,10 @@ impl AppService {
                 current_revision: 1,
                 last_good_revision: None,
                 preferred_node: staged.analyzed.default_node.clone(),
+                preferred_profile_id: None,
                 revisions: vec![ProfileRevisionRecord {
                     revision: 1,
+                    portal_nodes: node_catalog(&staged.analyzed),
                     raw_sha256: staged.analyzed.raw_sha256.clone(),
                     core_version,
                     rules_ready: true,
@@ -158,6 +198,7 @@ impl AppService {
                 }],
                 updated_at_ms: now,
             });
+            remap_preference(index.profiles.last_mut().unwrap());
             (pid, 1)
         };
 
@@ -247,8 +288,10 @@ impl AppService {
             current_revision: 1,
             last_good_revision: None,
             preferred_node: preview.analyzed.default_node.clone(),
+            preferred_profile_id: None,
             revisions: vec![ProfileRevisionRecord {
                 revision: 1,
+                portal_nodes: node_catalog(&preview.analyzed),
                 raw_sha256: preview.analyzed.raw_sha256.clone(),
                 core_version: current_manifest().version.to_string(),
                 rules_ready: false,
@@ -258,6 +301,7 @@ impl AppService {
             }],
             updated_at_ms: now,
         });
+        remap_preference(index.profiles.last_mut().unwrap());
         self.store.save_index(&index)?;
         if matches!(preview.source_secret, Some(SourceSecret::Portal(_))) {
             inner.portal_profile_id = Some(pid.clone());
@@ -489,10 +533,14 @@ impl AppService {
         rec.current_revision = good_rev;
         if previous_node.is_some() {
             rec.preferred_node = previous_node;
+            rec.preferred_profile_id = None;
         }
+        remap_preference(rec);
         rec.updated_at_ms = Utc::now().timestamp_millis();
         let summary = load_summary(rec, &self.store, self.cfg.allow_loopback_urls_for_tests)?;
-        rec.preferred_node = summary.preferred_node.clone();
+        if rec.preferred_profile_id.is_none() {
+            rec.preferred_node = summary.preferred_node.clone();
+        }
         self.store.save_index(&index)?;
         inner.summaries.insert(profile_id.clone(), summary);
         inner.index = index;

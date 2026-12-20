@@ -394,7 +394,15 @@ pub enum ProfileSourceKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortalNodeInfo {
+    pub profile_id: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portal: Option<PortalNodeInfo>,
     pub tag: String,
     pub protocol: String,
     pub transport_summary: String,
@@ -462,6 +470,8 @@ pub struct ProfileSummary {
     pub interrupt_exist_connections: bool,
     pub default_node: Option<String>,
     pub preferred_node: Option<String>,
+    #[serde(default)]
+    pub requires_node_selection: bool,
     pub nodes: Vec<NodeSummary>,
     pub rule_sources: Vec<RuleSourceSummary>,
     pub stripped_fields: Vec<String>,

@@ -218,15 +218,31 @@ enum PortalUpdate { unchanged, review, saved }
 
 class PortalNode {
   PortalNode.fromJson(Map<String, dynamic> j)
-    : outbound = j['outbound_tag'] as String?,
+    : profileId = j['profile_id'] as String? ?? '',
+      clientName = (j['client_name'] as String? ?? '').trim(),
+      outbound = switch (j['outbound_tag']) {
+        String tag when tag.isNotEmpty => tag,
+        _ => null,
+      },
       serverId = j['server_id'] as String,
-      serverName = j['server_name'] as String,
-      inbound = j['inbound_tag'] as String,
+      serverName = j['server_name'] as String? ?? '',
+      inbound = j['inbound_tag'] as String? ?? '',
       protocol = j['protocol'] as String,
       enabled = j['enabled'] as bool,
       status = j['status'] as String;
 
+  final String profileId, clientName;
   final String? outbound;
+
+  String get displayName {
+    if (clientName.isNotEmpty) return outbound ?? clientName;
+    final server = serverName.isEmpty ? serverId : serverName;
+    return inbound.isEmpty ? server : '$server · $inbound';
+  }
+
+  bool matches(String tag, String? id) =>
+      outbound == tag && (profileId.isEmpty || id == null || profileId == id);
+
   final String serverId, serverName, inbound, protocol, status;
   final bool enabled;
   bool get supported => const {'tuic', 'vless', 'hysteria2'}.contains(protocol);
@@ -338,6 +354,24 @@ class PortalOverview {
       ? '默认分流（${routingLabel(effectiveRouting)}）'
       : routingLabel(selectedRouting!);
   bool inScope(PortalNode n) => server == null || n.serverId == server;
+  PortalNode? get recommendedNode => nodes
+      .where((n) => n.ready && n.serverId == recommended)
+      .firstOrNull;
+
+  // Changes to a public remark do not increment the agent revision.
+  bool nodeNamesChanged(PortalOverview previous) {
+    final before = {
+      for (final n in previous.nodes)
+        if (n.profileId.isNotEmpty && previous.inScope(n))
+          n.profileId: (n.clientName, n.outbound),
+    };
+    for (final n in nodes) {
+      if (n.profileId.isEmpty || !inScope(n)) continue;
+      if (before.remove(n.profileId) != (n.clientName, n.outbound)) return true;
+    }
+    return before.isNotEmpty;
+  }
+
   bool get downloadable =>
       accountIssue == null && nodes.any((n) => n.ready && inScope(n));
   final BigInt limit, used;

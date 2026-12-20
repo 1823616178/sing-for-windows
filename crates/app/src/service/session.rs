@@ -60,6 +60,44 @@ impl AppService {
         Ok(ProbeBatch { delays, countries })
     }
 
+    // Translate the running revision's selection into the saved revision.
+    fn remember_node(&self, inner: &mut AppInner, tag: &str) -> Result<(), AppError> {
+        let Some(id) = inner.index.active_profile_id.as_ref() else {
+            return Ok(());
+        };
+        let Some(saved) = inner.summaries.get(id) else {
+            return Ok(());
+        };
+        let source = inner.running.as_ref().unwrap_or(saved);
+        let Some(node) = source.nodes.iter().find(|node| node.tag == tag) else {
+            return Ok(());
+        };
+        let identity = node.portal.as_ref().map(|n| n.profile_id.clone());
+        if identity.is_none()
+            && !saved
+                .nodes
+                .iter()
+                .any(|n| n.tag == tag && n.portal.is_none())
+        {
+            return Ok(());
+        }
+        let mut index = inner.index.clone();
+        let Some(record) = index.profiles.iter_mut().find(|r| &r.id == id) else {
+            return Ok(());
+        };
+        if identity.is_some() && record.preferred_profile_id == identity
+            || identity.is_none() && record.preferred_node.as_deref() == Some(tag)
+        {
+            return Ok(());
+        }
+        record.preferred_profile_id = identity;
+        record.preferred_node = Some(tag.to_owned());
+        profiles::remap_preference(record);
+        self.store.save_index(&index)?;
+        inner.index = index;
+        Ok(())
+    }
+
     pub async fn select_node(
         &self,
         session_id: Option<String>,
@@ -108,20 +146,7 @@ impl AppService {
             if inner.coordinator.state().phase == ConnectionPhase::Connected {
                 inner.coordinator.state().active_session_id.clone()
             } else {
-                if inner
-                    .index
-                    .profiles
-                    .iter()
-                    .find(|p| p.id == active_pid)
-                    .is_some_and(|p| p.preferred_node.as_deref() != Some(member_tag.as_str()))
-                {
-                    let mut index = inner.index.clone();
-                    if let Some(r) = index.profiles.iter_mut().find(|p| p.id == active_pid) {
-                        r.preferred_node = Some(member_tag.clone());
-                        self.store.save_index(&index)?;
-                        inner.index = index;
-                    }
-                }
+                self.remember_node(&mut inner, &member_tag)?;
                 None
             }
         };
@@ -139,33 +164,8 @@ impl AppService {
                         if let Some(running) = inner.running.as_mut() {
                             running.preferred_node = Some(sel.active_node.clone());
                         }
-                        if let Some(active_pid) =
-                            inner.index.active_profile_id.clone().filter(|id| {
-                                inner.summaries.get(id).is_some_and(|p| {
-                                    p.nodes.iter().any(|n| n.tag == sel.active_node)
-                                })
-                            })
-                        {
-                            if inner
-                                .index
-                                .profiles
-                                .iter()
-                                .find(|p| p.id == active_pid)
-                                .is_some_and(|p| {
-                                    p.preferred_node.as_deref() != Some(sel.active_node.as_str())
-                                })
-                            {
-                                let mut index = inner.index.clone();
-                                if let Some(r) =
-                                    index.profiles.iter_mut().find(|p| p.id == active_pid)
-                                {
-                                    r.preferred_node = Some(sel.active_node.clone());
-                                    match self.store.save_index(&index) {
-                                        Ok(()) => inner.index = index,
-                                        Err(e) => inner.last_error = Some(e),
-                                    }
-                                }
-                            }
+                        if let Err(err) = self.remember_node(&mut inner, &sel.active_node) {
+                            inner.last_error = Some(err);
                         }
                     }
                     self.push_log(LogLevel::Info, "已成功切换节点");

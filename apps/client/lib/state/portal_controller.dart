@@ -184,7 +184,10 @@ class PortalController extends StateNotifier<PortalState>
         return;
       }
       final previous = state.data;
-      if (account.downloadable && previous?.downloadable != true) {
+      if (account.downloadable &&
+          (previous == null ||
+              !previous.downloadable ||
+              account.nodeNamesChanged(previous))) {
         await refresh();
         return;
       }

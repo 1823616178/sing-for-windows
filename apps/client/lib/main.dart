@@ -55,7 +55,8 @@ class _ChengliuAppState extends ConsumerState<ChengliuApp> {
     ref.listen<ClientUiState>(clientControllerProvider, (prev, next) {
       if (prev?.snapshot.phase != next.snapshot.phase ||
           prev?.snapshot.profiles != next.snapshot.profiles ||
-          prev?.snapshot.displayNodeName != next.snapshot.displayNodeName ||
+          prev?.snapshot.activeNode != next.snapshot.activeNode ||
+          prev?.snapshot.preferredNode != next.snapshot.preferredNode ||
           prev?.snapshot.effectiveProxyMode !=
               next.snapshot.effectiveProxyMode ||
           prev?.snapshot.effectiveRoutingMode !=

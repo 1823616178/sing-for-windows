@@ -581,7 +581,7 @@ void main() {
       expect(backend.syncCount, 1);
       await tester.tap(find.text('可用节点 1/2'));
       await tester.pumpAndSettle();
-      expect(find.text('香港中心'), findsOneWidget);
+      expect(find.text('香港中心 · HK-1'), findsOneWidget);
       expect(find.text('状态超时'), findsOneWidget);
       await tester.pump(const Duration(minutes: 15));
       await tester.pumpAndSettle();
@@ -593,7 +593,7 @@ void main() {
       await tester.tap(find.text('同步'));
       await tester.pumpAndSettle();
       expect(find.text('重新登录'), findsOneWidget);
-      expect(find.text('香港中心'), findsNothing);
+      expect(find.text('香港中心 · HK-1'), findsNothing);
       await tester.tap(find.text('重新登录'));
       await tester.pumpAndSettle();
       expect(find.text('重新登录账号'), findsOneWidget);

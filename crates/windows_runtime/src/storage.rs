@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileRevisionRecord {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub portal_nodes: std::collections::BTreeMap<String, chengliu_contract::PortalNodeInfo>,
     pub revision: u64,
     pub raw_sha256: String,
     pub core_version: String,
@@ -31,6 +33,8 @@ pub struct StoredProfileRecord {
     pub current_revision: u64,
     pub last_good_revision: Option<u64>,
     pub preferred_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_profile_id: Option<String>,
     pub revisions: Vec<ProfileRevisionRecord>,
     pub updated_at_ms: i64,
 }

@@ -204,6 +204,7 @@ class ClientController extends StateNotifier<ClientUiState> {
         !snap.cleanupRequired &&
         snap.core.verified &&
         saved != null &&
+        !saved.requiresNodeSelection &&
         saved.canActivate &&
         saved.checkPassed &&
         saved.rulesReady &&
@@ -1225,6 +1226,11 @@ class ClientController extends StateNotifier<ClientUiState> {
       showToast('请先添加并启用配置');
       return;
     }
+    if (profile.requiresNodeSelection) {
+      setPage(NavPage.nodes);
+      showToast('首选节点已不在当前配置中，请重新选择节点');
+      return;
+    }
     try {
       _pendingSwitch = restoreOnFailure;
       await _submitStart(profile);
@@ -1335,7 +1341,7 @@ class ClientController extends StateNotifier<ClientUiState> {
       _acceptSnapshot(snap);
       showToast(
         snap.phase == ConnectionPhase.connected
-            ? '已切换至节点：$memberTag'
+            ? '已切换至节点：${profile?.nodeLabel(memberTag) ?? memberTag}'
             : '已记住首选节点，下次连接时自动使用',
       );
     } catch (e) {

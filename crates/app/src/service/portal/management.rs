@@ -11,6 +11,27 @@ struct Link {
     generation_count: Option<u64>,
 }
 
+fn subscription_url(raw: &str, origin: &str) -> Result<Url, AppError> {
+    let url = Url::parse(raw).map_err(|_| invalid_response())?;
+    let token = url
+        .path()
+        .strip_prefix("/api/v1/portal/sub/")
+        .ok_or_else(invalid_response)?;
+    if url.origin().ascii_serialization() != origin
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !(32..=128).contains(&token.len())
+        || !token
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(invalid_response());
+    }
+    Ok(url)
+}
+
 impl AppService {
     pub async fn portal_health(&self, base: &str) -> Result<Value, AppError> {
         let portal = Portal::new(base)?;
@@ -113,6 +134,24 @@ impl AppService {
             }
             _ => return Err(error("请检查订阅链接的有效期（1–365 天）与最大访问次数")),
         };
+        // Only update an imported subscription if its encrypted source exactly
+        // matches this account's old URL. Never infer ownership from the host.
+        let origin = Url::parse(&portal.origin).map_err(|_| invalid_response())?;
+        let has_subscriptions = operation == "create"
+            && self.inner.lock().unwrap().index.profiles.iter().any(|p| {
+                p.source_kind == ProfileSourceKind::RemoteUrl
+                    && p.source_host.as_deref() == origin.host_str()
+            });
+        let old_subscription = if has_subscriptions {
+            let current: Link = portal.get(&session, "config-link").await?;
+            current
+                .sub_url
+                .as_deref()
+                .map(|raw| subscription_url(raw, &portal.origin))
+                .transpose()?
+        } else {
+            None
+        };
         let response = req
             .bearer_auth(&session.access_token)
             .send()
@@ -127,29 +166,32 @@ impl AppService {
             return Err(invalid_response());
         }
         let mut out = json!({"active":link.active,"expires_ts":link.expires_ts,"access_count":link.access_count,"max_access_count":link.max_access_count,"generation_count":link.generation_count});
+        if let Some(previous) = old_subscription {
+            let next = subscription_url(
+                link.sub_url.as_deref().ok_or_else(invalid_response)?,
+                &portal.origin,
+            )?;
+            let inner = self.inner.lock().unwrap();
+            self.ensure_portal_login(&inner, id)?;
+            let mut updated = 0;
+            for p in inner.index.profiles.iter().filter(|p| {
+                p.source_kind == ProfileSourceKind::RemoteUrl
+                    && p.source_host.as_deref() == origin.host_str()
+            }) {
+                if self.store.read_source_url(&p.id)?.as_deref() == Some(previous.as_str()) {
+                    self.store.write_source_url(&p.id, next.as_str())?;
+                    updated += 1;
+                }
+            }
+            out["updated_subscriptions"] = json!(updated);
+        }
         // Return the secret only on explicit copy, never in a snapshot or diagnostics.
         if operation == "copy" {
             if !link.active {
                 return Err(error("订阅链接已失效，请刷新后再试"));
             }
             let raw = link.sub_url.ok_or_else(invalid_response)?;
-            let url = Url::parse(&raw).map_err(|_| invalid_response())?;
-            let token = url
-                .path()
-                .strip_prefix("/api/v1/portal/sub/")
-                .ok_or_else(invalid_response)?;
-            if url.origin().ascii_serialization() != portal.origin
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some()
-                || !(32..=128).contains(&token.len())
-                || !token
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            {
-                return Err(invalid_response());
-            }
+            let url = subscription_url(&raw, &portal.origin)?;
             out["sub_url"] = json!(url.as_str());
         }
         Ok(out)

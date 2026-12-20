@@ -43,6 +43,17 @@ impl AppService {
                 .iter()
                 .any(|p| p.id == profile_id && p.source_kind == ProfileSourceKind::SbmPortal)
             {
+                if inner.index.profiles.iter().any(|p| {
+                    p.id == profile_id
+                        && p.preferred_profile_id.is_some()
+                        && p.preferred_node.is_none()
+                }) {
+                    return Err(AppError::new(
+                        ErrorCode::SelectorMemberMissing,
+                        ErrorStage::Launch,
+                        "首选节点已不在当前配置中，请重新选择节点",
+                    ));
+                }
                 let session = self.ensure_portal_login(&inner, &profile_id)?;
                 if let Some(block) = session.block() {
                     return Err(AppError::new(

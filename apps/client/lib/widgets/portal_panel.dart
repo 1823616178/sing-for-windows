@@ -37,9 +37,15 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
     final local = ref.watch(
       clientControllerProvider.select((s) => s.snapshot.activeProfile),
     );
-    final tags = local?.id == profile.id
-        ? local!.nodes.map((n) => n.tag).toSet()
-        : <String>{};
+    final tags = <String, NodeSummary>{
+      if (local?.id == profile.id)
+        for (final node in local!.nodes) node.tag: node,
+    };
+    bool linkedNode(PortalNode node) {
+      final match = tags[node.outbound];
+      return match != null && node.matches(match.tag, match.portalProfileId);
+    }
+    final recommended = data?.recommendedNode;
     final published =
         data?.nodes.where((n) => n.ready && data.inScope(n)).toList() ?? [];
     final mismatch =
@@ -47,7 +53,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
         data != null &&
         (published.length != tags.length ||
             published.any(
-              (n) => n.outbound != null && !tags.contains(n.outbound),
+              (n) => n.outbound != null && !linkedNode(n),
             ));
     final hasUnreadyNodes = data?.nodes.any((n) => !n.ready) ?? false;
     final nodesExpanded =
@@ -457,10 +463,10 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                       Divider(height: 1, thickness: 1, color: t.borderSubtle),
                   itemBuilder: (context, i) {
                     final n = data.nodes[i];
-                    final linked =
-                        n.outbound != null && tags.contains(n.outbound);
-                    final isRec = n.ready && n.serverId == data.recommended;
+                    final linked = linkedNode(n);
+                    final isRec = n == recommended;
                     return Padding(
+                      key: n.profileId.isEmpty ? null : ValueKey(n.profileId),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
                         vertical: 8,
@@ -473,7 +479,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 Text(
-                                  n.serverName,
+                                  n.displayName,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -498,7 +504,7 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
                           const SizedBox(width: 8),
                           if (linked) ...[
                             Tooltip(
-                              message: '本地节点 · ${n.outbound!}',
+                              message: '本地节点 · ${n.displayName}',
                               child: Icon(
                                 LucideIcons.link,
                                 size: 14,
@@ -553,7 +559,15 @@ class _PortalPanelState extends ConsumerState<PortalPanel> {
             const SizedBox(height: 10),
             OrbitBanner(tone: OrbitBannerTone.warning, message: state.message!),
           ],
-          if (profile.isActive &&
+          if (profile.isActive && profile.requiresNodeSelection) ...[
+            const SizedBox(height: 10),
+            OrbitBanner(
+              tone: OrbitBannerTone.warning,
+              message: running == null
+                  ? '首选节点已不在当前配置中，请重新选择节点。'
+                  : '新配置中没有原首选节点，请断开后重新选择节点。',
+            ),
+          ] else if (profile.isActive &&
               running != null &&
               running != profile.revision) ...[
             const SizedBox(height: 10),

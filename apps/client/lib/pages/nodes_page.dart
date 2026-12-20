@@ -88,18 +88,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
     final portal = snap.portalProfile?.id == profile.id
         ? ref.watch(portalProvider.select((s) => s.data))
         : null;
-    final recommended =
-        portal?.nodes
-            .where(
-              (n) =>
-                  n.ready &&
-                  n.serverId == portal.recommended &&
-                  portal.inScope(n),
-            )
-            .map((n) => n.outbound)
-            .whereType<String>()
-            .toSet() ??
-        <String>{};
+    final recommended = portal?.recommendedNode;
     final connected = snap.phase == ConnectionPhase.connected;
     final results = ref.watch(nodeProbeProvider);
     final probe = ref.read(nodeProbeProvider.notifier);
@@ -265,11 +254,13 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                 final canProbeOne =
                     enabled && !results.busy && tags.contains(node.tag);
                 return SizedBox(
-                  key: ValueKey(node.tag),
+                  key: ValueKey(node.key),
                   width: itemW,
                   child: _NodeCard(
                     node: node,
-                    recommended: recommended.contains(node.tag),
+                    recommended: recommended != null &&
+                        portal!.inScope(recommended) &&
+                        recommended.matches(node.tag, node.portalProfileId),
                     measurement: measurements[node.tag],
                     probing: results.probingTag == node.tag,
                     onProbeSingle: canProbeOne
@@ -349,7 +340,7 @@ class _NodeCardState extends State<_NodeCard> {
     return Semantics(
       button: true,
       selected: widget.isCurrent,
-      label: '${widget.node.tag} ${widget.node.transportSummary}',
+      label: '${widget.node.displayName} ${widget.node.transportSummary}',
       child: FocusableActionDetector(
         enabled: !widget.disabled,
         onShowHoverHighlight: (v) => setState(() => _hovered = v),
@@ -391,7 +382,7 @@ class _NodeCardState extends State<_NodeCard> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: NodeTitle(
-                          tag: widget.node.tag,
+                          tag: widget.node.displayName,
                           measurement: widget.measurement,
                           style: TextStyle(
                             fontSize: 14,

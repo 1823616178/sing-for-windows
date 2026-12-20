@@ -167,6 +167,7 @@ impl AnalyzedConfig {
             interrupt_exist_connections: self.interrupt_exist_connections,
             default_node: self.default_node.clone(),
             preferred_node: selected_tag,
+            requires_node_selection: false,
             nodes,
             rule_sources: self.rule_sources.clone(),
             stripped_fields: self.stripped_fields.clone(),
@@ -531,6 +532,7 @@ pub fn analyze_config_bytes_with_trusted_origin(
             let (_, ref mtype, mobj) = outbound_meta[mtag];
             let (proto, transport_summary) = describe_outbound_protocol(mtype, mobj);
             nodes.push(NodeSummary {
+                portal: None,
                 tag: mtag.to_string(),
                 protocol: proto,
                 transport_summary,

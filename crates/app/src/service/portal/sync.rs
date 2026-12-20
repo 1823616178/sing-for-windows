@@ -49,9 +49,15 @@ pub struct RulesManifest {
 
 #[derive(Serialize, Deserialize)]
 pub struct Node {
+    #[serde(default)]
+    pub profile_id: String,
+    #[serde(default)]
+    pub client_name: String,
     pub server_id: String,
+    #[serde(default)]
     pub server_name: String,
     pub outbound_tag: Option<String>,
+    #[serde(default)]
     pub inbound_tag: String,
     pub protocol: String,
     pub enabled: bool,
@@ -59,7 +65,7 @@ pub struct Node {
 }
 
 impl Node {
-    fn selected(&self, server: Option<&str>) -> bool {
+    pub(super) fn selected(&self, server: Option<&str>) -> bool {
         self.enabled
             && matches!(self.protocol.as_str(), "tuic" | "vless" | "hysteria2")
             && server.is_none_or(|id| id == self.server_id)
@@ -431,8 +437,12 @@ impl AppService {
     }
 
     pub async fn portal_overview(&self, id: &str) -> Result<Overview, AppError> {
-        let (portal, session, _) = self.portal_context(id).await?;
-        portal.overview(&session).await
+        let (portal, session, profile) = self.portal_context(id).await?;
+        let overview = portal.overview(&session).await?;
+        let catalog = overview.catalog();
+        self.inner.lock().unwrap().portal_catalog =
+            Some((id.to_owned(), profile.revision, catalog));
+        Ok(overview)
     }
 
     pub async fn portal_readiness(&self, id: &str) -> Result<Overview, AppError> {
@@ -490,6 +500,16 @@ impl AppService {
         if profile.revision != revision {
             return Err(error("配置已更新，请重新同步"));
         }
+        let mut catalog = match self.take_catalog(id) {
+            Some(catalog) => catalog?,
+            None if profile.nodes.iter().any(|n| n.portal.is_some()) => {
+                portal.read_overview(&session, false).await?.catalog()?
+            }
+            None => NodeCatalog::new(),
+        };
+        if catalog.is_empty() && profile.nodes.iter().any(|n| n.portal.is_some()) {
+            return Err(error("无法确认出站名称，请刷新节点列表并重新选择"));
+        }
         let response = portal
             .config_request(&session)
             .header("Accept", "application/json")
@@ -497,26 +517,27 @@ impl AppService {
             .send()
             .await
             .map_err(network)?;
-        if response.status() == StatusCode::NOT_MODIFIED {
-            return Ok(
-                if self.rules_manifest_changed(&portal, id, revision).await {
-                    SyncResult::Review
-                } else {
-                    SyncResult::Unchanged
-                },
-            );
+        let cached = response.status() == StatusCode::NOT_MODIFIED;
+        let mut raw = if cached {
+            Vec::new()
+        } else {
+            portal.read_config(&session, response).await?
+        };
+        if cached || hex::encode(Sha256::digest(&raw)) == profile.raw_sha256 {
+            if nodes::matches_config(&catalog, &profile.nodes) {
+                self.update_catalog(id, revision, catalog)?;
+                return Ok(
+                    if self.rules_manifest_changed(&portal, id, revision).await {
+                        SyncResult::Review
+                    } else {
+                        SyncResult::Unchanged
+                    },
+                );
+            }
+            raw = self.store.read_raw_config(id, revision)?;
         }
-        let raw = portal.read_config(&session, response).await?;
-        if hex::encode(Sha256::digest(&raw)) == profile.raw_sha256 {
-            return Ok(
-                if self.rules_manifest_changed(&portal, id, revision).await {
-                    SyncResult::Review
-                } else {
-                    SyncResult::Unchanged
-                },
-            );
-        }
-
+        self.verify_catalog(&portal, &session, &mut raw, &mut catalog)
+            .await?;
         {
             let inner = self.inner.lock().unwrap();
             if !inner.preferences.portal_auto_save
@@ -545,6 +566,7 @@ impl AppService {
             Some(&portal.origin),
         )?;
         if next.root == current.root {
+            self.update_catalog(id, revision, catalog)?;
             return Ok(SyncResult::Unchanged);
         }
         current.root.remove("outbounds");
@@ -560,6 +582,7 @@ impl AppService {
             profile.source_host,
             profile.source_is_http,
             Some(id.to_owned()),
+            Some(&catalog),
         )?;
         let staged = self
             .stage_rules(preview.preview_id.clone(), preview.raw_sha256, false)

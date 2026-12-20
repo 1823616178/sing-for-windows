@@ -49,7 +49,7 @@ class _NodeSidebar extends ConsumerWidget {
             return false;
           }
           if (query.isNotEmpty &&
-              !'${n.tag} ${n.protocol} ${n.transportSummary} ${results.measurements[n.tag]?.country ?? ''}'
+              !'${n.displayName} ${n.tag} ${n.protocol} ${n.transportSummary} ${results.measurements[n.tag]?.country ?? ''}'
                   .toLowerCase()
                   .contains(query)) {
             return false;
@@ -303,7 +303,7 @@ class _NodeSidebar extends ConsumerWidget {
                           ? (snap.activeNode == node.tag)
                           : (snap.preferredNode == node.tag || node.isSelected);
                       return OrbitInkWell(
-                        key: ValueKey(node.tag),
+                        key: ValueKey(node.key),
                         onTap: () => onSelectNode(node),
                         mouseCursor: SystemMouseCursors.click,
                         borderRadius: BorderRadius.circular(5),
@@ -340,7 +340,7 @@ class _NodeSidebar extends ConsumerWidget {
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
                                     NodeTitle(
-                                      tag: node.tag,
+                                      tag: node.displayName,
                                       measurement: measurement,
                                       style: TextStyle(
                                         fontSize: 13,

@@ -128,7 +128,7 @@ class NodeProbeController extends StateNotifier<NodeProbeState> {
       }
       result = best == null
           ? '没有节点返回延迟，保留当前节点'
-          : '最低延迟 $best · ${measurements[best]!.ms} ms';
+          : '最低延迟 ${_client.currentSnapshot.activeProfile?.nodeLabel(best) ?? best} · ${measurements[best]!.ms} ms';
       return best;
     } catch (e) {
       if (single != null) measurements[single] = const NodeMeasurement(null);

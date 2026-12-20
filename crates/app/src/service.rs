@@ -104,6 +104,8 @@ struct AppInner {
     index: StoredIndex,
     // The SBM session is independent of the profile used by the proxy.
     portal_profile_id: Option<String>,
+    // Reuse the account overview for its immediately following conditional download.
+    portal_catalog: Option<(String, u64, Result<portal::NodeCatalog, AppError>)>,
     summaries: HashMap<String, ProfileSummary>,
     running: Option<ProfileSummary>,
     // Keep endpoints private and pinned to the running revision, outside snapshots.
@@ -225,6 +227,7 @@ impl AppService {
             let mut seen = std::collections::HashSet::new();
             rec.revisions.retain(|r| seen.insert(r.revision));
             rec.revisions.reverse();
+            profiles::remap_preference(rec);
             if let Ok(summary) = load_summary(rec, &store, cfg.allow_loopback_urls_for_tests) {
                 summaries.insert(rec.id.clone(), summary);
             }
@@ -286,6 +289,7 @@ impl AppService {
             coordinator: SessionCoordinator::default(),
             index,
             portal_profile_id,
+            portal_catalog: None,
             summaries,
             running: None,
             running_servers: HashMap::new(),

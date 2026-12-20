@@ -344,7 +344,11 @@ Future<void> selectWithConsent(
     if (!await showSwitchNodeConfirmDialog(context, node: node)) return;
   }
   final now = ctrl.currentSnapshot;
-  if (now.sessionId != before.sessionId ||
+  if (now.activeProfile?.nodes.any(
+            (n) => n.key == node.key && n.tag == node.tag,
+          ) !=
+          true ||
+      now.sessionId != before.sessionId ||
       now.phase != before.phase ||
       now.activeProfile?.id != before.activeProfile?.id ||
       now.activeProfile?.revision != before.activeProfile?.revision) {
@@ -360,7 +364,7 @@ Future<bool> showSwitchNodeConfirmDialog(
 }) async {
   final ok = await showOrbitModal<bool>(
     context: context,
-    title: '切换到「${node.tag}」？',
+    title: '切换到「${node.displayName}」？',
     icon: LucideIcons.gitBranch,
     body: Text(
       '将使用 ${node.transportSummary}。切换可能中断正在进行的下载和通话。',
@@ -490,7 +494,7 @@ Future<void> showProfileDetailDialog(
         OrbitRowLine(
           title: '节点列表',
           subtitle:
-              '默认节点：${profile.defaultNode ?? "—"}',
+              '默认节点：${profile.nodeLabel(profile.defaultNode)}',
           trailing: OrbitTag(label: '${profile.nodeCount} 个节点'),
           showTopBorder: true,
         ),

@@ -68,6 +68,9 @@ pub(super) fn summary_for(rec: &StoredProfileRecord, analyzed: &AnalyzedConfig) 
         rec.updated_at_ms,
     );
     if let Some(rr) = rev {
+        for node in &mut sum.nodes {
+            node.portal = rr.portal_nodes.get(&node.tag).cloned();
+        }
         let hashes: HashMap<_, _> = rr.rule_hashes.iter().map(|h| (&h.tag, h)).collect();
         for rs in &mut sum.rule_sources {
             if let Some(h) = hashes.get(&rs.tag) {
@@ -99,11 +102,17 @@ pub(super) fn saved_summary(inner: &AppInner, rec: &StoredProfileRecord) -> Opti
     sum.has_rollback = rec
         .last_good_revision
         .is_some_and(|r| r != rec.current_revision);
+    sum.requires_node_selection =
+        rec.preferred_profile_id.is_some() && rec.preferred_node.is_none();
     sum.preferred_node = rec
         .preferred_node
         .clone()
         .filter(|tag| sum.nodes.iter().any(|n| &n.tag == tag))
-        .or_else(|| sum.default_node.clone());
+        .or_else(|| {
+            sum.default_node
+                .clone()
+                .filter(|_| !sum.requires_node_selection)
+        });
     let live = sum.is_active
         && inner
             .running

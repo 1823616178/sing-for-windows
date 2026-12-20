@@ -134,7 +134,9 @@ async fn mock(script: Vec<(&'static str, u16, String)>) -> (String, JoinHandle<(
                     posted,
                     json!({"name":"alice","password":" example9! ","display_name":"Alice","invite":"join-me"})
                 );
-            } else if expected.contains("/status ") {
+            } else if expected.contains("/status ")
+                || expected.starts_with("GET /api/v1/portal/sub/")
+            {
                 assert!(auth.is_none());
             } else {
                 assert_eq!(auth.unwrap(), format!("Bearer {bearer}"));
@@ -600,7 +602,11 @@ async fn login_preview_commit_restart_refresh_and_reauthenticate() {
         (ME, 200, account_reply()),
         (NODES, 200, node_reply()),
         (CONFIG, 200, VALID.into()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
         (CONFIG, 200, VALID.into()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
         (CONFIG, 401, "{}".into()),
         (CHECK, 200, STATUS.into()),
         (LOGIN, 200, login_reply()),
@@ -755,6 +761,8 @@ async fn reject_unsafe_urls_redirects_failed_login_and_unavailable_nodes() {
                 (ME, 200, account_reply()),
                 (NODES, 200, node_reply()),
                 (CONFIG, 409, TOKEN.into()),
+                (ME, 200, account_reply()),
+                (NODES, 200, node_reply()),
                 ("POST /api/v1/portal/logout HTTP/1.1", 200, "{}".into()),
             ],
             "权限",
@@ -1455,6 +1463,8 @@ async fn hourly_stats_activity_and_rotation_match_center() {
             200,
             format!("data: {events}\r\n\r\n: ping\n\ndata: []\n\n"),
         ),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
         (CONFIG, 200, VALID.into()),
         (ROTATE, 403, TOKEN.into()),
         (ROTATE, 409, TOKEN.into()),
@@ -1817,4 +1827,247 @@ async fn portal_announcements_public_authenticated_read_and_legacy_fallback() {
     );
 
     task.await.unwrap();
+}
+
+fn named_nodes(first: &str, second: &str, second_id: &str, remark: &str) -> String {
+    json!({"config_ready":true, "items":[
+        {"profile_id":"hk-a","server_id":"hk","server_name":"香港一号","inbound_tag":"tuic-in","protocol":"tuic","enabled":true,"status":"applied","client_name":first,"outbound_tag":first},
+        {"profile_id":second_id,"server_id":"hk","server_name":"香港一号","inbound_tag":"vl-in","protocol":"vless","enabled":true,"status":"applied","client_name":remark,"outbound_tag":second,"note":TOKEN}
+    ]}).to_string()
+}
+
+#[tokio::test]
+async fn public_remarks_follow_profile_ids_after_restart_renumber_clear_and_reuse() {
+    let name = "香港 · 日常";
+    let numbered = "香港 · 日常 (2)";
+    let old = VALID.replace("香港 01", name).replace("香港 02", numbered);
+    let cleared = VALID
+        .replace("香港 01", numbered)
+        .replace("香港 02", "hk-vless-alice");
+    let (base, server) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, named_nodes(name, numbered, "hk-b", name)),
+        (CONFIG, 200, old),
+        (ME, 200, account_reply()), // pre-connect quota check
+        (ME, 200, account_reply()),
+        (
+            NODES,
+            200,
+            named_nodes(numbered, "hk-vless-alice", "hk-b", ""),
+        ),
+        (CONFIG, 200, cleared.clone()),
+        (ME, 200, account_reply()),
+        (
+            NODES,
+            200,
+            named_nodes(numbered, "hk-vless-alice", "hk-c", ""),
+        ),
+        (CONFIG, 200, cleared),
+        (ME, 200, account_reply()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let preview = svc
+        .preview_portal_login(base, "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.summary.nodes[1]
+            .portal
+            .as_ref()
+            .unwrap()
+            .display_name,
+        numbered
+    );
+    let staged = svc
+        .stage_rules(preview.preview_id, preview.raw_sha256, false)
+        .await
+        .unwrap();
+    let profile = svc
+        .commit_profile(staged.staged_id, "work".into(), None, true)
+        .unwrap();
+    svc.select_node(None, "节点 选择".into(), numbered.into())
+        .await
+        .unwrap();
+    svc.update_preferences(chengliu_contract::UserPreferences {
+        portal_auto_save: true,
+        ..Default::default()
+    })
+    .unwrap();
+    drop(svc);
+    let svc = service(&dir);
+    let id = &profile.id;
+    svc.connect(id.clone(), 1).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !svc.get_snapshot().system_proxy_active {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(svc.get_snapshot().active_node.as_deref(), Some(numbered));
+    let overview = serde_json::to_value(svc.portal_overview(id).await.unwrap()).unwrap();
+    assert_eq!(overview["nodes"][1]["profile_id"], "hk-b");
+    assert_eq!(overview["nodes"][1]["client_name"], "");
+    assert!(!overview.to_string().contains(TOKEN));
+    svc.sync_portal_config(id, 1).await.unwrap();
+    // Until reconnect the active selector still uses the old names.
+    let sid = svc.get_snapshot().session_id;
+    let switched = svc
+        .select_node(sid.clone(), "节点 选择".into(), name.into())
+        .await
+        .unwrap();
+    assert_eq!(switched.active_node.as_deref(), Some(name));
+    assert_eq!(
+        switched.profiles[0].preferred_node.as_deref(),
+        Some(numbered)
+    );
+    svc.select_node(sid.clone(), "节点 选择".into(), numbered.into())
+        .await
+        .unwrap();
+    let snap = svc.disconnect(sid).await.unwrap();
+    assert_eq!(snap.profiles[0].revision, 2);
+    assert_eq!(snap.preferred_node.as_deref(), Some("hk-vless-alice"));
+    assert_eq!(
+        snap.profiles[0].nodes[1]
+            .portal
+            .as_ref()
+            .unwrap()
+            .display_name,
+        "香港一号 · vl-in"
+    );
+    svc.portal_overview(id).await.unwrap();
+    svc.sync_portal_config(id, 2).await.unwrap();
+    let snap = svc.get_snapshot();
+    assert!(snap.profiles[0].requires_node_selection);
+    assert_eq!(snap.preferred_node, None);
+    assert_eq!(
+        svc.connect(id.clone(), 2).await.unwrap_err().code,
+        ErrorCode::SelectorMemberMissing
+    );
+    let selected = svc
+        .select_node(None, "节点 选择".into(), numbered.into())
+        .await
+        .unwrap();
+    assert_eq!(selected.preferred_node.as_deref(), Some(numbered));
+    assert!(!selected.profiles[0].requires_node_selection);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn cached_config_learns_remarks_and_retries_inconsistent_exports_only_once() {
+    let (base, server) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (CONFIG, 200, VALID.into()),
+        (ME, 200, account_reply()),
+        (NODES, 200, named_nodes("香港 01", "香港 02", "hk-b", "")),
+        (CONFIG, 304, String::new()),
+        (ME, 200, account_reply()),
+        (NODES, 200, named_nodes("香港 01", "new", "hk-b", "new")),
+        (CONFIG, 304, String::new()),
+        (ME, 200, account_reply()),
+        (NODES, 200, named_nodes("香港 01", "new", "hk-b", "new")),
+        (CONFIG, 200, VALID.into()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let preview = svc
+        .preview_portal_login(base, "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    let staged = svc
+        .stage_rules(preview.preview_id, preview.raw_sha256, false)
+        .await
+        .unwrap();
+    let id = svc
+        .commit_profile(staged.staged_id, "work".into(), None, true)
+        .unwrap()
+        .id;
+    svc.portal_overview(&id).await.unwrap();
+    svc.sync_portal_config(&id, 1).await.unwrap();
+    let saved = service(&dir).get_snapshot();
+    assert_eq!(
+        saved.profiles[0].nodes[1]
+            .portal
+            .as_ref()
+            .unwrap()
+            .display_name,
+        "香港一号 · vl-in"
+    );
+    svc.portal_overview(&id).await.unwrap();
+    let err = svc.sync_portal_config(&id, 1).await.unwrap_err();
+    assert!(err.user_message.contains("重新选择"));
+    assert_eq!(svc.get_snapshot().profiles[0].revision, 1);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn subscription_replacement_only_updates_the_exact_old_source_after_confirmation() {
+    const OLD: &str = "/api/v1/portal/sub/0123456789012345678901234567890123456789012";
+    const NEW: &str = "/api/v1/portal/sub/abcdefghijklmnopqrstuvwxyz12345678901234567";
+    const OLD_REQUEST: &str =
+        "GET /api/v1/portal/sub/0123456789012345678901234567890123456789012 HTTP/1.1";
+    let link =
+        |path: &str| json!({"active":true, "sub_url":format!("{{CENTER}}{path}")}).to_string();
+    let (base, server) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (CONFIG, 200, VALID.into()),
+        (OLD_REQUEST, 200, VALID.into()),
+        (OLD_REQUEST, 403, TOKEN.into()),
+        ("GET /api/v1/portal/config-link HTTP/1.1", 200, link(OLD)),
+        ("POST /api/v1/portal/config-link HTTP/1.1", 200, link(NEW)),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let preview = svc
+        .preview_portal_login(base.clone(), "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    let staged = svc
+        .stage_rules(preview.preview_id, preview.raw_sha256, false)
+        .await
+        .unwrap();
+    let id = svc
+        .commit_profile(staged.staged_id, "work".into(), None, true)
+        .unwrap()
+        .id;
+    let p = svc
+        .preview_import_url(format!("{base}{OLD}"), true, None)
+        .await
+        .unwrap();
+    let st = svc
+        .stage_rules(p.preview_id, p.raw_sha256, false)
+        .await
+        .unwrap();
+    let remote = svc
+        .commit_profile(st.staged_id, "remote".into(), None, false)
+        .unwrap();
+    let err = svc
+        .refresh_profile_preview(remote.id.clone(), true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.user_message, "授权或配置已改变，请重新生成订阅");
+    let result = svc
+        .portal_link(&id, "create", 7, Some(5), None)
+        .await
+        .unwrap();
+    assert_eq!(result["updated_subscriptions"], 1);
+    assert!(!result.to_string().contains(NEW));
+    let store = ProfileStore::new(dir.path().to_owned()).unwrap();
+    assert_eq!(
+        store.read_source_url(&remote.id).unwrap(),
+        Some(format!("{base}{NEW}"))
+    );
+    server.await.unwrap();
 }

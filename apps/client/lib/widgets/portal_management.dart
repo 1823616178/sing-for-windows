@@ -281,7 +281,7 @@ class _SubscriptionState extends State<_Subscription> {
         context,
         create ? '生成新订阅链接？' : '撤销订阅链接？',
         create
-            ? '将生成一条新的专属订阅链接，并使旧链接失效。拿到链接即可下载你的节点配置，请勿泄露给他人。'
+            ? '旧链接将失效。本机使用该旧链接的订阅会换成新地址，其他设备请手动更新。请勿分享订阅链接。'
             : '撤销后该订阅链接将立即失效（其他设备上已经导入的配置不受影响）。',
         create ? '确认生成' : '确认撤销',
       );
@@ -307,6 +307,9 @@ class _SubscriptionState extends State<_Subscription> {
         message = '已复制订阅链接，请勿分享给他人';
       } else {
         info = result;
+        if ((result['updated_subscriptions'] as int? ?? 0) > 0) {
+          message = '本机订阅地址已替换，请在配置页更新节点。';
+        }
       }
     } catch (e) {
       message = e is ClientError ? e.userMessage : '操作未完成，请刷新后重试';

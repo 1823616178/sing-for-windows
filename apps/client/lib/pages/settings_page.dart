@@ -214,7 +214,7 @@ class SettingsPage extends StatelessWidget {
                 children: [
                   OrbitRowLine(
                     title: '自动保存账号节点更新',
-                    subtitle: '每 15 分钟检查一次节点变化；仅自动保存安全的节点列表更新，路由或 DNS 变动仍会请你确认。',
+                    subtitle: '检测到节点备注变化时同步检查配置。仅自动保存安全的节点列表更新，路由或 DNS 变动仍需确认。',
                     trailing: OrbitSwitch(
                       value: prefs.portalAutoSave,
                       semanticLabel: '自动保存账号节点更新',

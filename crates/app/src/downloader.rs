@@ -125,6 +125,16 @@ pub async fn fetch_safe_bytes_with_trusted_origin(
             continue;
         }
 
+        if resp.status() == reqwest::StatusCode::FORBIDDEN
+            && stage == ErrorStage::Import
+            && resp.url().path().starts_with("/api/v1/portal/sub/")
+        {
+            return Err(AppError::new(
+                ErrorCode::UrlInvalid,
+                stage,
+                "授权或配置已改变，请重新生成订阅",
+            ));
+        }
         if !resp.status().is_success() {
             return Err(AppError::new(
                 ErrorCode::UrlInvalid,
