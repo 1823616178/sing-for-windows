@@ -43,6 +43,7 @@ pub struct SelectorSnapshot {
 }
 
 const TRAFFIC_TIMEOUT: Duration = Duration::from_secs(3);
+const SELECT_PUT_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Deserialize)]
 struct TrafficFrame {
@@ -202,7 +203,7 @@ impl ClashApiClient {
     }
 
     pub async fn get_selector(&self, group_tag: &str) -> Result<SelectorSnapshot, AppError> {
-        self.probe_selector(group_tag).await.map_err(|issue| {
+        self.read_single_selector(group_tag).await.map_err(|issue| {
             let code = if issue == ProbeIssue::SelectorMissing {
                 ErrorCode::SelectorMemberMissing
             } else {
@@ -217,6 +218,22 @@ impl ClashApiClient {
             AppError::new(code, ErrorStage::ControlApi, message)
                 .retryable(code == ErrorCode::ControlApiLost)
         })
+    }
+
+    async fn read_single_selector(&self, group_tag: &str) -> Result<SelectorSnapshot, ProbeIssue> {
+        if matches!(group_tag, "" | "." | "..") {
+            return Err(ProbeIssue::SelectorMissing);
+        }
+        let path = format!("proxies/{}", encode_group_segment(group_tag));
+        match self.read_control::<ProxyEntry>(&path).await {
+            Ok(entry) if !entry.all.is_empty() || entry.now.is_some() => Ok(SelectorSnapshot {
+                group_tag: group_tag.to_string(),
+                active_node: entry.now.unwrap_or_default(),
+                members: entry.all,
+            }),
+            Ok(_) | Err(ProbeIssue::Http(404)) => Err(ProbeIssue::SelectorMissing),
+            Err(issue) => Err(issue),
+        }
     }
 
     pub(super) async fn probe_selector(
@@ -236,51 +253,95 @@ impl ClashApiClient {
         })
     }
 
-    /// Switch selector member via `PUT /proxies/{encoded_group}` and ALWAYS read back via `GET /proxies`.
+    /// Switch selector member via `PUT /proxies/{encoded_group}` and ALWAYS read back
+    /// via `GET /proxies/{encoded_group}`. When `known_members` is supplied from the
+    /// live session, skip the redundant pre-PUT lookup so switching only takes two
+    /// loopback requests.
     pub async fn select_member(
         &self,
         group_tag: &str,
         member_tag: &str,
+        known_members: Option<&[String]>,
     ) -> Result<SelectorSnapshot, AppError> {
-        // Pre-validate that `member_tag` is an actual member of `group_tag`.
-        let before = self.get_selector(group_tag).await?;
-        if !before.members.iter().any(|m| m == member_tag) {
-            return Err(AppError::new(
-                ErrorCode::SelectorMemberMissing,
-                ErrorStage::ControlApi,
-                format!("当前配置中没有找到节点「{member_tag}」"),
-            ));
+        self.select_member_with_timeout(group_tag, member_tag, known_members, SELECT_PUT_TIMEOUT)
+            .await
+    }
+
+    async fn select_member_with_timeout(
+        &self,
+        group_tag: &str,
+        member_tag: &str,
+        known_members: Option<&[String]>,
+        put_timeout: Duration,
+    ) -> Result<SelectorSnapshot, AppError> {
+        if let Some(members) = known_members {
+            if !members.iter().any(|m| m == member_tag) {
+                return Err(AppError::new(
+                    ErrorCode::SelectorMemberMissing,
+                    ErrorStage::ControlApi,
+                    format!("当前配置中没有找到节点「{member_tag}」"),
+                ));
+            }
+        } else {
+            let before = self.get_selector(group_tag).await?;
+            if !before.members.iter().any(|m| m == member_tag) {
+                return Err(AppError::new(
+                    ErrorCode::SelectorMemberMissing,
+                    ErrorStage::ControlApi,
+                    format!("当前配置中没有找到节点「{member_tag}」"),
+                ));
+            }
         }
 
         let encoded_group = encode_group_segment(group_tag);
         let url = format!("{}/proxies/{encoded_group}", self.base_url);
         let body = serde_json::json!({ "name": member_tag });
 
-        let resp = self
+        let put_result = self
             .http
             .put(&url)
             .bearer_auth(&self.secret)
             .json(&body)
+            .timeout(put_timeout)
             .send()
-            .await
-            .map_err(|_| {
-                AppError::new(
+            .await;
+
+        match put_result {
+            Ok(resp) => {
+                if resp.status() == reqwest::StatusCode::BAD_REQUEST {
+                    return Err(AppError::new(
+                        ErrorCode::SelectorMemberMissing,
+                        ErrorStage::ControlApi,
+                        format!("当前配置中没有找到节点「{member_tag}」"),
+                    ));
+                }
+                if !resp.status().is_success() {
+                    return Err(AppError::new(
+                        ErrorCode::ControlApiLost,
+                        ErrorStage::ControlApi,
+                        format!(
+                            "切换节点失败，代理核心返回异常 ({})",
+                            resp.status().as_u16()
+                        ),
+                    ));
+                }
+            }
+            Err(_) => {
+                // Under TUN/gVisor, sing-box may have already updated the selector
+                // while synchronously interrupting existing connections past the PUT
+                // timeout. Read back once before reporting a false failure.
+                if let Ok(after) = self.get_selector(group_tag).await {
+                    if after.active_node == member_tag {
+                        return Ok(after);
+                    }
+                }
+                return Err(AppError::new(
                     ErrorCode::ControlApiLost,
                     ErrorStage::ControlApi,
                     "切换节点请求发送失败，已保持当前节点不变",
                 )
-                .retryable(true)
-            })?;
-
-        if !resp.status().is_success() {
-            return Err(AppError::new(
-                ErrorCode::ControlApiLost,
-                ErrorStage::ControlApi,
-                format!(
-                    "切换节点失败，代理核心返回异常 ({})",
-                    resp.status().as_u16()
-                ),
-            ));
+                .retryable(true));
+            }
         }
 
         // Mandatory read-back verification (03-core-config.md & W02).
@@ -608,5 +669,134 @@ mod tests {
         assert!(!enc.contains('/'));
         assert!(enc.contains("%20"));
         assert!(enc.contains("%2F"));
+    }
+
+    #[tokio::test]
+    async fn select_member_skips_redundant_get_and_recovers_after_put_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api =
+            ClashApiClient::new(listener.local_addr().unwrap().port(), "demo".into()).unwrap();
+        let members = vec!["香港 01".to_string(), "香港 02".to_string()];
+
+        // Unknown member is rejected locally without touching HTTP.
+        let missing = api
+            .select_member("节点 选择", "不存在", Some(&members))
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, ErrorCode::SelectorMemberMissing);
+
+        let task = tokio::spawn(async move {
+            let group_path = format!("/proxies/{}", encode_group_segment("节点 选择"));
+
+            // Round 1 (fast path): expects PUT directly (no pre-PUT GET), then single-group GET.
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s1.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.starts_with(&format!("PUT {group_path} ")),
+                "expected PUT directly, got: {req}"
+            );
+            s1.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            drop(s1);
+
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let n = s2.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.starts_with(&format!("GET {group_path} ")),
+                "expected single-group GET, got: {req}"
+            );
+            let body = serde_json::json!({
+                "now": "香港 02",
+                "all": ["香港 01", "香港 02"]
+            })
+            .to_string();
+            s2.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            drop(s2);
+
+            // Round 2 (PUT stalls past timeout after switching): read-back recovers success.
+            let (mut s3, _) = listener.accept().await.unwrap();
+            let n = s3.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.starts_with(&format!("PUT {group_path} ")));
+            // Keep socket open longer than test PUT timeout to simulate slow interruptGroup.
+            let hold = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                drop(s3);
+            });
+
+            let (mut s4, _) = listener.accept().await.unwrap();
+            let n = s4.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.starts_with(&format!("GET {group_path} ")));
+            let body = serde_json::json!({
+                "now": "香港 01",
+                "all": ["香港 01", "香港 02"]
+            })
+            .to_string();
+            s4.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            drop(s4);
+            hold.await.unwrap();
+
+            // Round 3: HTTP 400 on PUT maps to SelectorMemberMissing.
+            let (mut s5, _) = listener.accept().await.unwrap();
+            let _ = s5.read(&mut buf).await.unwrap();
+            let body = br#"{"message":"not found"}"#;
+            s5.write_all(
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            s5.write_all(body).await.unwrap();
+        });
+
+        let fast = api
+            .select_member("节点 选择", "香港 02", Some(&members))
+            .await
+            .unwrap();
+        assert_eq!(fast.active_node, "香港 02");
+
+        let recovered = api
+            .select_member_with_timeout(
+                "节点 选择",
+                "香港 01",
+                Some(&members),
+                Duration::from_millis(120),
+            )
+            .await
+            .unwrap();
+        assert_eq!(recovered.active_node, "香港 01");
+
+        let bad = api
+            .select_member("节点 选择", "香港 02", Some(&members))
+            .await
+            .unwrap_err();
+        assert_eq!(bad.code, ErrorCode::SelectorMemberMissing);
+
+        task.await.unwrap();
     }
 }

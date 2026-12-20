@@ -200,4 +200,28 @@ void main() {
     expect(find.text('波斯尼亚和黑塞哥维那'), findsOneWidget);
     expect(b.probeCount, 1);
   });
+
+  testWidgets('Manual node switch cancels active probing and stops new batches', (
+    t,
+  ) async {
+    final b = _SlowBackend();
+    final c = await _open(t, b);
+    await t.tap(find.text('一键测速'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(b.requests.length, 2);
+    expect(find.text('停止测速 · 6/13'), findsOneWidget);
+
+    await t.tap(find.text('n2'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(c.currentSnapshot.activeNode, 'n2');
+    expect(find.text('已停止测速'), findsOneWidget);
+
+    b.pending.complete(
+      List.filled(6, const NodeMeasurement(1, countryCode: 'SG')),
+    );
+    await t.pumpAndSettle();
+    expect(b.requests.length, 2);
+  });
 }

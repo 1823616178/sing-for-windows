@@ -100,6 +100,7 @@ struct PendingStaged {
 
 struct AppInner {
     seq: u64,
+    control_epoch: u64,
     coordinator: SessionCoordinator,
     index: StoredIndex,
     // The SBM session is independent of the profile used by the proxy.
@@ -286,6 +287,7 @@ impl AppService {
         let tun_service_installed = runtime.tun_service_installed();
         let mut inner = AppInner {
             seq: 1 + failures.len() as u64,
+            control_epoch: 0,
             coordinator: SessionCoordinator::default(),
             index,
             portal_profile_id,

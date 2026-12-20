@@ -4,6 +4,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
+import '../state/node_probe_controller.dart';
 import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
 import 'orbit_ui.dart';
@@ -339,6 +340,10 @@ Future<void> selectWithConsent(
       before.phase == ConnectionPhase.controlApiLost) {
     return;
   }
+  ProviderContainer? container;
+  try {
+    container = ProviderScope.containerOf(context, listen: false);
+  } catch (_) {}
   if (before.phase == ConnectionPhase.connected &&
       (before.activeProfile?.interruptExistConnections ?? true)) {
     if (!await showSwitchNodeConfirmDialog(context, node: node)) return;
@@ -354,6 +359,11 @@ Future<void> selectWithConsent(
       now.activeProfile?.revision != before.activeProfile?.revision) {
     ctrl.showToast('配置或会话已变化，请重新选择');
     return;
+  }
+  // Cancel any in-flight latency probing so subsequent probe batches do not
+  // compete with the node switch for the single helper IPC pipe.
+  if (container != null && container.read(nodeProbeProvider).busy) {
+    container.read(nodeProbeProvider.notifier).cancel();
   }
   await ctrl.selectNode(node.tag);
 }

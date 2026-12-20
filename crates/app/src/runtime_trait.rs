@@ -10,7 +10,8 @@ use chengliu_windows_runtime::{
 };
 use chrono::Utc;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
 pub struct StartSessionArgs {
@@ -169,11 +170,27 @@ pub trait KernelRuntime: Send + Sync {
     async fn purge_protected_caches(&self, _profile_ids: &[String]) {}
 }
 
+struct PriorityGuard(Arc<AtomicUsize>);
+
+impl PriorityGuard {
+    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for PriorityGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Production Windows runtime managing the short-lived elevated helper over a restricted Named Pipe.
 pub struct WindowsKernelRuntime {
     mode: HelperLaunchMode,
     store: ProfileStore,
-    active_helper: std::sync::Arc<Mutex<Option<LaunchedHelper>>>,
+    active_helper: Arc<Mutex<Option<LaunchedHelper>>>,
+    priority_waiters: Arc<AtomicUsize>,
 }
 
 impl WindowsKernelRuntime {
@@ -182,6 +199,7 @@ impl WindowsKernelRuntime {
             mode,
             store,
             active_helper: Default::default(),
+            priority_waiters: Default::default(),
         }
     }
 
@@ -189,8 +207,9 @@ impl WindowsKernelRuntime {
         &self,
         session_id: &str,
         req: HelperRequest,
+        priority: bool,
     ) -> Result<SessionStatusInfo, AppError> {
-        let resp = self.send_on_active(session_id, req).await?;
+        let resp = self.send_on_active(session_id, req, priority).await?;
         match resp {
             HelperResponse::StatusReport {
                 alive,
@@ -245,12 +264,38 @@ impl WindowsKernelRuntime {
         &self,
         sid: &str,
         req: HelperRequest,
+        priority: bool,
     ) -> Result<HelperResponse, AppError> {
         let active = self.active_helper.clone();
+        let waiters = self.priority_waiters.clone();
         let sid = sid.to_owned();
+        let is_poll = matches!(req, HelperRequest::PollStatus { .. });
+        let yielded_err = move || {
+            if is_poll {
+                AppError::new(
+                    ErrorCode::Busy,
+                    ErrorStage::ControlApi,
+                    "控制命令优先执行，跳过本轮心跳查询",
+                )
+            } else {
+                AppError::new(
+                    ErrorCode::OperationCancelled,
+                    ErrorStage::ControlApi,
+                    "正在执行节点切换或连接操作，已暂停本批测速",
+                )
+            }
+        };
+        if !priority && waiters.load(Ordering::Acquire) > 0 {
+            return Err(yielded_err());
+        }
+        let guard = priority.then(|| PriorityGuard::acquire(&waiters));
         tokio::task::spawn_blocking(move || {
-            let mut guard = active.lock().unwrap();
-            let helper = guard
+            let _priority = guard;
+            let mut slot = active.lock().unwrap();
+            if !priority && waiters.load(Ordering::Acquire) > 0 {
+                return Err(yielded_err());
+            }
+            let helper = slot
                 .as_mut()
                 .filter(|h| h.session_id == sid)
                 .ok_or_else(stale_session)?;
@@ -444,7 +489,7 @@ impl KernelRuntime for WindowsKernelRuntime {
             group_tag: group_tag.to_string(),
             member_tag: member_tag.to_string(),
         };
-        let resp = self.send_on_active(session_id, req).await?;
+        let resp = self.send_on_active(session_id, req, true).await?;
         match resp {
             HelperResponse::NodeSelected {
                 group_tag,
@@ -474,7 +519,7 @@ impl KernelRuntime for WindowsKernelRuntime {
             session_id: session_id.to_string(),
             mode,
         };
-        match self.send_on_active(session_id, req).await? {
+        match self.send_on_active(session_id, req, true).await? {
             HelperResponse::RoutingModeSet { mode, .. } => Ok(mode),
             HelperResponse::Error { error } => Err(error),
             _ => Err(AppError::new(
@@ -490,7 +535,7 @@ impl KernelRuntime for WindowsKernelRuntime {
             session_id: session_id.to_string(),
             enabled,
         };
-        match self.send_on_active(session_id, req).await? {
+        match self.send_on_active(session_id, req, true).await? {
             HelperResponse::SystemProxyUpdated { enabled, .. } => Ok(enabled),
             HelperResponse::Error { error } => Err(error),
             _ => Err(AppError::new(
@@ -514,6 +559,7 @@ impl KernelRuntime for WindowsKernelRuntime {
                     session_id: sid.to_owned(),
                     members,
                 },
+                false,
             )
             .await?
         {
@@ -533,6 +579,7 @@ impl KernelRuntime for WindowsKernelRuntime {
             HelperRequest::QueryStatus {
                 session_id: session_id.into(),
             },
+            true,
         )
         .await
     }
@@ -543,6 +590,7 @@ impl KernelRuntime for WindowsKernelRuntime {
             HelperRequest::PollStatus {
                 session_id: session_id.into(),
             },
+            false,
         )
         .await
     }
@@ -552,6 +600,7 @@ impl KernelRuntime for WindowsKernelRuntime {
         session_id: &str,
         reason: &str,
     ) -> Result<StopSessionInfo, AppError> {
+        let _priority = PriorityGuard::acquire(&self.priority_waiters);
         let helper_opt = {
             let mut slot = self.active_helper.lock().unwrap();
             if slot.as_ref().is_some_and(|h| h.session_id != session_id) {
@@ -896,6 +945,8 @@ pub struct FakeKernelRuntime {
     pub current_system_proxy_active: Mutex<bool>,
     pub running_session: Mutex<Option<String>>,
     pub start_delay_ms: Mutex<u64>,
+    pub poll_delay_ms: Mutex<u64>,
+    pub poll_busy_once: Mutex<bool>,
     pub probe_results: Mutex<std::collections::HashMap<String, u32>>,
     pub last_start_core_version: Mutex<Option<String>>,
     pub last_staged_core_zip: Mutex<Option<PathBuf>>,
@@ -1130,6 +1181,28 @@ impl KernelRuntime for FakeKernelRuntime {
             recent_error_kinds: Vec::new(),
             exit_code: None,
         })
+    }
+
+    async fn poll_status(&self, session_id: &str) -> Result<SessionStatusInfo, AppError> {
+        {
+            let mut busy = self.poll_busy_once.lock().unwrap();
+            if *busy {
+                *busy = false;
+                return Err(AppError::new(
+                    ErrorCode::Busy,
+                    ErrorStage::ControlApi,
+                    "test poll yielded",
+                ));
+            }
+        }
+        // Snapshot pre-delay state so tests can exercise a slow in-flight poll
+        // completing after a concurrent node switch.
+        let snapshot = self.query_status(session_id).await;
+        let delay = *self.poll_delay_ms.lock().unwrap();
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+        }
+        snapshot
     }
 
     async fn stop_session(

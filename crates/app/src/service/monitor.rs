@@ -76,18 +76,24 @@ impl AppService {
 
         loop {
             interval.tick().await;
-            let _permit = self.lifecycle.lock().await;
-            let still_active = {
+            let epoch_before = {
+                // Never hold `lifecycle` across a status IPC; yield immediately when a
+                // user-initiated command (e.g. select_node / disconnect) is already running.
+                let Ok(_busy_check) = self.lifecycle.try_lock() else {
+                    continue;
+                };
                 let inner = self.inner.lock().unwrap();
-                inner.coordinator.state().active_session_id.as_deref() == Some(session_id.as_str())
-                    && matches!(
-                        inner.coordinator.state().phase,
-                        ConnectionPhase::Connected | ConnectionPhase::ControlApiLost
-                    )
+                let still_active =
+                    inner.coordinator.state().active_session_id.as_deref() == Some(session_id.as_str())
+                        && matches!(
+                            inner.coordinator.state().phase,
+                            ConnectionPhase::Connected | ConnectionPhase::ControlApiLost
+                        );
+                if !still_active {
+                    break;
+                }
+                inner.control_epoch
             };
-            if !still_active {
-                break;
-            }
 
             match self.runtime.poll_status(&session_id).await {
                 Ok(status) => {
@@ -102,6 +108,19 @@ impl AppService {
                         );
                     }
                     if !status.alive {
+                        let _permit = self.lifecycle.lock().await;
+                        let still_owner = self
+                            .inner
+                            .lock()
+                            .unwrap()
+                            .coordinator
+                            .state()
+                            .active_session_id
+                            .as_deref()
+                            == Some(session_id.as_str());
+                        if !still_owner {
+                            break;
+                        }
                         self.push_log(
                             LogLevel::Error,
                             Diagnostic::KernelExited(
@@ -127,6 +146,21 @@ impl AppService {
                     let mut tick_event = None;
                     {
                         let mut inner = self.inner.lock().unwrap();
+                        let still_active =
+                            inner.coordinator.state().active_session_id.as_deref()
+                                == Some(session_id.as_str())
+                                && matches!(
+                                    inner.coordinator.state().phase,
+                                    ConnectionPhase::Connected | ConnectionPhase::ControlApiLost
+                                );
+                        if !still_active {
+                            break;
+                        }
+                        // A concurrent select_node / set_routing_mode / resync_session superseded
+                        // this in-flight poll; skip applying stale node or phase fields.
+                        if inner.control_epoch != epoch_before {
+                            continue;
+                        }
                         inner.elapsed_secs = status.elapsed_secs;
                         if let Some(node) = status.active_node {
                             if !node.is_empty() {
@@ -215,7 +249,23 @@ impl AppService {
                         let _ = self.events.send(ev);
                     }
                 }
+                Err(error) if error.code == ErrorCode::Busy => {
+                    continue;
+                }
                 Err(error) if error.code == ErrorCode::IpcDisconnected => {
+                    let _permit = self.lifecycle.lock().await;
+                    let still_owner = self
+                        .inner
+                        .lock()
+                        .unwrap()
+                        .coordinator
+                        .state()
+                        .active_session_id
+                        .as_deref()
+                        == Some(session_id.as_str());
+                    if !still_owner {
+                        break;
+                    }
                     self.push_log(
                         LogLevel::Error,
                         "后台助手通信意外中断，正在检查并还原网络设置",
@@ -226,6 +276,19 @@ impl AppService {
                 Err(_) => {
                     let changed = {
                         let mut inner = self.inner.lock().unwrap();
+                        let still_active =
+                            inner.coordinator.state().active_session_id.as_deref()
+                                == Some(session_id.as_str())
+                                && matches!(
+                                    inner.coordinator.state().phase,
+                                    ConnectionPhase::Connected | ConnectionPhase::ControlApiLost
+                                );
+                        if !still_active {
+                            break;
+                        }
+                        if inner.control_epoch != epoch_before {
+                            continue;
+                        }
                         let was_connected =
                             inner.coordinator.state().phase == ConnectionPhase::Connected;
                         inner.coordinator.mark_control_api_lost(&session_id);

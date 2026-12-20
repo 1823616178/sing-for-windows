@@ -82,6 +82,7 @@ struct ActiveSession {
     proxy_guard: Option<std::process::ChildStdin>,
     session_id: String,
     selector_tag: String,
+    selector_members: Vec<String>,
     selector: Option<SelectorSnapshot>,
     selector_checked: Instant,
     proxy_checked: Instant,
@@ -102,7 +103,7 @@ struct ActiveSession {
     session_dir: PathBuf,
     runtime_config_path: PathBuf,
     ledger: RecoveryLedger,
-    baseline: NetworkBaseline,
+    baseline: Arc<NetworkBaseline>,
     process: ManagedKernelProcess,
     clash: ClashApiClient,
     traffic: Arc<LiveTrafficState>,
@@ -286,11 +287,11 @@ impl HelperController {
                         "当前没有活动连接会话",
                     )
                 })?;
-                if sess.session_id != session_id {
+                if sess.session_id != session_id || !sess.process.is_alive() {
                     return Err(AppError::new(
                         ErrorCode::OperationCancelled,
                         ErrorStage::ControlApi,
-                        "会话标识已过期，已拒绝切换请求",
+                        "会话已过期，已拒绝切换请求",
                     ));
                 }
                 if group_tag != sess.selector_tag {
@@ -300,7 +301,10 @@ impl HelperController {
                         "目标选择组与当前会话不匹配",
                     ));
                 }
-                let snap = sess.clash.select_member(&group_tag, &member_tag).await?;
+                let snap = sess
+                    .clash
+                    .select_member(&group_tag, &member_tag, Some(&sess.selector_members))
+                    .await?;
                 sess.selector = Some(snap.clone());
                 sess.selector_checked = Instant::now();
                 Ok(HelperResponse::NodeSelected {
@@ -470,9 +474,14 @@ impl HelperController {
                     }
                 }
                 // Keep process and traffic checks at 1 Hz. Explicit queries always
-                // refresh, and a lost control API is retried on each heartbeat.
-                let refresh = !polling || sess.selector.is_none();
-                if alive && (refresh || sess.selector_checked.elapsed() >= Duration::from_secs(3)) {
+                // refresh, and a lost control API or unhealthy TUN is retried promptly
+                // without letting a transient API blip force 1 Hz Win32 route table scans.
+                let explicit_query = !polling;
+                if alive
+                    && (explicit_query
+                        || sess.selector.is_none()
+                        || sess.selector_checked.elapsed() >= Duration::from_secs(3))
+                {
                     sess.selector = sess.clash.get_selector(&sess.selector_tag).await.ok();
                     sess.selector_checked = Instant::now();
                 }
@@ -480,7 +489,7 @@ impl HelperController {
                 let api_ok = selector.is_some();
                 if alive
                     && sess.proxy_mode == ProxyMode::LocalProxy
-                    && (refresh || sess.proxy_checked.elapsed() >= Duration::from_secs(5))
+                    && (explicit_query || sess.proxy_checked.elapsed() >= Duration::from_secs(5))
                 {
                     if api_ok {
                         if let Ok(Some(mode)) = sess.clash.get_mode().await {
@@ -500,16 +509,24 @@ impl HelperController {
                 if alive
                     && sess.proxy_mode == ProxyMode::Tun
                     && !sess.test_no_tun
-                    && (refresh || sess.tun_checked.elapsed() >= Duration::from_secs(5))
+                    && (explicit_query
+                        || !sess.tun_network_healthy
+                        || sess.tun_checked.elapsed() >= Duration::from_secs(5))
                 {
-                    sess.tun_network_healthy = check_tun_ready(&sess.tun_readiness, &sess.baseline)
-                        .map(|tun| {
-                            tun.adapter_present
-                                && tun.adapter_up
-                                && tun.route_present
-                                && tun.dns_ready
-                        })
-                        .unwrap_or(false);
+                    let expect = sess.tun_readiness.clone();
+                    let baseline = Arc::clone(&sess.baseline);
+                    sess.tun_network_healthy = tokio::task::spawn_blocking(move || {
+                        check_tun_ready(&expect, &baseline)
+                            .map(|tun| {
+                                tun.adapter_present
+                                    && tun.adapter_up
+                                    && tun.route_present
+                                    && tun.dns_ready
+                            })
+                            .unwrap_or(false)
+                    })
+                    .await
+                    .unwrap_or(false);
                     sess.tun_checked = Instant::now();
                 }
                 let routing_mode = sess.routing_mode;

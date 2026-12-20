@@ -147,10 +147,18 @@ impl HelperPipeClient {
 
     pub fn send_request(&mut self, req: &HelperRequest) -> Result<HelperResponse, AppError> {
         let frame = encode_ipc_frame(req)?;
+        // Keep every pipe deadline strictly above the helper's worst-case HTTP + Win32
+        // work so a slow Clash API / TUN operation returns a typed error instead of
+        // tearing down the named pipe and killing the active kernel session.
         let limit = Duration::from_secs(match req {
             HelperRequest::StartSession { .. } | HelperRequest::InstallCore { .. } => 90,
-            HelperRequest::SelectNode { .. } => 18,
+            HelperRequest::SelectNode { .. } => 25,
             HelperRequest::StopSession { .. } | HelperRequest::CheckRecovery => 30,
+            HelperRequest::PollStatus { .. }
+            | HelperRequest::QueryStatus { .. }
+            | HelperRequest::ProbeNodes { .. }
+            | HelperRequest::SetRoutingMode { .. }
+            | HelperRequest::SetSystemProxy { .. } => 18,
             _ => 10,
         });
         let (response, rx) = mpsc::channel();

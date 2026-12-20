@@ -263,7 +263,7 @@ pub fn check_tun_ready(
             expect.expect_ipv4,
             expect.expect_ipv6,
             expect.custom_routes,
-        ) && baseline.tun_routes.iter().all(|r| routes.contains(r)));
+        ) && tun_routes_preserved(&baseline.tun_routes, &routes));
     let dns_ready = dns_matches(&adapter.dns_servers, &expect.expected_dns);
 
     Ok(TunReadiness {
@@ -276,6 +276,19 @@ pub fn check_tun_ready(
         dns_ready,
         routes,
         guid: adapter.guid.clone(),
+    })
+}
+
+/// Live TUN health checks verify that every startup route prefix still points to the
+/// session adapter without flagging transient Windows route metric recalculations.
+fn tun_routes_preserved(expected: &[RouteEntry], current: &[RouteEntry]) -> bool {
+    expected.iter().all(|want| {
+        current.iter().any(|cur| {
+            cur.interface_luid == want.interface_luid
+                && cur.is_ipv6 == want.is_ipv6
+                && cur.prefix_length == want.prefix_length
+                && cur.destination == want.destination
+        })
     })
 }
 
@@ -1320,5 +1333,36 @@ mod tests {
         assert!(items
             .iter()
             .any(|i| i.category == "dns" && i.identifier == "nrpt:sing-box-rule-1"));
+    }
+
+    #[test]
+    fn tun_routes_preserved_ignores_metric_changes_but_detects_missing_routes() {
+        let expected = vec![
+            RouteEntry {
+                protocol: Some(3),
+                interface_luid: 99,
+                destination: "0.0.0.0".into(),
+                prefix_length: 1,
+                next_hop: "0.0.0.0".into(),
+                metric: 0,
+                is_ipv6: false,
+            },
+            RouteEntry {
+                protocol: Some(3),
+                interface_luid: 99,
+                destination: "128.0.0.0".into(),
+                prefix_length: 1,
+                next_hop: "0.0.0.0".into(),
+                metric: 0,
+                is_ipv6: false,
+            },
+        ];
+        let mut adjusted = expected.clone();
+        adjusted[0].metric = 25;
+        adjusted[1].protocol = Some(2);
+        assert!(tun_routes_preserved(&expected, &adjusted));
+
+        adjusted.pop();
+        assert!(!tun_routes_preserved(&expected, &adjusted));
     }
 }

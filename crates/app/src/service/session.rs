@@ -144,6 +144,7 @@ impl AppService {
             }
 
             if inner.coordinator.state().phase == ConnectionPhase::Connected {
+                inner.control_epoch = inner.control_epoch.wrapping_add(1);
                 inner.coordinator.state().active_session_id.clone()
             } else {
                 self.remember_node(&mut inner, &member_tag)?;
@@ -160,6 +161,7 @@ impl AppService {
                 Ok(sel) => {
                     {
                         let mut inner = self.inner.lock().unwrap();
+                        inner.control_epoch = inner.control_epoch.wrapping_add(1);
                         inner.active_node = Some(sel.active_node.clone());
                         if let Some(running) = inner.running.as_mut() {
                             running.preferred_node = Some(sel.active_node.clone());
@@ -172,11 +174,20 @@ impl AppService {
                     self.emit_snapshot();
                 }
                 Err(e) => {
-                    // On failure, re-sync actual node from kernel so UI stays truthful (01-product.md & W02).
-                    if let Ok(status) = self.runtime.query_status(&sid).await {
-                        let mut inner = self.inner.lock().unwrap();
-                        if let Some(actual) = status.active_node {
-                            inner.active_node = Some(actual);
+                    // On failure, re-sync actual node from kernel so UI stays truthful (01-product.md & W02),
+                    // skipping futile queries when the pipe is already gone or membership failed locally.
+                    if !matches!(
+                        e.code,
+                        ErrorCode::IpcDisconnected
+                            | ErrorCode::SelectorMemberMissing
+                            | ErrorCode::OperationCancelled
+                    ) {
+                        if let Ok(status) = self.runtime.query_status(&sid).await {
+                            let mut inner = self.inner.lock().unwrap();
+                            inner.control_epoch = inner.control_epoch.wrapping_add(1);
+                            if let Some(actual) = status.active_node {
+                                inner.active_node = Some(actual);
+                            }
                         }
                     }
                     self.push_log(LogLevel::Warn, Diagnostic::SwitchFailure(e.code));
@@ -209,7 +220,9 @@ impl AppService {
                             "当前正在使用全局网卡（TUN）模式，规则/全局快速切换仅在本地代理模式下可用",
                         ));
                     }
-                    state.active_session_id.clone()
+                    let sid = state.active_session_id.clone();
+                    inner.control_epoch = inner.control_epoch.wrapping_add(1);
+                    sid
                 }
                 ConnectionPhase::ControlApiLost => {
                     return Err(AppError::new(
@@ -241,6 +254,7 @@ impl AppService {
                 Ok(confirmed) => {
                     {
                         let mut inner = self.inner.lock().unwrap();
+                        inner.control_epoch = inner.control_epoch.wrapping_add(1);
                         inner.active_routing_mode = Some(confirmed);
                         if inner.preferences.local_proxy_routing_mode != confirmed {
                             let mut prefs = inner.preferences.clone();
@@ -294,7 +308,9 @@ impl AppService {
                             "当前正在使用全局网卡（TUN）模式，已自动接管全机流量，无需开启系统代理",
                         ));
                     }
-                    state.active_session_id.clone()
+                    let sid = state.active_session_id.clone();
+                    inner.control_epoch = inner.control_epoch.wrapping_add(1);
+                    sid
                 }
                 ConnectionPhase::ControlApiLost => {
                     return Err(AppError::new(
@@ -326,6 +342,7 @@ impl AppService {
                 Ok(actual) => {
                     {
                         let mut inner = self.inner.lock().unwrap();
+                        inner.control_epoch = inner.control_epoch.wrapping_add(1);
                         inner.system_proxy_active = actual;
                         if inner.preferences.auto_set_system_proxy != actual {
                             let mut prefs = inner.preferences.clone();
@@ -486,7 +503,8 @@ impl AppService {
     pub async fn resync_session(&self) -> Result<AppSnapshot, AppError> {
         let _permit = self.lifecycle.lock().await;
         let sid = {
-            let inner = self.inner.lock().unwrap();
+            let mut inner = self.inner.lock().unwrap();
+            inner.control_epoch = inner.control_epoch.wrapping_add(1);
             inner.coordinator.state().active_session_id.clone()
         };
         let Some(sid) = sid else {
@@ -495,6 +513,7 @@ impl AppService {
         let status = self.runtime.query_status(&sid).await?;
         {
             let mut inner = self.inner.lock().unwrap();
+            inner.control_epoch = inner.control_epoch.wrapping_add(1);
             if status.alive && status.control_api_healthy && status.network_healthy {
                 inner.coordinator.mark_control_api_recovered(&sid);
                 inner.control_api_healthy = true;

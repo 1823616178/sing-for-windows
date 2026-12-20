@@ -293,3 +293,55 @@ async fn failed_index_commit_keeps_old_revision_and_candidate() {
         2
     );
 }
+
+#[tokio::test]
+async fn select_node_is_not_blocked_by_slow_poll_and_ignores_stale_poll_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = prepare_probe(&dir).await;
+    *rt.poll_delay_ms.lock().unwrap() = 700;
+    svc.connect(id, 1).await.unwrap();
+    connected(&svc).await;
+    let sid = svc.get_snapshot().session_id.unwrap();
+    assert_eq!(
+        svc.get_snapshot().active_node.as_deref(),
+        Some("MARKER_NODE_731")
+    );
+
+    // Let the first 1 Hz poll enter `poll_status` (holding the pre-switch snapshot for 700ms).
+    sleep(Duration::from_millis(100)).await;
+
+    // `select_node` must NOT wait for the 700ms poll to finish!
+    let started = std::time::Instant::now();
+    let switched = svc
+        .select_node(Some(sid.clone()), "节点 选择".into(), "香港 02".into())
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(450),
+        "select_node blocked behind slow poll: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(switched.active_node.as_deref(), Some("香港 02"));
+
+    // Wait for the stale pre-switch poll (carrying "MARKER_NODE_731") to finish;
+    // it must NEVER revert `active_node` back to the old node or drop phase.
+    sleep(Duration::from_millis(800)).await;
+    let after = svc.get_snapshot();
+    assert_eq!(after.phase, ConnectionPhase::Connected);
+    assert_eq!(after.active_node.as_deref(), Some("香港 02"));
+    svc.disconnect(Some(sid)).await.unwrap();
+}
+
+#[tokio::test]
+async fn yielded_busy_poll_does_not_mark_control_api_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = prepare_probe(&dir).await;
+    svc.connect(id, 1).await.unwrap();
+    connected(&svc).await;
+    *rt.poll_busy_once.lock().unwrap() = true;
+    sleep(Duration::from_millis(1200)).await;
+    let snap = svc.get_snapshot();
+    assert_eq!(snap.phase, ConnectionPhase::Connected);
+    assert!(snap.control_api_healthy);
+    svc.disconnect(snap.session_id).await.unwrap();
+}

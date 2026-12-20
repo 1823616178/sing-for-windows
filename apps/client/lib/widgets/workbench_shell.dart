@@ -187,8 +187,11 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
       ctrl.showToast('已选中该节点');
       return;
     }
-    if (snap.phase.isBusyStarting) {
-      ctrl.showToast('请等待启动完成');
+    if (snap.phase.isBusyStarting ||
+        snap.phase == ConnectionPhase.disconnecting) {
+      ctrl.showToast(
+        snap.phase == ConnectionPhase.disconnecting ? '正在断开连接，请稍候' : '请等待启动完成',
+      );
       return;
     }
     if (snap.phase == ConnectionPhase.controlApiLost) {
