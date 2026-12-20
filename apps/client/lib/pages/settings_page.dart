@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
+import '../widgets/dns_whitelist_dialog.dart';
 import '../widgets/import_dialogs.dart';
 import '../widgets/ip_routing_dialog.dart';
 import '../widgets/orbit_ui.dart';
@@ -138,6 +139,24 @@ class SettingsPage extends StatelessWidget {
                             icon: LucideIcons.earth,
                           ),
                         ],
+                      ),
+                    ),
+                    OrbitRowLine(
+                      title: '个人直连白名单',
+                      subtitle: snap.portalProfileId == null
+                          ? '登录账号后可同步直连域名和 IP 网段'
+                          : '域名使用直连 DNS，域名和 IP 规则随当前账号同步',
+                      showTopBorder: true,
+                      trailing: OrbitButton(
+                        label: '管理白名单',
+                        compact: true,
+                        onPressed: snap.portalProfileId == null
+                            ? null
+                            : () => showDnsWhitelistDialog(
+                                context,
+                                snap.portalProfileId!,
+                                controller,
+                              ),
                       ),
                     ),
                     OrbitRowLine(

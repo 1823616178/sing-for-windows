@@ -102,7 +102,14 @@ async fn mock(script: Vec<(&'static str, u16, String)>) -> (String, JoinHandle<(
             {
                 assert_eq!(auth.as_deref(), Some(format!("Bearer {bearer}").as_str()));
                 let posted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                if expected.contains("/profile ") {
+                if expected.contains("/dns-whitelist ") {
+                    assert_eq!(
+                        posted,
+                        json!({
+                            "revision":"0", "domains":["office.example"], "ip_cidrs":["192.0.2.5/32"]
+                        })
+                    );
+                } else if expected.contains("/profile ") {
                     assert_eq!(posted, json!({"display_name":"测试"}));
                 } else if expected.contains("/password ") {
                     assert_eq!(
@@ -2069,5 +2076,69 @@ async fn subscription_replacement_only_updates_the_exact_old_source_after_confir
         store.read_source_url(&remote.id).unwrap(),
         Some(format!("{base}{NEW}"))
     );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn dns_whitelist_uses_bearer_identity_and_rejects_stale_writes() {
+    const GET: &str = "GET /api/v1/portal/dns-whitelist HTTP/1.1";
+    const PUT: &str = "PUT /api/v1/portal/dns-whitelist HTTP/1.1";
+    let saved = json!({"revision":"1","domains":["office.example"],"ip_cidrs":["192.0.2.5/32"]});
+    let (base, server) = mock(vec![
+        (CHECK, 200, STATUS.into()),
+        (LOGIN, 200, login_reply()),
+        (ME, 200, account_reply()),
+        (NODES, 200, node_reply()),
+        (CONFIG, 200, VALID.into()),
+        (
+            GET,
+            200,
+            json!({"revision":"0","domains":[],"ip_cidrs":[]}).to_string(),
+        ),
+        (PUT, 200, saved.to_string()),
+        (PUT, 409, TOKEN.into()),
+        (GET, 404, TOKEN.into()),
+        (GET, 401, TOKEN.into()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(&dir);
+    let preview = svc
+        .preview_portal_login(base, "alice".into(), " test ".into(), None)
+        .await
+        .unwrap();
+    let staged = svc
+        .stage_rules(preview.preview_id, preview.raw_sha256, false)
+        .await
+        .unwrap();
+    let id = svc
+        .commit_profile(staged.staged_id, "work".into(), None, true)
+        .unwrap()
+        .id;
+    let read = || svc.portal_dns_whitelist(&id, None, vec![], vec![]);
+    let write = || {
+        svc.portal_dns_whitelist(
+            &id,
+            Some("0".into()),
+            vec!["office.example".into()],
+            vec!["192.0.2.5/32".into()],
+        )
+    };
+    assert_eq!(read().await.unwrap().revision, "0");
+    assert_eq!(serde_json::to_value(write().await.unwrap()).unwrap(), saved);
+    let conflict = write().await.err().unwrap();
+    assert_eq!(conflict.code, ErrorCode::RevisionConflict);
+    assert!(!conflict.user_message.contains(TOKEN));
+    assert!(read()
+        .await
+        .err()
+        .unwrap()
+        .user_message
+        .contains("升级后台"));
+    assert_eq!(
+        read().await.err().unwrap().code,
+        ErrorCode::PortalSessionExpired
+    );
+    assert!(svc.get_snapshot().portal_profile_id.is_none());
     server.await.unwrap();
 }

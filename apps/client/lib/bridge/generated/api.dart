@@ -361,6 +361,18 @@ Future<String> launchAppUpdateInstaller() =>
 Future<String> openReleasePage() =>
     ChengliuRustLib.instance.api.crateApiOpenReleasePage();
 
+Future<String> portalDnsWhitelist({
+  required String profileId,
+  String? revision,
+  required List<String> domains,
+  required List<String> ipCidrs,
+}) => ChengliuRustLib.instance.api.crateApiPortalDnsWhitelist(
+  profileId: profileId,
+  revision: revision,
+  domains: domains,
+  ipCidrs: ipCidrs,
+);
+
 class BridgeInfo {
   final String appVersion;
   final String targetCoreVersion;

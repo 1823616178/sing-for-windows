@@ -216,6 +216,24 @@ class PortalHistory {
 
 enum PortalUpdate { unchanged, review, saved }
 
+class DnsWhitelist {
+  const DnsWhitelist({
+    required this.revision,
+    required this.domains,
+    required this.ipCidrs,
+  });
+
+  factory DnsWhitelist.fromJson(Map<String, dynamic> json) => DnsWhitelist(
+    revision: json['revision'] as String,
+    domains: List<String>.from(json['domains'] as List),
+    ipCidrs: List<String>.from(json['ip_cidrs'] as List),
+  );
+
+  final String revision;
+  final List<String> domains;
+  final List<String> ipCidrs;
+}
+
 class PortalNode {
   PortalNode.fromJson(Map<String, dynamic> j)
     : profileId = j['profile_id'] as String? ?? '',
@@ -317,6 +335,7 @@ class PortalOverview {
       serverRouting = account['routing'] as String?,
       rulesReady = (account['rules_ready'] as bool?) ?? false,
       routingRevision = account['routing_revision'] as String?,
+      dnsWhitelistRevision = account['dns_whitelist_revision'] as String?,
       limit = BigInt.parse(account['limit_bytes'] as String),
       used = BigInt.parse(account['used_bytes'] as String),
       remaining = account['remaining_bytes'] == null
@@ -343,7 +362,8 @@ class PortalOverview {
       server,
       serverRouting,
       selectedRouting,
-      routingRevision;
+      routingRevision,
+      dnsWhitelistRevision;
   final bool? configReady;
   final bool rulesReady;
   PortalRulesManifest? rulesManifest;

@@ -659,3 +659,17 @@ pub async fn open_release_page() -> Result<String, String> {
         .map_err(serialize_err)?;
     serialize_ok(&OpenResult { url })
 }
+
+pub async fn portal_dns_whitelist(
+    profile_id: String,
+    revision: Option<String>,
+    domains: Vec<String>,
+    ip_cidrs: Vec<String>,
+) -> Result<String, String> {
+    serialize_ok(
+        &get_service()?
+            .portal_dns_whitelist(&profile_id, revision, domains, ip_cidrs)
+            .await
+            .map_err(serialize_err)?,
+    )
+}

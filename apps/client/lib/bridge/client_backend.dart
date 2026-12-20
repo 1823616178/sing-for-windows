@@ -14,6 +14,7 @@ abstract class ClientBackend {
   Future<AppSnapshot> deactivateProfile(String id);
   Future<String> portalHealth(String base);
   Future<void> portalProfile(String id, String display);
+  Future<DnsWhitelist> portalDnsWhitelist(String id, {DnsWhitelist? update});
   Future<void> portalPassword(String id, String old, String next);
   Future<void> portalRotate(String id, String password);
   Stream<PortalActivity> portalActivity(String id);
@@ -153,6 +154,18 @@ class RustClientBackend implements ClientBackend {
         ? '服务器在线，可正常登录和使用'
         : '服务器可访问，但部分状态检测未通过，可能暂时不稳定',
   );
+  @override
+  Future<DnsWhitelist> portalDnsWhitelist(String id, {DnsWhitelist? update}) =>
+      _call(
+        () => rust_api.portalDnsWhitelist(
+          profileId: id,
+          revision: update?.revision,
+          domains: update?.domains ?? const [],
+          ipCidrs: update?.ipCidrs ?? const [],
+        ),
+        DnsWhitelist.fromJson,
+      );
+
   @override
   Future<void> portalProfile(String id, String display) => _call<void>(
     () => rust_api.portalProfile(profileId: id, displayName: display),

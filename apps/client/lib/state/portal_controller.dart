@@ -187,6 +187,7 @@ class PortalController extends StateNotifier<PortalState>
       if (account.downloadable &&
           (previous == null ||
               !previous.downloadable ||
+              account.dnsWhitelistRevision != previous.dnsWhitelistRevision ||
               account.nodeNamesChanged(previous))) {
         await refresh();
         return;
@@ -265,6 +266,22 @@ class PortalController extends StateNotifier<PortalState>
       rethrow;
     }
   }
+
+  Future<DnsWhitelist> dnsWhitelist(String owner, {DnsWhitelist? update}) =>
+      _authenticated((id) async {
+        void checkOwner() {
+          if (!mounted || id != owner ||
+              _client.currentSnapshot.portalProfileId != owner ||
+              _client.stoppingForExit) {
+            throw StateError('账号已变化，请重新打开白名单');
+          }
+        }
+
+        checkOwner();
+        final result = await _backend.portalDnsWhitelist(id, update: update);
+        checkOwner();
+        return result;
+      });
 
   Stream<PortalActivity> activity() {
     if (!mounted || _id == null || state.expired) {

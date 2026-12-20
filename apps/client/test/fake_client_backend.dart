@@ -17,6 +17,26 @@ class FakeClientBackend implements ClientBackend {
   String? selectedRouting;
   bool rulesReady = true;
   String? pendingRouting;
+  final whitelists = <String, DnsWhitelist>{};
+
+  @override
+  Future<DnsWhitelist> portalDnsWhitelist(String id, {DnsWhitelist? update}) async {
+    final current = whitelists[id] ?? const DnsWhitelist(
+      revision: '0', domains: [], ipCidrs: [],
+    );
+    if (update == null) return current;
+    if (current.revision != update.revision) {
+      throw const ClientError(
+        code: 'revision_conflict', stage: 'import', retryable: false,
+        userMessage: '其他设备已修改白名单，请重新读取后再保存',
+      );
+    }
+    return whitelists[id] = DnsWhitelist(
+      revision: (int.parse(current.revision) + 1).toString(),
+      domains: update.domains, ipCidrs: update.ipCidrs,
+    );
+  }
+
   @override
   Future<void> portalProfile(String id, String display) async {
     nickname = display;

@@ -28,6 +28,7 @@ pub struct Account {
     pub rules_ready: Option<bool>,
     #[serde(default)]
     pub routing_revision: Option<String>,
+    pub dns_whitelist_revision: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

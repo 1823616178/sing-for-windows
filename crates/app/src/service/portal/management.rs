@@ -32,7 +32,78 @@ fn subscription_url(raw: &str, origin: &str) -> Result<Url, AppError> {
     Ok(url)
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct DnsWhitelist {
+    pub revision: String,
+    pub domains: Vec<String>,
+    pub ip_cidrs: Vec<String>,
+}
+
 impl AppService {
+    pub async fn portal_dns_whitelist(
+        &self,
+        id: &str,
+        revision: Option<String>,
+        domains: Vec<String>,
+        ip_cidrs: Vec<String>,
+    ) -> Result<DnsWhitelist, AppError> {
+        let (portal, session, _) = self.portal_context(id).await?;
+        let url = portal.endpoint("dns-whitelist");
+        let request = match revision {
+            None if domains.is_empty() && ip_cidrs.is_empty() => portal.client.get(url),
+            None => return Err(error("请先读取云端白名单")),
+            Some(revision) => {
+                if revision.parse::<u64>().is_err()
+                    || domains.len() > 512
+                    || ip_cidrs.len() > 512
+                    || domains.iter().any(|s| s.len() > 1024)
+                    || ip_cidrs.iter().any(|s| s.len() > 64)
+                {
+                    return Err(error("白名单格式无效，域名和 IP 各最多 512 条"));
+                }
+                portal.client.put(url).json(&DnsWhitelist {
+                    revision,
+                    domains,
+                    ip_cidrs,
+                })
+            }
+        };
+        let response = request
+            .bearer_auth(&session.access_token)
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(network)?;
+        match response.status() {
+            StatusCode::CONFLICT => {
+                return Err(AppError::new(
+                    ErrorCode::RevisionConflict,
+                    ErrorStage::Import,
+                    "其他设备已修改白名单，请重新读取后再保存",
+                ))
+            }
+            StatusCode::NOT_FOUND => {
+                return Err(error("当前服务器尚不支持个人直连白名单，请先升级后台"))
+            }
+            StatusCode::BAD_REQUEST => {
+                return Err(error(
+                    "请检查域名、IP 或网段格式，域名无需协议、通配符和路径",
+                ))
+            }
+            _ => {}
+        }
+        let raw = portal.read(&session, response).await?;
+        let list: DnsWhitelist = serde_json::from_slice(&raw).map_err(|_| invalid_response())?;
+        if list.revision.parse::<u64>().is_err()
+            || list.domains.len() > 512
+            || list.ip_cidrs.len() > 512
+        {
+            return Err(invalid_response());
+        }
+        self.ensure_portal_login(&self.inner.lock().unwrap(), id)?;
+        Ok(list)
+    }
+
     pub async fn portal_health(&self, base: &str) -> Result<Value, AppError> {
         let portal = Portal::new(base)?;
         let probe = |path: &str| {
