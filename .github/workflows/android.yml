@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-${{ github.workflow }}-${{ github.ref }}
@@ -144,6 +144,7 @@ jobs:
           Get-ChildItem $out -File | ForEach-Object {
             "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() )  $($_.Name)"
           } | Set-Content "$out/SHA256SUMS.txt" -Encoding ascii
+          Copy-Item "$out/SHA256SUMS.txt" "$out/Chengliu-${{ steps.release.outputs.version }}-android-SHA256SUMS.txt"
 
       - name: Upload Android packages
         uses: actions/upload-artifact@v4
@@ -152,3 +153,18 @@ jobs:
           if-no-files-found: error
           path: apps/client/build/release-packages/*
           retention-days: 14
+
+      - name: Publish Android packages to GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            apps/client/build/release-packages/Chengliu-${{ steps.release.outputs.version }}-android-universal.apk
+            apps/client/build/release-packages/Chengliu-${{ steps.release.outputs.version }}-android-arm64-v8a.apk
+            apps/client/build/release-packages/Chengliu-${{ steps.release.outputs.version }}-android-armeabi-v7a.apk
+            apps/client/build/release-packages/Chengliu-${{ steps.release.outputs.version }}-android-x86_64.apk
+            apps/client/build/release-packages/Chengliu-${{ steps.release.outputs.version }}-android.aab
+            apps/client/build/release-packages/Chengliu-${{ steps.release.outputs.version }}-android-SHA256SUMS.txt
