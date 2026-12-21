@@ -22,6 +22,8 @@ class ProfilesPage extends StatelessWidget {
     final t = context.orbit;
     final snap = uiState.snapshot;
     final active = snap.savedProfile;
+    final canManualImport =
+        !snap.capabilities.canInstallCore && snap.capabilities.supportsTun;
 
     if (snap.profiles.isEmpty) {
       return Align(
@@ -43,7 +45,7 @@ class ProfilesPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  snap.capabilities.supportsTun
+                  canManualImport
                       ? '可以登录账号获取订阅，也可以直接导入 sing-box JSON 配置。'
                       : '登录账号后将自动拉取并保存订阅配置。',
                   style: TextStyle(
@@ -64,14 +66,14 @@ class ProfilesPage extends StatelessWidget {
                       onPressed: () =>
                           showPortalImportFlow(context, controller),
                     ),
-                    if (snap.capabilities.supportsTun)
+                    if (canManualImport)
                       OrbitButton(
                         label: '导入本地 JSON',
                         icon: LucideIcons.fileUp,
                         onPressed: () =>
                             showLocalConfigImportFlow(context, controller),
                       ),
-                    if (snap.capabilities.supportsTun)
+                    if (canManualImport)
                       OrbitButton(
                         label: '导入订阅 URL',
                         icon: LucideIcons.link,
@@ -94,7 +96,7 @@ class ProfilesPage extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (snap.capabilities.supportsTun) ...[
+            if (canManualImport) ...[
               OrbitBox(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 14,
@@ -106,7 +108,7 @@ class ProfilesPage extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      '添加移动端配置',
+                      '手动导入配置',
                       style: TextStyle(fontSize: 12, color: t.textSecondary),
                     ),
                     OrbitButton(

@@ -840,7 +840,7 @@ class ClientController extends StateNotifier<ClientUiState> {
       state = state.copyWith(snapshot: snap, initialized: true);
       _listenEvents();
       if (snap.preferences.autoCheckUpdates &&
-          snap.capabilities.canInstallCore) {
+          (snap.capabilities.canInstallCore || Platform.isAndroid)) {
         unawaited(checkAppUpdate(silent: true));
       }
     } catch (e) {
@@ -1932,7 +1932,11 @@ class ClientController extends StateNotifier<ClientUiState> {
     try {
       await _backend.launchAppUpdateInstaller();
       if (mounted) {
-        showToast('已打开安装向导，请按提示完成更新');
+        showToast(
+          Platform.isAndroid
+              ? '已拉起系统安装程序，请按提示完成更新'
+              : '已打开安装向导，请按提示完成更新',
+        );
       }
       return true;
     } catch (e) {

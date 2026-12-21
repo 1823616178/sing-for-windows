@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -481,7 +483,12 @@ class _NodeCardState extends State<_NodeCard> {
                                       ),
                                     ),
                             ),
-                            if (widget.onProbeSingle != null && _hovered) ...[
+                            if (widget.onProbeSingle != null &&
+                                (_hovered ||
+                                    Platform.isAndroid ||
+                                    Platform.isIOS ||
+                                    MediaQuery.sizeOf(context).width <
+                                        760)) ...[
                               const SizedBox(width: 6),
                               Tooltip(
                                 message: '单独测速',
@@ -490,10 +497,10 @@ class _NodeCardState extends State<_NodeCard> {
                                   borderRadius: BorderRadius.circular(4),
                                   onTap: widget.onProbeSingle,
                                   child: Padding(
-                                    padding: const EdgeInsets.all(2),
+                                    padding: const EdgeInsets.all(4),
                                     child: Icon(
                                       LucideIcons.gauge,
-                                      size: 13,
+                                      size: 14,
                                       color: t.accentPrimary,
                                     ),
                                   ),

@@ -295,7 +295,20 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
         snap.phase.isBusyStarting ||
         (_connecting && snap.phase != ConnectionPhase.connected);
 
-    return CallbackShortcuts(
+    return PopScope(
+      canPop:
+          !uiState.mobileDrawerOpen &&
+          (uiState.page == NavPage.overview ||
+              !(Platform.isAndroid || Platform.isIOS)),
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (uiState.mobileDrawerOpen) {
+          ctrl.setMobileDrawer(false);
+        } else if (uiState.page != NavPage.overview) {
+          ctrl.setPage(NavPage.overview);
+        }
+      },
+      child: CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): () {
           if (uiState.mobileDrawerOpen) {
@@ -610,18 +623,20 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                       else if (!welcomeMode)
                         _CompactBottomNav(
                           currentPage: uiState.page,
+                          hasAppUpdate: snap.appUpdate.hasUpdate,
                           onSelectPage: ctrl.setPage,
                         ),
                     ],
                   ),
 
-                  Positioned.fill(
-                    child: BorderRacer(
-                      animate: widget.enableWindowChrome,
-                      starting: starting || _proxyBoost != null,
-                      connected: snap.phase == ConnectionPhase.connected,
+                  if (!mobilePlatform)
+                    Positioned.fill(
+                      child: BorderRacer(
+                        animate: widget.enableWindowChrome,
+                        starting: starting || _proxyBoost != null,
+                        connected: snap.phase == ConnectionPhase.connected,
+                      ),
                     ),
-                  ),
 
                   // Compact overlay node drawer + scrim
                   if (!welcomeMode && compact && uiState.mobileDrawerOpen) ...[
@@ -712,6 +727,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           ),
         ),
       ),
+    ),
     );
   }
 

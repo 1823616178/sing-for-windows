@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_selector/file_selector.dart';
@@ -32,9 +34,16 @@ Future<void> showLocalConfigImportFlow(
   }
   final file = await openFile(
     acceptedTypeGroups: [
-      const XTypeGroup(
+      XTypeGroup(
         label: 'sing-box JSON 配置',
-        extensions: ['json', 'jsonc', 'txt'],
+        extensions: const ['json', 'jsonc', 'txt'],
+        mimeTypes: Platform.isAndroid
+            ? const [
+                'application/json',
+                'text/plain',
+                'application/octet-stream',
+              ]
+            : null,
       ),
     ],
   );
@@ -611,7 +620,7 @@ Future<void> showProfileDetailDialog(
         OrbitRowLine(
           title: '连接方式',
           subtitle:
-              '支持全局网卡（TUN）与本地代理 · ${profile.strictRoute ? "已开启严格防泄漏" : "未开启严格防泄漏"}',
+              '${Platform.isAndroid ? 'Android 全局网卡（TUN）' : '支持全局网卡（TUN）与本地代理'} · ${profile.strictRoute ? "已开启严格防泄漏" : "未开启严格防泄漏"}',
           trailing: const OrbitTag(label: 'TUN'),
         ),
         OrbitRowLine(
@@ -681,13 +690,17 @@ Future<void> showProfileDetailDialog(
                         const SizedBox(width: 8),
                         OrbitTag(
                           label: switch (profile.ruleSources[i].status) {
-                            'staged' => '已缓存',
-                            'pending' => '待准备',
+                            'staged' || 'ready' => '已缓存',
+                            'pending' || 'remote_pending' => '待准备',
                             'failed' => '失败',
                             _ => '不支持',
                           },
-                          muted: profile.ruleSources[i].status == 'staged',
-                          warning: profile.ruleSources[i].status == 'pending',
+                          muted:
+                              profile.ruleSources[i].status == 'staged' ||
+                              profile.ruleSources[i].status == 'ready',
+                          warning:
+                              profile.ruleSources[i].status == 'pending' ||
+                              profile.ruleSources[i].status == 'remote_pending',
                           error:
                               profile.ruleSources[i].status == 'failed' ||
                               profile.ruleSources[i].status == 'unsupported',
@@ -704,9 +717,9 @@ Future<void> showProfileDetailDialog(
           const SizedBox(height: 10),
           OrbitBanner(
             tone: OrbitBannerTone.notice,
-            title: 'Windows 兼容性调整',
+            title: Platform.isAndroid ? 'Android 兼容性调整' : 'Windows 兼容性调整',
             message:
-                '已自动忽略以下不适用于 Windows 的配置项：${profile.strippedFields.join("、")}',
+                '已自动忽略以下不适用于当前平台的配置项：${profile.strippedFields.join("、")}',
           ),
         ],
         if (profile.blockingIssues.isNotEmpty) ...[

@@ -117,20 +117,26 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
   Future<void> _installNow(ClientController ctrl) async {
     if (_launchingInstaller || ctrl.stoppingForExit) return;
     final exitForUpdate = widget.onExitForUpdate;
+    final isDesktop = ctrl.currentSnapshot.capabilities.canInstallCore;
     var handedOff = false;
     setState(() => _launchingInstaller = true);
     try {
-      final reason = await ctrl.prepareForExit();
-      if (!mounted) return;
-      if (reason != null) {
-        ctrl.showToast('暂不能升级。$reason');
-        return;
+      if (isDesktop) {
+        final reason = await ctrl.prepareForExit();
+        if (!mounted) return;
+        if (reason != null) {
+          ctrl.showToast('暂不能升级。$reason');
+          return;
+        }
+      } else if (ctrl.currentSnapshot.phase.isConnectedOrDegraded) {
+        await ctrl.disconnectActive();
+        if (!mounted) return;
       }
       final launched = await ctrl.launchAppUpdateInstaller();
       if (!launched) return;
       // Once MSI is running, the desktop host owns exit even if the route
       // was removed while the bridge was rechecking the installer.
-      if (exitForUpdate != null) {
+      if (isDesktop && exitForUpdate != null) {
         await exitForUpdate();
         handedOff = true;
       }
@@ -138,7 +144,7 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
         Navigator.of(context).pop();
       }
     } finally {
-      if (!handedOff) ctrl.resumeAfterExitCancelled();
+      if (isDesktop && !handedOff) ctrl.resumeAfterExitCancelled();
       if (mounted) setState(() => _launchingInstaller = false);
     }
   }
@@ -375,9 +381,13 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                         const SizedBox(height: 12),
                         OrbitBanner(
                           tone: OrbitBannerTone.notice,
-                          message: snap.phase.isConnectedOrDegraded
-                              ? '澄流会先断开代理并还原网络，启动安装向导后自动退出。Windows 可能会请求管理员授权。'
-                              : '启动安装向导后，澄流会自动退出。Windows 可能会请求管理员授权。',
+                          message: snap.capabilities.canInstallCore
+                              ? (snap.phase.isConnectedOrDegraded
+                                    ? '澄流会先断开代理并还原网络，启动安装向导后自动退出。Windows 可能会请求管理员授权。'
+                                    : '启动安装向导后，澄流会自动退出。Windows 可能会请求管理员授权。')
+                              : (snap.phase.isConnectedOrDegraded
+                                    ? '澄流会先断开当前 VPN 代理，随后拉起 Android 系统安装程序完成升级。'
+                                    : '点击后将拉起 Android 系统安装程序，按提示完成升级。'),
                         ),
                       ],
                     ],
@@ -414,7 +424,9 @@ class _AppUpdateModalState extends ConsumerState<_AppUpdateModal> {
                       OrbitButton(
                         label: uiState.downloadingUpdate
                             ? '下载中…'
-                            : '下载更新安装包',
+                            : (snap.capabilities.canInstallCore
+                                  ? '下载更新安装包'
+                                  : '下载 APK 安装包'),
                         icon: LucideIcons.download,
                         style: OrbitButtonStyle.primary,
                         onPressed: busy ? null : ctrl.downloadAppUpdate,

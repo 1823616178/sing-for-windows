@@ -272,7 +272,11 @@ class _BrandColumn extends StatelessWidget {
                     ],
                   ),
                   Text(
-                    '轻巧安全的 Windows 代理客户端',
+                    Platform.isAndroid
+                        ? '轻巧安全的 Android 代理客户端'
+                        : (Platform.isMacOS
+                              ? '轻巧安全的 macOS 代理客户端'
+                              : '轻巧安全的 Windows 代理客户端'),
                     style: TextStyle(fontSize: 12.5, color: t.textSecondary),
                   ),
                 ],

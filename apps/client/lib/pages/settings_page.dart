@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../bridge/android_vpn_bridge.dart';
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
@@ -231,9 +234,56 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
+            ] else if (caps.supportsTun) ...[
+              _section(context, '分流与规则'),
+              OrbitBox(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 4,
+                ),
+                child: Column(
+                  children: [
+                    OrbitRowLine(
+                      title: '个人直连白名单',
+                      subtitle: snap.portalProfileId == null
+                          ? '登录账号后可同步直连域名和 IP 网段'
+                          : '域名使用直连 DNS，域名和 IP 规则随当前账号同步',
+                      trailing: OrbitButton(
+                        label: '管理白名单',
+                        compact: true,
+                        onPressed: snap.portalProfileId == null
+                            ? null
+                            : () => showDnsWhitelistDialog(
+                                context,
+                                snap.portalProfileId!,
+                                controller,
+                              ),
+                      ),
+                    ),
+                    OrbitRowLine(
+                      title: '自定义 IP 分流',
+                      subtitle: prefs.ipRouting.rules.isEmpty
+                          ? '按 IP 或网段选择直连或代理，适用于本机全部配置'
+                          : '${prefs.ipRouting.rules.length} 条规则 · '
+                                '${prefs.ipRouting.fallbackLabel} · 本机全部配置',
+                      showTopBorder: true,
+                      trailing: OrbitButton(
+                        label: '管理规则',
+                        compact: true,
+                        onPressed: () => showIpRoutingDialog(
+                          context,
+                          prefs.ipRouting,
+                          controller.setIpRouting,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
             ],
 
-            _section(context, '窗口与连接'),
+            _section(context, caps.supportsTray ? '窗口与连接' : '连接设置'),
             OrbitBox(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Column(
@@ -251,8 +301,9 @@ class SettingsPage extends StatelessWidget {
                   ),
                   OrbitRowLine(
                     title: '修改配置后自动重连',
-                    subtitle:
-                        '更新配置、IP 分流、端口或局域网直连后自动重连，可能短暂断网。启动失败时尝试恢复原连接。',
+                    subtitle: caps.supportsLocalProxy
+                        ? '更新配置、IP 分流、端口或局域网直连后自动重连，可能短暂断网。启动失败时尝试恢复原连接。'
+                        : '更新配置或自定义 IP 分流后自动重连，可能短暂断网。启动失败时尝试恢复原连接。',
                     showTopBorder: true,
                     trailing: OrbitSwitch(
                       value: prefs.autoApplyConfig,
@@ -431,17 +482,14 @@ class SettingsPage extends StatelessWidget {
               ),
               const SizedBox(height: 16),
             ] else ...[
-              OrbitBox(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  '移动端模式 · 由系统 VPN 组件接管隧道生命周期',
-                  style: TextStyle(fontSize: 13, color: t.textSecondary),
-                ),
+              _MobileRuntimeSettingsCard(
+                core: core,
+                controller: controller,
               ),
               const SizedBox(height: 16),
             ],
 
-            if (caps.canInstallCore) ...[
+            if (caps.canInstallCore || (caps.supportsTun && !caps.supportsLocalProxy)) ...[
               _section(context, '应用更新'),
               _AppUpdateCard(
                 uiState: uiState,
@@ -456,42 +504,45 @@ class SettingsPage extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Column(
                 children: [
-                  OrbitRowLine(
-                    title: '网络恢复检查',
-                    subtitle: snap.sessionId != null
-                        ? '当前正在连接，断开后可点击检查'
-                        : snap.recoveryItems.isEmpty
-                        ? '系统代理、虚拟网卡和路由状态正常，没有发现残留'
-                        : '发现 ${snap.recoveryItems.length} 项未还原的网络设置',
-                    trailing: Wrap(
-                      spacing: 6,
-                      children: [
-                        if (snap.recoveryItems.isNotEmpty)
-                          OrbitButton(
-                            label: '查看详情',
-                            compact: true,
-                            onPressed: () => showRecoveryDialog(
-                              context,
-                              controller,
-                              snap.recoveryItems,
+                  if (caps.canInstallCore || snap.recoveryItems.isNotEmpty)
+                    OrbitRowLine(
+                      title: '网络恢复检查',
+                      subtitle: snap.sessionId != null
+                          ? '当前正在连接，断开后可点击检查'
+                          : snap.recoveryItems.isEmpty
+                          ? '系统代理、虚拟网卡和路由状态正常，没有发现残留'
+                          : '发现 ${snap.recoveryItems.length} 项未还原的网络设置',
+                      trailing: Wrap(
+                        spacing: 6,
+                        children: [
+                          if (snap.recoveryItems.isNotEmpty)
+                            OrbitButton(
+                              label: '查看详情',
+                              compact: true,
+                              onPressed: () => showRecoveryDialog(
+                                context,
+                                controller,
+                                snap.recoveryItems,
+                              ),
                             ),
+                          OrbitButton(
+                            label: needsTunRecovery(snap.recoveryItems)
+                                ? '检查网络残留'
+                                : '重新检查',
+                            compact: true,
+                            onPressed: snap.sessionId == null
+                                ? () =>
+                                      requestRecoveryCheck(context, controller)
+                                : null,
                           ),
-                        OrbitButton(
-                          label: needsTunRecovery(snap.recoveryItems)
-                              ? '检查网络残留'
-                              : '重新检查',
-                          compact: true,
-                          onPressed: snap.sessionId == null
-                              ? () => requestRecoveryCheck(context, controller)
-                              : null,
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
                   OrbitRowLine(
                     title: '启动故障记录',
                     subtitle: '仅在本机保存最近 20 次连接失败原因，方便排查问题；在日志页点清空即可删除。',
-                    showTopBorder: true,
+                    showTopBorder:
+                        caps.canInstallCore || snap.recoveryItems.isNotEmpty,
                     trailing: const OrbitTag(
                       icon: LucideIcons.hardDrive,
                       label: '已开启',
@@ -546,7 +597,7 @@ class SettingsPage extends StatelessWidget {
               alignment: WrapAlignment.spaceBetween,
               children: [
                 Text(
-                  '澄流 v${snap.appVersion} · sing-box Windows 客户端',
+                  '澄流 v${snap.appVersion} · sing-box ${Platform.isAndroid ? 'Android' : (Platform.isMacOS ? 'macOS' : 'Windows')} 客户端',
                   style: TextStyle(fontSize: 11.5, color: t.textMuted),
                 ),
                 Text(
@@ -621,7 +672,12 @@ Future<void> _confirmClearAllData(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('• 断开当前连接，并自动还原系统代理和网络设置', style: itemStyle),
+                  Text(
+                    snap.capabilities.canInstallCore
+                        ? '• 断开当前连接，并自动还原系统代理和网络设置'
+                        : '• 断开当前 VPN 代理隧道',
+                    style: itemStyle,
+                  ),
                   Text('• 退出当前账号登录，并清除本机保存的登录状态', style: itemStyle),
                   Text('• 删除所有已保存的账号配置、本地配置、订阅和节点', style: itemStyle),
                   Text('• 清空分流规则缓存、运行缓存和已下载的更新安装包', style: itemStyle),
@@ -678,9 +734,11 @@ Future<void> _confirmClearAllData(
               ),
             ],
             const SizedBox(height: 12),
-            const OrbitBanner(
+            OrbitBanner(
               tone: OrbitBannerTone.error,
-              message: '清除后无法撤销。你电脑上原有的本地配置文件不会受影响。',
+              message: snap.capabilities.canInstallCore
+                  ? '清除后无法撤销。你电脑上原有的本地配置文件不会受影响。'
+                  : '清除后无法撤销。设备原有的本地配置文件不会受影响。',
             ),
           ],
         );
@@ -797,7 +855,11 @@ class _AppUpdateCard extends StatelessWidget {
                 ),
                 if (update.canDownload)
                   OrbitButton(
-                    label: uiState.downloadingUpdate ? '下载中…' : '下载更新安装包',
+                    label: uiState.downloadingUpdate
+                        ? '下载中…'
+                        : (snap.capabilities.canInstallCore
+                              ? '下载更新安装包'
+                              : '下载 APK 安装包'),
                     icon: LucideIcons.download,
                     style: OrbitButtonStyle.primary,
                     onPressed: busy ? null : controller.downloadAppUpdate,
@@ -929,6 +991,146 @@ class _LocalProxyPortEditorState extends State<_LocalProxyPortEditor> {
           onPressed: _submit,
         ),
       ],
+    );
+  }
+}
+
+class _MobileRuntimeSettingsCard extends StatefulWidget {
+  const _MobileRuntimeSettingsCard({
+    required this.core,
+    required this.controller,
+  });
+
+  final CoreInfo core;
+  final ClientController controller;
+
+  @override
+  State<_MobileRuntimeSettingsCard> createState() =>
+      _MobileRuntimeSettingsCardState();
+}
+
+class _MobileRuntimeSettingsCardState
+    extends State<_MobileRuntimeSettingsCard> {
+  final AndroidVpnBridge _bridge = AndroidVpnBridge();
+  AndroidVpnStatus? _status;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isAndroid) {
+      _refresh();
+    }
+  }
+
+  Future<void> _refresh() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final status = await _bridge.status();
+      if (mounted) setState(() => _status = status);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _requestVpnPermission() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final granted = await _bridge.requestPermission();
+      final status = await _bridge.status();
+      if (mounted) {
+        setState(() => _status = status);
+        widget.controller.showToast(
+          granted ? 'Android VPN 权限已授权' : '未完成 Android VPN 授权',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final core = widget.core;
+    final status = _status;
+    final runtimeVersion = status?.runtimeVersion.isNotEmpty == true
+        ? status!.runtimeVersion
+        : core.targetVersion;
+    final runtimeReady = status?.runtimeAvailable ?? core.verified;
+    final vpnGranted = status?.vpnPermission == true;
+
+    return OrbitBox(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          OrbitRowLine(
+            title: '移动端模式 · 由系统 VPN 组件接管隧道生命周期',
+            subtitle:
+                '内置 sing-box libbox v$runtimeVersion · ${core.targetArch}',
+            trailing: OrbitTag(
+              icon: runtimeReady
+                  ? LucideIcons.shieldCheck
+                  : LucideIcons.circleAlert,
+              label: runtimeReady ? '内置 · 已就绪' : '未就绪',
+              warning: !runtimeReady,
+            ),
+          ),
+          if (Platform.isAndroid) ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OrbitTag(
+                    icon: vpnGranted
+                        ? LucideIcons.circleCheck
+                        : LucideIcons.shieldAlert,
+                    label: vpnGranted ? 'VPN 权限已授权' : '待授权 VPN',
+                    warning: !vpnGranted,
+                    muted: vpnGranted,
+                  ),
+                  if (status?.supportedAbis.isNotEmpty == true)
+                    OrbitTag(
+                      label: status!.supportedAbis.first,
+                      muted: true,
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OrbitButton(
+                    label: _busy ? '检查中…' : '检查运行时',
+                    icon: LucideIcons.refreshCw,
+                    compact: true,
+                    onPressed: _busy ? null : _refresh,
+                  ),
+                  OrbitButton(
+                    label: vpnGranted ? 'VPN 已授权' : '授权 VPN 权限',
+                    icon: LucideIcons.shield,
+                    style: vpnGranted
+                        ? OrbitButtonStyle.secondary
+                        : OrbitButtonStyle.primary,
+                    compact: true,
+                    onPressed: _busy || vpnGranted
+                        ? null
+                        : _requestVpnPermission,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

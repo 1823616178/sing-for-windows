@@ -4,10 +4,12 @@ class _CompactBottomNav extends StatelessWidget {
   const _CompactBottomNav({
     required this.currentPage,
     required this.onSelectPage,
+    this.hasAppUpdate = false,
   });
 
   final NavPage currentPage;
   final ValueChanged<NavPage> onSelectPage;
+  final bool hasAppUpdate;
 
   @override
   Widget build(BuildContext context) {
@@ -66,12 +68,30 @@ class _CompactBottomNav extends StatelessWidget {
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(
-                            icon,
-                            size: 17.5,
-                            color: active
-                                ? t.accentPrimaryHover
-                                : t.textSecondary,
+                          Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              Icon(
+                                icon,
+                                size: 17.5,
+                                color: active
+                                    ? t.accentPrimaryHover
+                                    : t.textSecondary,
+                              ),
+                              if (page == NavPage.settings && hasAppUpdate)
+                                Positioned(
+                                  right: -4,
+                                  top: -2,
+                                  child: Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color: t.accentPrimary,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                           const SizedBox(height: 2),
                           Text(
