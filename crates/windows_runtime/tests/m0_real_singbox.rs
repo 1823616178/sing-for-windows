@@ -11,6 +11,7 @@ use chengliu_windows_runtime::{launch_helper, HelperLaunchMode, ProfileStore};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::Duration;
+use tokio::sync::OnceCell;
 
 const VALID_MINIMAL: &str = include_str!("../../../tests/fixtures/valid_minimal.json");
 const STRUCTURE_ONLY: &str = include_str!("../../../docs/examples/structure-only.json");
@@ -19,28 +20,37 @@ const STRUCTURE_ONLY: &str = include_str!("../../../docs/examples/structure-only
 mod helper_binary;
 use helper_binary::helper_binary_path;
 
+static OFFICIAL_ZIP_CACHE: OnceCell<PathBuf> = OnceCell::const_new();
+
+// The two integration tests run concurrently. Keep the first download and
+// rename atomic from the other test instead of racing on the shared cache.
 async fn ensure_cached_official_zip() -> PathBuf {
-    let manifest = &CURRENT_WINDOWS_AMD64;
-    let repo_cache = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/core-cache")
-        .join(manifest.zip_name);
-    if repo_cache.is_file() {
-        return repo_cache;
-    }
-    let cache_dir = std::env::temp_dir().join("chengliu-m0-official-cache");
-    std::fs::create_dir_all(&cache_dir).unwrap();
-    let zip_path = cache_dir.join(manifest.zip_name);
-    if !zip_path.is_file() {
-        download_official_zip(manifest, &zip_path, |_, _| {})
-            .await
-            .unwrap_or_else(|e| {
-                panic!(
-                    "failed to download official sing-box v{} x64 ZIP: {e}",
-                    manifest.version
-                )
-            });
-    }
-    zip_path
+    OFFICIAL_ZIP_CACHE
+        .get_or_init(|| async {
+            let manifest = &CURRENT_WINDOWS_AMD64;
+            let repo_cache = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/core-cache")
+                .join(manifest.zip_name);
+            if repo_cache.is_file() {
+                return repo_cache;
+            }
+            let cache_dir = std::env::temp_dir().join("chengliu-m0-official-cache");
+            std::fs::create_dir_all(&cache_dir).unwrap();
+            let zip_path = cache_dir.join(manifest.zip_name);
+            if !zip_path.is_file() {
+                download_official_zip(manifest, &zip_path, |_, _| {})
+                    .await
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "failed to download official sing-box v{} x64 ZIP: {e}",
+                            manifest.version
+                        )
+                    });
+            }
+            zip_path
+        })
+        .await
+        .clone()
 }
 
 #[tokio::test]
