@@ -15,6 +15,7 @@
 | Flutter、Rust、Windows 提权进程如何配合，手机怎么接 | [02 · 架构与技术选型](./02-architecture.md) |
 | 参考 JSON、官方内核地址、规则集和更新处理 | [03 · 内核与配置](./03-core-config.md) |
 | 桌面、托盘、手机、空状态和错误交互 | [04 · 界面规范](./04-ui.md) |
+| Android 构建、VPN Service 和 macOS runner 状态 | [05 · 移动端平台](./05-mobile-platform.md) |
 | 开发顺序、验证方法与发布条件 | [05 · 实施与验收](./05-delivery.md) |
 | 复现字段结构、做兼容性测试 | [合成 JSON 样例](./examples/structure-only.json)（只供 check，不可用于连接） |
 

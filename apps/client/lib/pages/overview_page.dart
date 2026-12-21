@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../bridge/android_vpn_bridge.dart';
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
@@ -36,6 +39,31 @@ class OverviewPage extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (!snap.capabilities.supportsTun &&
+            !snap.capabilities.supportsLocalProxy) ...[
+          OrbitBanner(
+            tone: OrbitBannerTone.notice,
+            title: Platform.isAndroid ? 'Android 运行能力提示' : '移动端界面预览',
+            message: Platform.isAndroid
+                ? 'Android VPN 权限、前台服务和核心装载路径已适配。TUN 核心 FD 桥接仍在接入，当前不会启动不完整隧道。'
+                : '当前平台已完成界面适配。代理核心和系统 VPN 服务尚未接入，暂不能建立代理连接。',
+            trailing: Platform.isAndroid
+                ? OrbitButton(
+                    label: '授权 VPN',
+                    compact: true,
+                    style: OrbitButtonStyle.primary,
+                    onPressed: () async {
+                      final granted = await AndroidVpnBridge()
+                          .requestPermission();
+                      controller.showToast(
+                        granted ? 'Android VPN 权限已授权' : '未完成 Android VPN 授权',
+                      );
+                    },
+                  )
+                : null,
+          ),
+          const SizedBox(height: 14),
+        ],
         // Banners for special states (01-product.md & 04-ui.md)
         if (uiState.coreProgress != null) ...[
           OrbitBanner(

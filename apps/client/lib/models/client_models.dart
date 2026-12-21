@@ -1242,6 +1242,50 @@ class AppSnapshot {
     preferences: UserPreferences(),
     capabilities: PlatformCapabilities(),
   );
+
+  /// Snapshot used by generated Android/macOS shells until a platform VPN
+  /// service and a portable Rust runtime are linked into the application.
+  factory AppSnapshot.mobileUnavailable({
+    required String platformLabel,
+    String appVersion = '0.4.10',
+  }) => AppSnapshot(
+    seq: 0,
+    phase: ConnectionPhase.disconnected,
+    reachability: ReachabilityState.unchecked,
+    core: CoreInfo(
+      targetVersion: '—',
+      targetArch: platformLabel,
+      installed: false,
+      verified: false,
+      bundled: false,
+      exeSha256: '',
+      zipSha256: '',
+      sourceUrl: '',
+      downloadSizeBytes: 0,
+      buildTags: const [],
+    ),
+    profiles: const [],
+    controlApiHealthy: false,
+    elapsedSecs: 0,
+    trafficHistory: const [],
+    logs: const [],
+    recoveryItems: const [],
+    appVersion: appVersion,
+    appUpdate: AppUpdateInfo.idle(currentVersion: appVersion),
+    preferences: const UserPreferences(
+      closeToTray: false,
+      autoSetSystemProxy: false,
+    ),
+    capabilities: const PlatformCapabilities(
+      supportsTun: false,
+      supportsLocalProxy: false,
+      supportsLiveSelect: false,
+      supportsTraffic: false,
+      canInstallCore: false,
+      supportsTray: false,
+      tunServiceInstalled: false,
+    ),
+  );
 }
 
 class ClearAllDataResult {

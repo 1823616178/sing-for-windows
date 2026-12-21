@@ -1,0 +1,16 @@
+/.gradle
+/captures/
+/local.properties
+GeneratedPluginRegistrant.java
+.cxx/
+
+# Android sing-box cores are downloaded and SHA-256 verified by
+# packaging/Sync-AndroidSingBoxCore.ps1. Keep generated binaries out of Git.
+/app/src/main/jniLibs/
+/app/src/main/assets/sing-box/
+
+# Remember to never publicly share your keystore.
+# See https://flutter.dev/to/reference-keystore
+key.properties
+**/*.keystore
+**/*.jks

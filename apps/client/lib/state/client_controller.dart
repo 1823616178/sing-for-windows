@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../bridge/client_backend.dart';
+import '../bridge/mobile_client_backend.dart';
 import '../models/client_models.dart';
 import '../models/portal.dart';
 
@@ -129,7 +131,10 @@ class ClientUiState {
 }
 
 final clientBackendProvider = Provider<ClientBackend>((ref) {
-  return RustClientBackend();
+  if (Platform.isWindows) return RustClientBackend();
+  return MobileClientBackend(
+    platformLabel: Platform.isMacOS ? 'macOS' : 'Android',
+  );
 });
 
 final clientControllerProvider =

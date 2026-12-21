@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -309,7 +310,8 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
           body: LayoutBuilder(
             builder: (ctx, constraints) {
               final totalW = constraints.maxWidth;
-              final compact = totalW < 760;
+              final mobilePlatform = Platform.isAndroid || Platform.isIOS;
+              final compact = totalW < 760 || mobilePlatform;
               final welcomeMode =
                   uiState.page == NavPage.overview &&
                   snap.portalProfileId == null &&
@@ -321,7 +323,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                 maxSideW,
               );
 
-              return Stack(
+              final workbench = Stack(
                 children: [
                   Column(
                     children: [
@@ -491,7 +493,8 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                                     ctrl,
                                                   ),
                                               showLogin:
-                                                  snap.portalProfileId == null ||
+                                                  snap.portalProfileId ==
+                                                      null ||
                                                   portalState.expired,
                                               onLogin: () =>
                                                   showPortalImportFlow(
@@ -699,6 +702,11 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                       ),
                     ),
                 ],
+              );
+              return SafeArea(
+                top: !widget.enableWindowChrome,
+                bottom: !widget.enableWindowChrome,
+                child: workbench,
               );
             },
           ),

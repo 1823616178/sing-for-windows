@@ -79,6 +79,11 @@ Future<void> showPortalImportFlow(
   ClientController controller, {
   ProfileSummary? profile,
 }) async {
+  final capabilities = controller.currentSnapshot.capabilities;
+  if (!capabilities.supportsTun && !capabilities.supportsLocalProxy) {
+    controller.showToast('当前平台仅提供界面预览，代理内核和 VPN 服务尚未接入');
+    return;
+  }
   if (!_canLogin(context, controller)) {
     controller.showToast('请先退出当前账号再重新登录');
     return;
@@ -503,8 +508,7 @@ Future<void> showProfileDetailDialog(
         ),
         OrbitRowLine(
           title: '节点列表',
-          subtitle:
-              '默认节点：${profile.nodeLabel(profile.defaultNode)}',
+          subtitle: '默认节点：${profile.nodeLabel(profile.defaultNode)}',
           trailing: OrbitTag(label: '${profile.nodeCount} 个节点'),
           showTopBorder: true,
         ),
@@ -593,7 +597,8 @@ Future<void> showProfileDetailDialog(
           OrbitBanner(
             tone: OrbitBannerTone.notice,
             title: 'Windows 兼容性调整',
-            message: '已自动忽略以下不适用于 Windows 的配置项：${profile.strippedFields.join("、")}',
+            message:
+                '已自动忽略以下不适用于 Windows 的配置项：${profile.strippedFields.join("、")}',
           ),
         ],
         if (profile.blockingIssues.isNotEmpty) ...[
