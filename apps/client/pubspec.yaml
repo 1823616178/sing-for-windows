@@ -11,6 +11,7 @@ dependencies:
     sdk: flutter
   flutter_riverpod: ^2.6.1
   flutter_rust_bridge: 2.13.0
+  crypto: ^3.0.6
   lucide_icons_flutter: ^4.0.3
   window_manager: ^0.5.2
   tray_manager: ^0.5.3

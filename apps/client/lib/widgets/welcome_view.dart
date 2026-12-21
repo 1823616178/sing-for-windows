@@ -729,6 +729,34 @@ class _AuthCard extends StatelessWidget {
                     onPressed: () => controller.setPage(NavPage.profiles),
                   ),
                 ],
+                if (Platform.isAndroid) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    '也可以直接导入 sing-box JSON，Android 会自动接入 TUN 服务。',
+                    style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OrbitButton(
+                        label: '导入本地 JSON',
+                        icon: LucideIcons.fileUp,
+                        compact: true,
+                        onPressed: () =>
+                            showLocalConfigImportFlow(context, controller),
+                      ),
+                      OrbitButton(
+                        label: '导入订阅 URL',
+                        icon: LucideIcons.link,
+                        compact: true,
+                        onPressed: () =>
+                            showRemoteConfigImportFlow(context, controller),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),

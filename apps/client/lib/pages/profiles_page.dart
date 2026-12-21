@@ -43,7 +43,9 @@ class ProfilesPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '登录账号后将自动拉取并保存订阅配置。',
+                  snap.capabilities.supportsTun
+                      ? '可以登录账号获取订阅，也可以直接导入 sing-box JSON 配置。'
+                      : '登录账号后将自动拉取并保存订阅配置。',
                   style: TextStyle(
                     fontSize: 13,
                     height: 1.5,
@@ -51,11 +53,32 @@ class ProfilesPage extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 16),
-                OrbitButton(
-                  label: '登录账号获取配置',
-                  icon: LucideIcons.userRound,
-                  style: OrbitButtonStyle.primary,
-                  onPressed: () => showPortalImportFlow(context, controller),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OrbitButton(
+                      label: '登录账号获取配置',
+                      icon: LucideIcons.userRound,
+                      style: OrbitButtonStyle.primary,
+                      onPressed: () =>
+                          showPortalImportFlow(context, controller),
+                    ),
+                    if (snap.capabilities.supportsTun)
+                      OrbitButton(
+                        label: '导入本地 JSON',
+                        icon: LucideIcons.fileUp,
+                        onPressed: () =>
+                            showLocalConfigImportFlow(context, controller),
+                      ),
+                    if (snap.capabilities.supportsTun)
+                      OrbitButton(
+                        label: '导入订阅 URL',
+                        icon: LucideIcons.link,
+                        onPressed: () =>
+                            showRemoteConfigImportFlow(context, controller),
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -71,6 +94,40 @@ class ProfilesPage extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (snap.capabilities.supportsTun) ...[
+              OrbitBox(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '添加移动端配置',
+                      style: TextStyle(fontSize: 12, color: t.textSecondary),
+                    ),
+                    OrbitButton(
+                      label: '本地 JSON',
+                      icon: LucideIcons.fileUp,
+                      compact: true,
+                      onPressed: () =>
+                          showLocalConfigImportFlow(context, controller),
+                    ),
+                    OrbitButton(
+                      label: '订阅 URL',
+                      icon: LucideIcons.link,
+                      compact: true,
+                      onPressed: () =>
+                          showRemoteConfigImportFlow(context, controller),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
             OrbitBox(
               child: Column(
                 children: [

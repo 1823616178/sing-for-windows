@@ -24,7 +24,9 @@ flutter pub get
 flutter build apk --release --split-per-abi --no-pub
 ```
 
-如果只需要检查界面和安装流程，可以跳过两个核心脚本，改用移动端预览后端。需要验证真实 Android VPN 生命周期时，必须生成 `libbox.aar` 并安装包含它的 APK。
+Android 端现在使用同一套 Flutter UI 加上本地移动端后端。配置文件和偏好会保存在应用沙盒，支持导入本地 sing-box JSON、导入 HTTPS/经确认的 HTTP 订阅、预览、保存、切换、删除和 TUN 连接。导入配置没有 tun 入站时，应用会补充 `chengliu-tun`、自动路由和严格路由默认值，启动时仍由 `Libbox.checkConfig()` 做最终校验。
+
+如果只需要检查界面和安装流程，可以跳过两个核心脚本。需要验证真实 Android VPN 生命周期时，必须生成 `libbox.aar` 并安装包含它的 APK。
 
 macOS runner 已生成，但 Flutter 只会在 macOS 主机上提供 macOS 构建命令。需要在 macOS 上安装 Xcode、CocoaPods 和 Rust 工具链后执行：
 
@@ -36,12 +38,13 @@ flutter build macos --release
 
 ## 运行能力边界
 
-当前 Rust bridge 仍依赖 Windows helper、Wintun、Windows 服务和 DPAPI。Android/macOS 使用 `MobileClientBackend` 作为安全预览后端，能启动 UI、保存界面偏好并显示移动端能力提示。Android 原生服务已经具备真实的 libbox 生命周期，启动顺序是检查 AAR、检查 VPN 权限、解析配置、确认存在 tun 入站、建立前台服务、启动命令服务、建立 TUN，任一步失败都会关闭命令服务和 `ParcelFileDescriptor`。
+当前 Rust bridge 仍依赖 Windows helper、Wintun、Windows 服务和 DPAPI。Android 使用 `MobileClientBackend` 作为本地配置仓库，Android 原生服务负责真实的 libbox 生命周期。启动顺序是检查 AAR、检查 VPN 权限、解析配置、确认存在 tun 入站、建立前台服务、启动命令服务、建立 TUN，任一步失败都会关闭命令服务和 `ParcelFileDescriptor`。
 
-要完成 Android 真正代理还需要继续接入以下组件：
+仍有平台差异的功能边界：
 
-- Android Rust 配置存储、配置导入和 `MobileClientBackend` 到 `start(configPath)` 的接线
+- Android 账号登录、账号管理和服务器侧门户 API 仍由 Windows Rust bridge 提供，移动端请导入门户生成的 sing-box JSON
+- Android 暂不提供 Windows 的本地代理监听、系统代理修改、流量统计和实时节点测速，节点选择会保存到配置并在下次连接生效
 - macOS Network Extension 与签名 entitlement
 - 非 Windows 平台的 Rust storage、进程生命周期和网络恢复实现
 
-当前 Android APK 可以验证界面、首屏运行时卡片、权限弹窗、前台服务、libbox 版本探测和 TUN FD 生命周期。由于移动端 Rust profile/storage 尚未完成，Flutter 的连接按钮仍保持安全拒绝策略，不能宣称已经提供完整 VPN 代理能力。
+当前 Android APK 可以验证界面、本地配置导入、首屏运行时卡片、权限弹窗、前台服务、libbox 版本探测、TUN FD 生命周期和真实连接状态回传。连接前会拒绝缺失配置或缺失运行时，连接失败时会关闭所有已创建的 TUN 资源，避免产生系统网络黑洞。

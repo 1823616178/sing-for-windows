@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../models/client_models.dart';
@@ -18,6 +19,113 @@ bool _canLogin(BuildContext context, ClientController controller) =>
       context,
       listen: false,
     ).read(portalProvider).expired;
+
+/// Import a sing-box JSON file directly into the mobile profile store.
+/// Android does not require a portal account for a local configuration.
+Future<void> showLocalConfigImportFlow(
+  BuildContext context,
+  ClientController controller,
+) async {
+  if (!controller.currentSnapshot.capabilities.supportsTun) {
+    controller.showToast('当前平台未接入 TUN 配置导入');
+    return;
+  }
+  final file = await openFile(
+    acceptedTypeGroups: [
+      const XTypeGroup(
+        label: 'sing-box JSON 配置',
+        extensions: ['json', 'jsonc', 'txt'],
+      ),
+    ],
+  );
+  if (file == null || !context.mounted) return;
+  try {
+    final preview = await controller.previewImportFile(
+      file.path,
+      suggestedName: file.name.replaceFirst(RegExp(r'\.[^.]+$'), ''),
+    );
+    if (!context.mounted) return;
+    await completeImportPreviewFlow(context, controller, preview);
+  } catch (error) {
+    controller.showToast(error is ClientError ? error.userMessage : '$error');
+  }
+}
+
+/// Import a remote JSON configuration. HTTP requires a separate confirmation
+/// before the bytes are downloaded and stored locally.
+Future<void> showRemoteConfigImportFlow(
+  BuildContext context,
+  ClientController controller,
+) async {
+  if (!controller.currentSnapshot.capabilities.supportsTun) {
+    controller.showToast('当前平台未接入 TUN 配置导入');
+    return;
+  }
+  final urlController = TextEditingController();
+  final rawUrl = await showOrbitModal<String>(
+    context: context,
+    title: '导入订阅地址',
+    icon: LucideIcons.link,
+    body: TextField(
+      controller: urlController,
+      autofocus: true,
+      keyboardType: TextInputType.url,
+      style: TextStyle(fontSize: 13, color: context.orbit.textPrimary),
+      decoration: const InputDecoration(
+        hintText: 'https://example.com/sing-box.json',
+        labelText: '配置 URL',
+      ),
+      onSubmitted: (value) => Navigator.of(context).pop(value.trim()),
+    ),
+    actions: [
+      OrbitButton(label: '取消', onPressed: () => Navigator.of(context).pop()),
+      OrbitButton(
+        label: '继续',
+        style: OrbitButtonStyle.primary,
+        onPressed: () => Navigator.of(context).pop(urlController.text.trim()),
+      ),
+    ],
+  );
+  urlController.dispose();
+  if (rawUrl == null || rawUrl.trim().isEmpty || !context.mounted) return;
+  final uri = Uri.tryParse(rawUrl.trim());
+  if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+    controller.showToast('配置地址必须使用 http 或 https');
+    return;
+  }
+  var allowHttp = uri.scheme == 'https';
+  if (!allowHttp) {
+    final accepted = await showOrbitModal<bool>(
+      context: context,
+      title: '确认使用 HTTP 订阅？',
+      icon: LucideIcons.triangleAlert,
+      body: const Text('HTTP 不提供传输加密，配置内容可能被网络中的第三方读取或篡改。确认后才会下载。'),
+      actions: [
+        OrbitButton(
+          label: '取消',
+          onPressed: () => Navigator.of(context).pop(false),
+        ),
+        OrbitButton(
+          label: '确认下载',
+          style: OrbitButtonStyle.primary,
+          onPressed: () => Navigator.of(context).pop(true),
+        ),
+      ],
+    );
+    if (accepted != true || !context.mounted) return;
+    allowHttp = true;
+  }
+  try {
+    final preview = await controller.previewImportUrl(
+      rawUrl.trim(),
+      allowHttp: allowHttp,
+    );
+    if (!context.mounted) return;
+    await completeImportPreviewFlow(context, controller, preview);
+  } catch (error) {
+    controller.showToast(error is ClientError ? error.userMessage : '$error');
+  }
+}
 
 /// Automatically stage rules, validate, save, and activate a fetched
 /// subscription config without showing any preview or confirmation modals.
