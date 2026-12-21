@@ -97,6 +97,10 @@ async fn ip_routing_passes_real_kernel_check_without_starting_network() {
                         },
                         local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                         enable_tun_ipv6,
+                        tun_route_excludes: vec![
+                            "192.168.1.0/24".into(),
+                            "192.168.239.0/24".into(),
+                        ],
                         test_no_tun: false,
                     },
                 )
@@ -166,6 +170,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
                 ip_routing: Default::default(),
                 local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                 enable_tun_ipv6: false,
+                tun_route_excludes: vec!["192.168.1.0/24".into()],
                 test_no_tun: false,
             },
         )

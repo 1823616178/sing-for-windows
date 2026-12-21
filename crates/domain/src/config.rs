@@ -1152,6 +1152,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: true,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1194,6 +1195,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: true,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1234,6 +1236,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: true,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1257,6 +1260,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: true,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1280,6 +1284,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: true,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1343,6 +1348,7 @@ mod tests {
                     ip_routing: Default::default(),
                     local_proxy_port: 3067,
                     enable_tun_ipv6: true,
+                    tun_route_excludes: Vec::new(),
                     test_no_tun: false,
                 },
             )
@@ -1392,6 +1398,7 @@ mod tests {
                     ip_routing: Default::default(),
                     local_proxy_port: 3067,
                     enable_tun_ipv6: true,
+                    tun_route_excludes: Vec::new(),
                     test_no_tun: false,
                 },
             )
@@ -1433,6 +1440,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: true,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1486,6 +1494,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: true,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1527,6 +1536,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: true,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1567,6 +1577,7 @@ mod tests {
             ip_routing: Default::default(),
             local_proxy_port: 3067,
             enable_tun_ipv6: true,
+            tun_route_excludes: Vec::new(),
             test_no_tun: false,
         };
         let render = |cfg: &Value, plan: &RuntimeMaterializePlan| -> Value {
@@ -1685,6 +1696,7 @@ mod tests {
                     ip_routing: Default::default(),
                     local_proxy_port: 3067,
                     enable_tun_ipv6: true,
+                    tun_route_excludes: Vec::new(),
                     test_no_tun: false,
                 },
             )
@@ -1740,6 +1752,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: false,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1776,6 +1789,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: false,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1817,6 +1831,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: false,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1850,6 +1865,7 @@ mod tests {
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
                 enable_tun_ipv6: false,
+                tun_route_excludes: Vec::new(),
                 test_no_tun: false,
             },
         )
@@ -1859,5 +1875,95 @@ mod tests {
             parsed_v6_only["inbounds"][0]["address"],
             serde_json::json!(["fd00::1/126"])
         );
+    }
+
+    #[test]
+    fn tun_materialization_excludes_host_lan_subnets_unless_overridden_by_proxy_ip_rule() {
+        let base = analyze_config_bytes(
+            include_bytes!("../../../tests/fixtures/valid_minimal.json"),
+            false,
+        )
+        .unwrap();
+
+        // 1. Adds host LAN subnets, collapses subsets, drops IPv6 ULA on IPv4-only TUN,
+        //    and respects user Direct rules.
+        let mat = materialize_runtime_config(
+            &base,
+            &RuntimeMaterializePlan {
+                rule_local_paths: BTreeMap::new(),
+                cache_db_path: "cache.db".into(),
+                clash_api_port: 19097,
+                clash_api_secret: "secret".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: chengliu_contract::IpRouting {
+                    rules: vec![chengliu_contract::IpRule {
+                        cidr: "192.168.1.50/32".into(),
+                        target: chengliu_contract::IpTarget::Direct,
+                    }],
+                    fallback: None,
+                },
+                local_proxy_port: 3067,
+                enable_tun_ipv6: false,
+                tun_route_excludes: vec![
+                    "192.168.1.0/24".into(),
+                    "192.168.1.128/25".into(),
+                    "192.168.239.0/24".into(),
+                    "fd12:3456:789a::/48".into(),
+                ],
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&mat.json_text).unwrap();
+        let excludes = parsed["inbounds"][0]["route_exclude_address"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            excludes,
+            &vec![
+                Value::from("172.27.88.0/30"),
+                Value::from("192.168.1.0/24"),
+                Value::from("192.168.239.0/24"),
+            ]
+        );
+
+        // 2. If user explicitly proxies an IP inside 192.168.1.0/24, do NOT exclude that subnet.
+        let mat_proxied = materialize_runtime_config(
+            &base,
+            &RuntimeMaterializePlan {
+                rule_local_paths: BTreeMap::new(),
+                cache_db_path: "cache.db".into(),
+                clash_api_port: 19097,
+                clash_api_secret: "secret".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: chengliu_contract::IpRouting {
+                    rules: vec![chengliu_contract::IpRule {
+                        cidr: "192.168.1.50".into(),
+                        target: chengliu_contract::IpTarget::Proxy,
+                    }],
+                    fallback: None,
+                },
+                local_proxy_port: 3067,
+                enable_tun_ipv6: false,
+                tun_route_excludes: vec![
+                    "192.168.1.0/24".into(),
+                    "192.168.239.0/24".into(),
+                ],
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let parsed_proxied: Value = serde_json::from_str(&mat_proxied.json_text).unwrap();
+        let proxied_excludes = parsed_proxied["inbounds"][0]["route_exclude_address"]
+            .as_array()
+            .unwrap();
+        assert!(!proxied_excludes.iter().any(|e| e == "192.168.1.0/24"));
+        assert!(proxied_excludes.iter().any(|e| e == "192.168.239.0/24"));
     }
 }

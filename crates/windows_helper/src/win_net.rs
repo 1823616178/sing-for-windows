@@ -332,6 +332,38 @@ impl NetworkBaseline {
         })
     }
 
+    /// Collects normalized private/local on-link subnets attached to active,
+    /// non-TUN, non-loopback host adapters (e.g. Ethernet LAN `192.168.1.0/24`,
+    /// VMware/Hyper-V local switches) so they can be added to TUN
+    /// `route_exclude_address`. This keeps LAN traffic native and prevents
+    /// Windows from falling back into TUN when an offline LAN peer fails ARP.
+    pub fn host_local_route_excludes(
+        &self,
+        excluded_tun_name: Option<&str>,
+        include_ipv6: bool,
+    ) -> Vec<String> {
+        let mut excludes = BTreeSet::new();
+        for adapter in self.adapters.values() {
+            if !adapter.oper_up
+                || adapter.if_type == IF_TYPE_SOFTWARE_LOOPBACK
+                || looks_like_tun_adapter(adapter)
+            {
+                continue;
+            }
+            if excluded_tun_name
+                .is_some_and(|name| adapter.friendly_name.eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            for prefix in &adapter.unicast_prefixes {
+                if is_excludable_host_local_prefix(prefix, include_ipv6) {
+                    excludes.insert(prefix.clone());
+                }
+            }
+        }
+        excludes.into_iter().collect()
+    }
+
     pub(crate) fn record_tun(&mut self, tun: &TunReadiness, expected: &[String]) {
         self.tun_guid.clone_from(&tun.guid);
         self.tun_routes.clone_from(&tun.routes);
@@ -487,6 +519,35 @@ fn is_routable_host_ipv6_prefix(cidr: &str) -> bool {
         && !v6.is_loopback()
         && !v6.is_multicast()
         && !v6.is_unicast_link_local()
+}
+
+fn is_excludable_host_local_prefix(cidr: &str, include_ipv6: bool) -> bool {
+    let Some((ip_str, len_str)) = cidr.split_once('/') else {
+        return false;
+    };
+    let (Ok(ip), Ok(prefix_len)) = (ip_str.parse::<IpAddr>(), len_str.parse::<u8>()) else {
+        return false;
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            if !(8..=30).contains(&prefix_len) {
+                return false;
+            }
+            let [a, b, ..] = v4.octets();
+            let is_rfc1918 = (a == 10 && prefix_len >= 8)
+                || (a == 172 && (16..=31).contains(&b) && prefix_len >= 12)
+                || (a == 192 && b == 168 && prefix_len >= 16);
+            let is_link_local = a == 169 && b == 254 && prefix_len >= 16;
+            let is_cgnat = a == 100 && (64..=127).contains(&b) && prefix_len >= 10;
+            is_rfc1918 || is_link_local || is_cgnat
+        }
+        IpAddr::V6(v6) => {
+            if !include_ipv6 || !(48..=126).contains(&prefix_len) {
+                return false;
+            }
+            (v6.segments()[0] & 0xfe00) == 0xfc00
+        }
+    }
 }
 
 fn is_windows_placeholder_ipv6_dns(ip: Ipv6Addr) -> bool {
@@ -1490,5 +1551,93 @@ mod tests {
         let mut split_v6 = dual_stack;
         split_v6.default_routes.last_mut().unwrap().prefix_length = 1;
         assert!(!split_v6.has_physical_ipv6_default_route(Some("singbox-tun")));
+    }
+
+    #[test]
+    fn host_local_route_excludes_collects_only_active_non_tun_private_subnets() {
+        let mut base = NetworkBaseline::default();
+        // Active Ethernet LAN + public IPv4 (must keep LAN, never exclude public /24).
+        base.adapters.insert(
+            7,
+            AdapterSnapshot {
+                friendly_name: "以太网".into(),
+                description: "Realtek PCIe GbE".into(),
+                if_type: 6,
+                luid: 7,
+                oper_up: true,
+                unicast_prefixes: vec![
+                    "192.168.1.0/24".into(),
+                    "203.0.113.0/24".into(),
+                    "fe80::/64".into(),
+                    "240e:1234::/64".into(),
+                    "fd12:3456:789a::/48".into(),
+                ],
+                ..Default::default()
+            },
+        );
+        // Active VMware local adapter.
+        base.adapters.insert(
+            15,
+            AdapterSnapshot {
+                friendly_name: "VMnet8".into(),
+                description: "VMware Virtual Ethernet".into(),
+                if_type: 6,
+                luid: 15,
+                oper_up: true,
+                unicast_prefixes: vec!["192.168.239.0/24".into()],
+                ..Default::default()
+            },
+        );
+        // Disconnected adapter must be ignored.
+        base.adapters.insert(
+            18,
+            AdapterSnapshot {
+                friendly_name: "Wi-Fi".into(),
+                description: "Intel Wi-Fi".into(),
+                if_type: 71,
+                luid: 18,
+                oper_up: false,
+                unicast_prefixes: vec!["10.20.0.0/16".into()],
+                ..Default::default()
+            },
+        );
+        // TUN and loopback adapters must be ignored.
+        base.adapters.insert(
+            6,
+            AdapterSnapshot {
+                friendly_name: "singbox-tun".into(),
+                description: "Wintun Userspace Tunnel".into(),
+                if_type: IF_TYPE_PROP_VIRTUAL,
+                luid: 6,
+                oper_up: true,
+                unicast_prefixes: vec!["172.19.0.0/30".into(), "fd00::/126".into()],
+                ..Default::default()
+            },
+        );
+        base.adapters.insert(
+            1,
+            AdapterSnapshot {
+                friendly_name: "Loopback".into(),
+                description: "Software Loopback".into(),
+                if_type: IF_TYPE_SOFTWARE_LOOPBACK,
+                luid: 1,
+                oper_up: true,
+                unicast_prefixes: vec!["127.0.0.0/8".into()],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            base.host_local_route_excludes(Some("singbox-tun"), false),
+            vec!["192.168.1.0/24", "192.168.239.0/24"]
+        );
+        assert_eq!(
+            base.host_local_route_excludes(Some("singbox-tun"), true),
+            vec![
+                "192.168.1.0/24",
+                "192.168.239.0/24",
+                "fd12:3456:789a::/48"
+            ]
+        );
     }
 }

@@ -119,12 +119,29 @@ fn ensure_tun_ipv6(obj: &mut Map<String, Value>, stripped_fields: &mut Vec<Strin
     stripped_fields.push(format!("inbounds[{index}].address(ipv6-default)"));
 }
 
-fn ensure_tun_route_exclude_address(obj: &mut Map<String, Value>) {
+fn parse_ip_net_or_addr(text: &str) -> Option<IpNet> {
+    let trimmed = text.trim();
+    trimmed
+        .parse::<IpNet>()
+        .ok()
+        .or_else(|| trimmed.parse::<IpAddr>().ok().map(IpNet::from))
+        .map(|net| net.trunc())
+}
+
+fn ip_nets_overlap(a: &IpNet, b: &IpNet) -> bool {
+    a.contains(b) || b.contains(a)
+}
+
+fn ensure_tun_route_exclude_address(
+    obj: &mut Map<String, Value>,
+    extra_excludes: &[String],
+    ip_routing: &chengliu_contract::IpRouting,
+) {
     if obj.get("auto_route").and_then(Value::as_bool) != Some(true) {
         return;
     }
 
-    let tun_networks: Vec<String> = ["address", "inet4_address", "inet6_address"]
+    let tun_networks: Vec<IpNet> = ["address", "inet4_address", "inet6_address"]
         .iter()
         .filter_map(|key| obj.get(*key))
         .flat_map(|value| {
@@ -136,24 +153,66 @@ fn ensure_tun_route_exclude_address(obj: &mut Map<String, Value>) {
         })
         .filter_map(Value::as_str)
         .filter_map(|cidr| cidr.parse::<IpNet>().ok())
-        .map(|network| network.trunc().to_string())
+        .map(|network| network.trunc())
         .collect();
-    if tun_networks.is_empty() {
+
+    let has_v4 = tun_has_ipv4(obj);
+    let has_v6 = tun_has_ipv6(obj);
+    let proxy_ip_nets: Vec<IpNet> = ip_routing
+        .rules
+        .iter()
+        .filter(|rule| rule.target == chengliu_contract::IpTarget::Proxy)
+        .filter_map(|rule| parse_ip_net_or_addr(&rule.cidr))
+        .collect();
+
+    let mut host_networks: Vec<IpNet> = extra_excludes
+        .iter()
+        .filter_map(|cidr| cidr.trim().parse::<IpNet>().ok().map(|net| net.trunc()))
+        .filter(|net| (net.addr().is_ipv4() && has_v4) || (net.addr().is_ipv6() && has_v6))
+        .filter(|net| !proxy_ip_nets.iter().any(|proxy| ip_nets_overlap(net, proxy)))
+        .collect();
+    host_networks.sort_by_key(|net| (net.addr().is_ipv6(), net.prefix_len()));
+
+    if tun_networks.is_empty() && host_networks.is_empty() {
         return;
     }
 
+    if let Some(Value::String(existing)) = obj.get("route_exclude_address") {
+        let existing = existing.clone();
+        obj.insert(
+            "route_exclude_address".to_string(),
+            Value::Array(vec![Value::String(existing)]),
+        );
+    }
     let excludes = obj
         .entry("route_exclude_address".to_string())
         .or_insert_with(|| Value::Array(Vec::new()));
     let Some(excludes) = excludes.as_array_mut() else {
         return;
     };
+
+    let mut existing_nets: Vec<IpNet> = excludes
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(parse_ip_net_or_addr)
+        .collect();
+
     for network in tun_networks {
-        if !excludes
-            .iter()
-            .any(|entry| entry.as_str() == Some(network.as_str()))
-        {
-            excludes.push(Value::String(network));
+        let text = network.to_string();
+        if !excludes.iter().any(|entry| entry.as_str() == Some(text.as_str())) {
+            excludes.push(Value::String(text));
+            existing_nets.push(network);
+        }
+    }
+
+    for network in host_networks {
+        if existing_nets.iter().any(|existing| existing.contains(&network)) {
+            continue;
+        }
+        let text = network.to_string();
+        if !excludes.iter().any(|entry| entry.as_str() == Some(text.as_str())) {
+            excludes.push(Value::String(text));
+            existing_nets.push(network);
         }
     }
 }
@@ -183,6 +242,9 @@ pub struct RuntimeMaterializePlan {
     /// Set to `false` on IPv4-only Windows hosts (no physical IPv6 default route)
     /// so apps do not issue direct IPv6 dials that fail with `WSAENETUNREACH`.
     pub enable_tun_ipv6: bool,
+    /// Host on-link private/local subnets (e.g. `192.168.1.0/24`) to exclude
+    /// from TUN `route_exclude_address` unless overridden by a user Proxy rule.
+    pub tun_route_excludes: Vec<String>,
     /// Test-only switch: strips TUN inbound so non-elevated tests can run sing-box Clash API.
     pub test_no_tun: bool,
 }
@@ -286,7 +348,11 @@ pub fn materialize_runtime_config(
                                     } else {
                                         strip_tun_ipv6(obj, &mut stripped_fields, i);
                                     }
-                                    ensure_tun_route_exclude_address(obj);
+                                    ensure_tun_route_exclude_address(
+                                        obj,
+                                        &plan.tun_route_excludes,
+                                        &plan.ip_routing,
+                                    );
                                     if !obj.contains_key("stack") {
                                         obj.insert(
                                             "stack".to_string(),
@@ -334,7 +400,11 @@ pub fn materialize_runtime_config(
                         tun.insert("stack".to_string(), Value::String("gvisor".to_string()));
                         tun.insert("auto_route".to_string(), Value::Bool(true));
                         tun.insert("strict_route".to_string(), Value::Bool(true));
-                        ensure_tun_route_exclude_address(&mut tun);
+                        ensure_tun_route_exclude_address(
+                            &mut tun,
+                            &plan.tun_route_excludes,
+                            &plan.ip_routing,
+                        );
                         inbounds.clear();
                         inbounds.push(Value::Object(tun));
                     }

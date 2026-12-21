@@ -600,6 +600,14 @@ impl HelperController {
             let enable_tun_ipv6 = proxy_mode == ProxyMode::Tun
                 && !test_no_tun
                 && baseline.has_physical_ipv6_default_route(effective_adapter_name.as_deref());
+            let tun_route_excludes = if proxy_mode == ProxyMode::Tun && !test_no_tun {
+                baseline.host_local_route_excludes(
+                    effective_adapter_name.as_deref(),
+                    enable_tun_ipv6,
+                )
+            } else {
+                Vec::new()
+            };
 
             let port = match allocate_loopback_port_excluding(
                 (proxy_mode == ProxyMode::LocalProxy).then_some(local_proxy_port),
@@ -624,6 +632,7 @@ impl HelperController {
                     ip_routing: ip_routing.clone(),
                     local_proxy_port,
                     enable_tun_ipv6,
+                    tun_route_excludes,
                     test_no_tun,
                 },
             ) {

@@ -120,6 +120,7 @@ impl AppService {
                     local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                     tun_interface_override: None,
                     enable_tun_ipv6: true,
+                    tun_route_excludes: Vec::new(),
                     test_no_tun: self.cfg.test_no_tun,
                 },
                 RuntimeMaterializePlan {
@@ -137,6 +138,7 @@ impl AppService {
                     local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                     tun_interface_override: None,
                     enable_tun_ipv6: true,
+                    tun_route_excludes: Vec::new(),
                     test_no_tun: self.cfg.test_no_tun,
                 },
             ];
