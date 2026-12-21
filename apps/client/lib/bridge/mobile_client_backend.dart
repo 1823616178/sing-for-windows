@@ -11,8 +11,10 @@ import 'client_backend.dart';
 /// separately through [AndroidVpnBridge] until mobile profile storage is
 /// connected to it.
 class MobileClientBackend extends RustClientBackend {
-  MobileClientBackend({required this.platformLabel, AndroidVpnBridge? vpnBridge})
-    : vpnBridge = vpnBridge ?? AndroidVpnBridge();
+  MobileClientBackend({
+    required this.platformLabel,
+    AndroidVpnBridge? vpnBridge,
+  }) : vpnBridge = vpnBridge ?? AndroidVpnBridge();
 
   final String platformLabel;
   final AndroidVpnBridge vpnBridge;
@@ -51,10 +53,8 @@ class MobileClientBackend extends RustClientBackend {
   Future<AppSnapshot> deactivateProfile(String id) async => _snapshot;
 
   @override
-  Future<DnsWhitelist> portalDnsWhitelist(
-    String id, {
-    DnsWhitelist? update,
-  }) => _unsupported();
+  Future<DnsWhitelist> portalDnsWhitelist(String id, {DnsWhitelist? update}) =>
+      _unsupported();
 
   @override
   Stream<PortalActivity> portalActivity(String id) => const Stream.empty();
@@ -127,7 +127,15 @@ class MobileClientBackend extends RustClientBackend {
   @override
   Future<String> connect(String profileId, int expectedRevision) async {
     if (!vpnBridge.isSupported) return _unsupported();
-    final status = await vpnBridge.status();
+    var status = await vpnBridge.status();
+    if (!status.runtimeAvailable && !status.coreAvailable) {
+      throw ClientError(
+        code: 'core_unavailable',
+        stage: 'launch',
+        retryable: false,
+        userMessage: 'Android 代理核心尚未随应用打包，当前仅提供界面预览。',
+      );
+    }
     if (!status.vpnPermission) {
       final granted = await vpnBridge.requestPermission();
       if (!granted) {
@@ -135,11 +143,23 @@ class MobileClientBackend extends RustClientBackend {
           code: 'vpn_permission_required',
           stage: 'launch',
           retryable: true,
-          userMessage: '请先允许澄流建立 Android VPN 连接。',
+          userMessage: '未授权 Android VPN，本次连接未启动。再次点击连接即可重试。',
+        );
+      }
+      // VpnService.prepare() is the source of truth after the system dialog.
+      // Refresh it so a first-click grant is reflected immediately, while a
+      // cancellation leaves the next click able to request permission again.
+      status = await vpnBridge.status();
+      if (!status.vpnPermission) {
+        throw ClientError(
+          code: 'vpn_permission_required',
+          stage: 'launch',
+          retryable: true,
+          userMessage: '未完成 Android VPN 授权。再次点击连接即可重试。',
         );
       }
     }
-    if (!status.coreAvailable) {
+    if (!status.runtimeAvailable && !status.coreAvailable) {
       throw ClientError(
         code: 'core_unavailable',
         stage: 'launch',

@@ -27,4 +27,18 @@ void main() {
     expect(status.canStart, isFalse);
     expect(status.state, 'unsupported');
   });
+
+  test('loaded runtime and granted permission advertise a startable VPN', () {
+    final status = AndroidVpnStatus.fromMap({
+      'state': 'stopped',
+      'message': '已断开',
+      'coreAvailable': true,
+      'runtimeAvailable': true,
+      'runtimeVersion': '1.14.10',
+      'vpnPermission': true,
+    });
+
+    expect(status.runtimeVersion, '1.14.10');
+    expect(status.canStart, isTrue);
+  });
 }
