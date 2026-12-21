@@ -9,12 +9,14 @@ void main() {
       'message': '未找到 Android sing-box 核心',
       'coreAvailable': false,
       'vpnPermission': true,
+      'runtimeAvailable': false,
     });
 
     expect(status.supported, isTrue);
     expect(status.state, 'stopped');
     expect(status.vpnPermission, isTrue);
     expect(status.coreAvailable, isFalse);
+    expect(status.runtimeAvailable, isFalse);
     expect(status.canStart, isFalse);
   });
 

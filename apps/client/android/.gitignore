@@ -8,6 +8,7 @@ GeneratedPluginRegistrant.java
 # packaging/Sync-AndroidSingBoxCore.ps1. Keep generated binaries out of Git.
 /app/src/main/jniLibs/
 /app/src/main/assets/sing-box/
+/app/libs/
 
 # Remember to never publicly share your keystore.
 # See https://flutter.dev/to/reference-keystore

@@ -7,7 +7,9 @@ import 'client_backend.dart';
 ///
 /// The Windows backend owns the helper process, Wintun adapter and DPAPI
 /// storage. No inherited Rust method is allowed to reach those Windows APIs
-/// from a mobile or macOS shell.
+/// from a mobile or macOS shell. Android's native libbox service is exposed
+/// separately through [AndroidVpnBridge] until mobile profile storage is
+/// connected to it.
 class MobileClientBackend extends RustClientBackend {
   MobileClientBackend({required this.platformLabel, AndroidVpnBridge? vpnBridge})
     : vpnBridge = vpnBridge ?? AndroidVpnBridge();

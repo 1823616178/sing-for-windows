@@ -4,9 +4,10 @@ import 'package:flutter/services.dart';
 
 /// Small, typed boundary for Android's VpnService.
 ///
-/// The channel is intentionally independent from the Rust bridge. Android
-/// owns the VPN permission dialog and the foreground-service lifecycle, while
-/// Rust remains responsible for portable config validation and core control.
+/// The channel is intentionally independent from the Windows Rust bridge.
+/// Android owns the VPN permission dialog and foreground-service lifecycle,
+/// while the official sing-box libbox runtime owns config validation and core
+/// control once a mobile profile is handed to the service.
 class AndroidVpnBridge {
   AndroidVpnBridge({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel(_channelName);
@@ -50,6 +51,8 @@ class AndroidVpnStatus {
     required this.coreAvailable,
     required this.vpnPermission,
     required this.supported,
+    required this.runtimeAvailable,
+    required this.runtimeVersion,
   });
 
   const AndroidVpnStatus.unsupported()
@@ -57,21 +60,28 @@ class AndroidVpnStatus {
       message = '当前平台不支持 Android VPN',
       coreAvailable = false,
       vpnPermission = false,
-      supported = false;
+      supported = false,
+      runtimeAvailable = false,
+      runtimeVersion = '';
 
-  factory AndroidVpnStatus.fromMap(Map<String, dynamic> map) => AndroidVpnStatus(
-    state: map['state'] as String? ?? 'unknown',
-    message: map['message'] as String? ?? '',
-    coreAvailable: map['coreAvailable'] as bool? ?? false,
-    vpnPermission: map['vpnPermission'] as bool? ?? false,
-    supported: true,
-  );
+  factory AndroidVpnStatus.fromMap(Map<String, dynamic> map) =>
+      AndroidVpnStatus(
+        state: map['state'] as String? ?? 'unknown',
+        message: map['message'] as String? ?? '',
+        coreAvailable: map['coreAvailable'] as bool? ?? false,
+        vpnPermission: map['vpnPermission'] as bool? ?? false,
+        supported: true,
+        runtimeAvailable: map['runtimeAvailable'] as bool? ?? false,
+        runtimeVersion: map['runtimeVersion'] as String? ?? '',
+      );
 
   final String state;
   final String message;
   final bool coreAvailable;
   final bool vpnPermission;
   final bool supported;
+  final bool runtimeAvailable;
+  final String runtimeVersion;
 
-  bool get canStart => supported && coreAvailable && vpnPermission;
+  bool get canStart => supported && runtimeAvailable && vpnPermission;
 }

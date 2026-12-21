@@ -45,20 +45,43 @@ class OverviewPage extends StatelessWidget {
             tone: OrbitBannerTone.notice,
             title: Platform.isAndroid ? 'Android 运行能力提示' : '移动端界面预览',
             message: Platform.isAndroid
-                ? 'Android VPN 权限、前台服务和核心装载路径已适配。TUN 核心 FD 桥接仍在接入，当前不会启动不完整隧道。'
+                ? 'Android libbox 核心、VPN 前台服务和 TUN FD 桥接已接入。移动端 Rust 配置存储仍在完善，当前不自动启动代理，避免不完整隧道造成网络黑洞。'
                 : '当前平台已完成界面适配。代理核心和系统 VPN 服务尚未接入，暂不能建立代理连接。',
             trailing: Platform.isAndroid
-                ? OrbitButton(
-                    label: '授权 VPN',
-                    compact: true,
-                    style: OrbitButtonStyle.primary,
-                    onPressed: () async {
-                      final granted = await AndroidVpnBridge()
-                          .requestPermission();
-                      controller.showToast(
-                        granted ? 'Android VPN 权限已授权' : '未完成 Android VPN 授权',
-                      );
-                    },
+                ? Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OrbitButton(
+                        label: '检查运行时',
+                        compact: true,
+                        onPressed: () async {
+                          final status = await AndroidVpnBridge().status();
+                          final version = status.runtimeVersion.isEmpty
+                              ? '未知版本'
+                              : 'v${status.runtimeVersion}';
+                          controller.showToast(
+                            status.runtimeAvailable
+                                ? 'libbox $version 已加载'
+                                : 'libbox 未加载：${status.message}',
+                          );
+                        },
+                      ),
+                      OrbitButton(
+                        label: '授权 VPN',
+                        compact: true,
+                        style: OrbitButtonStyle.primary,
+                        onPressed: () async {
+                          final granted = await AndroidVpnBridge()
+                              .requestPermission();
+                          controller.showToast(
+                            granted
+                                ? 'Android VPN 权限已授权'
+                                : '未完成 Android VPN 授权',
+                          );
+                        },
+                      ),
+                    ],
                   )
                 : null,
           ),

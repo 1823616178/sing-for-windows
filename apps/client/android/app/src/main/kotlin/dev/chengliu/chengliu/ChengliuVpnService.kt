@@ -9,17 +9,28 @@ import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.SystemProxyStatus
 import java.io.File
 
 /**
- * Android VPN lifecycle owned by the application.
+ * Foreground Android service that owns the complete libbox/TUN lifecycle.
  *
- * The Windows client starts sing-box through a privileged helper. Android
- * cannot reuse that path. This service is the stable boundary for the future
- * native sing-box runtime and deliberately refuses to create a black-hole VPN
- * while the core/FD bridge is missing.
+ * The service validates the configuration before calling Builder.establish().
+ * If libbox fails after the descriptor is created, both the command server and
+ * ParcelFileDescriptor are closed before the service exits. That ordering is
+ * the guard against leaving Android with a black-hole VPN.
  */
-class ChengliuVpnService : VpnService() {
+class ChengliuVpnService : VpnService(), CommandServerHandler {
+    private val lock = Any()
+    private var commandServer: CommandServer? = null
+    private var platform: AndroidLibboxPlatform? = null
+    private var stopping = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> stopTunnel()
@@ -37,39 +48,123 @@ class ChengliuVpnService : VpnService() {
     }
 
     private fun startTunnel(configPath: String?) {
-        val core = File(applicationInfo.nativeLibraryDir, CORE_FILE_NAME)
-        if (!core.exists()) {
-            updateState(STATE_CORE_UNAVAILABLE, "未找到 Android sing-box 核心")
-            stopSelf()
-            return
+        synchronized(lock) {
+            if (currentState == STATE_RUNNING || currentState == STATE_STARTING) return
+            currentState = STATE_STARTING
+            currentMessage = "正在校验代理配置"
+            stopping = false
         }
-        if (configPath.isNullOrBlank() || !File(configPath).isFile) {
-            updateState(STATE_CONFIG_UNAVAILABLE, "未找到可用的代理配置")
-            stopSelf()
-            return
-        }
-        if (VpnService.prepare(this) != null) {
-            updateState(STATE_PERMISSION_REQUIRED, "等待 Android VPN 权限")
-            stopSelf()
+
+        val configFile = configPath?.let(::File)
+        val runtime = try {
+            if (!runtimeAvailable()) {
+                failStart(STATE_CORE_UNAVAILABLE, "Android libbox 核心未随 APK 打包")
+                return
+            }
+            if (configFile == null || !configFile.isFile || configFile.length() == 0L) {
+                failStart(STATE_CONFIG_UNAVAILABLE, "未找到可用的代理配置")
+                return
+            }
+            if (prepare(this) != null) {
+                failStart(STATE_PERMISSION_REQUIRED, "等待 Android VPN 权限")
+                return
+            }
+            val content = configFile.readText(Charsets.UTF_8)
+            Libbox.checkConfig(content)
+            check(Libbox.hasTunInbound(content)) {
+                "Android TUN 模式需要配置包含 tun 入站"
+            }
+            setupLibbox()
+            AndroidLibboxPlatform(this)
+        } catch (error: Throwable) {
+            failStart(STATE_CONFIG_INVALID, error.message ?: "代理配置校验失败")
             return
         }
 
-        startNotification()
-        // The command-line sing-box binary cannot receive Android's TUN file
-        // descriptor safely. Keep the tunnel stopped until the native bridge
-        // is installed, so a failed start never black-holes device traffic.
-        updateState(STATE_BRIDGE_UNAVAILABLE, "Android TUN 核心桥接尚未接入")
-        stopSelf()
+        val content = try {
+            configFile.readText(Charsets.UTF_8)
+        } catch (error: Throwable) {
+            failStart(STATE_CONFIG_INVALID, error.message ?: "读取代理配置失败")
+            return
+        }
+
+        try {
+            startNotification()
+            val server = Libbox.newCommandServer(this, runtime)
+            synchronized(lock) {
+                platform = runtime
+                commandServer = server
+            }
+            // Register the server before starting it so a startup exception
+            // still reaches failStart() and closes every native resource.
+            server.start()
+            val options = OverrideOptions()
+            server.startOrReloadService(content, options)
+            synchronized(lock) {
+                currentState = STATE_RUNNING
+                currentMessage = "代理服务运行中"
+            }
+        } catch (error: Throwable) {
+            failStart(STATE_START_FAILED, error.message ?: "Android VPN 服务启动失败")
+        }
     }
 
-    private fun stopTunnel() {
+    private fun setupLibbox() {
+        val workingDir = File(filesDir, "singbox").apply { mkdirs() }
+        val options = SetupOptions()
+        options.basePath = filesDir.path
+        options.workingPath = workingDir.path
+        options.tempPath = cacheDir.path
+        options.fixAndroidStack = true
+        options.commandServerListenPort = 0
+        options.commandServerSecret = ""
+        options.appVersion = BuildConfig.VERSION_NAME
+        options.appMarketingVersion = BuildConfig.VERSION_NAME
+        options.debug = false
+        Libbox.setup(options)
+    }
+
+    private fun failStart(state: String, message: String) {
+        synchronized(lock) {
+            currentState = state
+            currentMessage = message
+        }
+        stopTunnel(stopSelfAfter = true)
+    }
+
+    private fun stopTunnel(stopSelfAfter: Boolean = false) {
+        val server: CommandServer?
+        val runtime: AndroidLibboxPlatform?
+        synchronized(lock) {
+            if (stopping && !stopSelfAfter) return
+            stopping = true
+            server = commandServer
+            runtime = platform
+            commandServer = null
+            platform = null
+        }
+        runCatching { server?.closeService() }
+        runCatching { server?.close() }
+        runCatching { runtime?.closeTun() }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
             @Suppress("DEPRECATION")
             stopForeground(true)
         }
-        updateState(STATE_STOPPED, "已断开")
+        synchronized(lock) {
+            if (currentState != STATE_CORE_UNAVAILABLE &&
+                currentState != STATE_CONFIG_UNAVAILABLE &&
+                currentState != STATE_PERMISSION_REQUIRED &&
+                currentState != STATE_CONFIG_INVALID &&
+                currentState != STATE_START_FAILED
+            ) {
+                currentState = STATE_STOPPED
+                currentMessage = "已断开"
+            }
+            stopping = false
+        }
+        if (stopSelfAfter) stopSelf()
     }
 
     private fun startNotification() {
@@ -90,28 +185,47 @@ class ChengliuVpnService : VpnService() {
         val notification: Notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle("澄流")
-            .setContentText("代理服务运行中")
+            .setContentText("代理服务启动中")
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .build()
         startForeground(NOTIFICATION_ID, notification)
     }
 
-    private fun updateState(state: String, message: String) {
-        currentState = state
-        currentMessage = message
+    override fun serviceStop() {
+        stopTunnel()
     }
+
+    override fun serviceReload() {
+        // A profile reload is deliberately routed through a fresh start from
+        // Flutter until mobile profile storage is connected to Rust.
+    }
+
+    override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus().apply {
+        available = false
+        enabled = false
+    }
+
+    override fun setSystemProxyEnabled(enabled: Boolean) = Unit
+
+    override fun triggerNativeCrash() = Unit
+
+    override fun writeDebugMessage(message: String) = Unit
+
+    override fun connectSSHAgent(): Int = -1
 
     companion object {
         const val ACTION_START = "dev.chengliu.chengliu.action.START_VPN"
         const val ACTION_STOP = "dev.chengliu.chengliu.action.STOP_VPN"
         const val EXTRA_CONFIG_PATH = "config_path"
         const val STATE_STOPPED = "stopped"
+        const val STATE_STARTING = "starting"
+        const val STATE_RUNNING = "running"
         const val STATE_CORE_UNAVAILABLE = "core_unavailable"
         const val STATE_CONFIG_UNAVAILABLE = "config_unavailable"
+        const val STATE_CONFIG_INVALID = "config_invalid"
         const val STATE_PERMISSION_REQUIRED = "permission_required"
-        const val STATE_BRIDGE_UNAVAILABLE = "bridge_unavailable"
-        const val CORE_FILE_NAME = "libsingbox.so"
+        const val STATE_START_FAILED = "start_failed"
 
         private const val NOTIFICATION_CHANNEL = "chengliu_vpn"
         private const val NOTIFICATION_ID = 1881
@@ -122,12 +236,19 @@ class ChengliuVpnService : VpnService() {
         @Volatile
         private var currentMessage: String = "已断开"
 
+        private fun runtimeAvailable(): Boolean = runCatching {
+            Libbox.touch()
+            Libbox.version().isNotBlank()
+        }.getOrDefault(false)
+
         fun status(context: Context): Map<String, Any> {
-            val core = File(context.applicationInfo.nativeLibraryDir, CORE_FILE_NAME)
+            val available = runtimeAvailable()
             return mapOf(
                 "state" to currentState,
                 "message" to currentMessage,
-                "coreAvailable" to core.exists(),
+                "coreAvailable" to available,
+                "runtimeAvailable" to available,
+                "runtimeVersion" to runCatching { Libbox.version() }.getOrDefault(""),
                 "vpnPermission" to (VpnService.prepare(context) == null),
             )
         }
@@ -146,10 +267,9 @@ class ChengliuVpnService : VpnService() {
 
         fun stop(context: Context): Map<String, Any> {
             context.stopService(Intent(context, ChengliuVpnService::class.java))
-            return status(context).toMutableMap().apply {
-                put("state", STATE_STOPPED)
-                put("message", "已断开")
-            }
+            currentState = STATE_STOPPED
+            currentMessage = "已断开"
+            return status(context)
         }
     }
 }
