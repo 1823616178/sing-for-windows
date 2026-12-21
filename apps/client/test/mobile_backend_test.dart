@@ -51,6 +51,37 @@ void main() {
     },
   );
 
+  test(
+    'mobile URL import blocks local SSRF targets before network access',
+    () async {
+      final storage = await Directory.systemTemp.createTemp('chengliu-mobile-');
+      addTearDown(() => storage.delete(recursive: true));
+      final backend = MobileClientBackend(
+        platformLabel: 'Android',
+        storageDirectory: storage,
+      );
+      await backend.initApp();
+
+      for (final url in [
+        'http://127.0.0.1/config.json',
+        'https://[::1]/config.json',
+        'https://user:password@example.com/config.json',
+        'https://service.local/config.json',
+      ]) {
+        expect(
+          () => backend.previewImportUrl(url, allowHttp: true),
+          throwsA(
+            isA<ClientError>().having(
+              (error) => error.code,
+              'code',
+              anyOf('url_ssrf_blocked', 'url_userinfo_forbidden'),
+            ),
+          ),
+        );
+      }
+    },
+  );
+
   test('mobile backend imports and persists a TUN profile', () async {
     final storage = await Directory.systemTemp.createTemp('chengliu-mobile-');
     addTearDown(() => storage.delete(recursive: true));

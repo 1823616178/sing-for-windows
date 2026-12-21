@@ -60,7 +60,7 @@ class MobileClientBackend extends RustClientBackend {
 
   AppSnapshot _initialSnapshot() {
     final android = _isAndroid;
-    const appVersion = '0.4.13';
+    const appVersion = '0.4.14';
     return AppSnapshot(
       seq: 0,
       phase: ConnectionPhase.disconnected,
@@ -579,8 +579,9 @@ class MobileClientBackend extends RustClientBackend {
     required bool allowHttp,
     String? suggestedName,
   }) async {
-    final uri = Uri.tryParse(rawUrl.trim());
-    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+    final parsedUri = Uri.tryParse(rawUrl.trim());
+    if (parsedUri == null ||
+        (parsedUri.scheme != 'http' && parsedUri.scheme != 'https')) {
       throw ClientError(
         code: 'invalid_url',
         stage: 'profile',
@@ -588,7 +589,7 @@ class MobileClientBackend extends RustClientBackend {
         userMessage: '配置订阅地址必须使用 http 或 https。',
       );
     }
-    if (uri.scheme == 'http' && !allowHttp) {
+    if (parsedUri.scheme == 'http' && !allowHttp) {
       throw ClientError(
         code: 'http_consent_required',
         stage: 'profile',
@@ -599,18 +600,91 @@ class MobileClientBackend extends RustClientBackend {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
     try {
-      final request = await client.getUrl(uri);
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      final response = await request.close();
-      if (response.statusCode < 200 || response.statusCode >= 300) {
+      var uri = parsedUri;
+      late HttpClientResponse response;
+      var redirectCount = 0;
+      while (true) {
+        final resolvedAddress = await _validateRemoteImportUri(uri);
+        client.findProxy = (_) => 'DIRECT';
+        client.connectionFactory = (requestUri, proxyHost, proxyPort) {
+          if (proxyHost != null || proxyPort != null) {
+            throw const SocketException('proxy connections are disabled');
+          }
+          // Pin the socket to the address validated immediately above. The
+          // request still uses the original hostname for HTTP Host and TLS
+          // certificate/SNI validation.
+          return Socket.startConnect(resolvedAddress, requestUri.port);
+        };
+        final request = await client.getUrl(uri);
+        request.followRedirects = false;
+        request.maxRedirects = 0;
+        request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        response = await request.close();
+        if (!response.isRedirect) break;
+
+        if (redirectCount >= 3) {
+          throw ClientError(
+            code: 'url_redirect_limit_exceeded',
+            stage: 'profile',
+            retryable: false,
+            userMessage: '配置订阅跳转次数超过 3 次，已拒绝访问。',
+          );
+        }
+        final location = response.headers.value(HttpHeaders.locationHeader);
+        if (location == null || location.trim().isEmpty) {
+          throw ClientError(
+            code: 'invalid_url',
+            stage: 'profile',
+            retryable: false,
+            userMessage: '配置订阅跳转缺少目标地址。',
+          );
+        }
+        await response.drain<void>();
+        final parsedLocation = Uri.tryParse(location.trim());
+        if (parsedLocation == null) {
+          throw ClientError(
+            code: 'invalid_url',
+            stage: 'profile',
+            retryable: false,
+            userMessage: '配置订阅跳转地址格式无效。',
+          );
+        }
+        final nextUri = parsedLocation.isAbsolute
+            ? parsedLocation
+            : uri.resolve(location.trim());
+        if (uri.scheme == 'https' && nextUri.scheme == 'http') {
+          throw ClientError(
+            code: 'url_https_downgrade',
+            stage: 'profile',
+            retryable: false,
+            userMessage: '已阻止从 HTTPS 降级跳转到明文 HTTP。',
+          );
+        }
+        uri = nextUri;
+        redirectCount++;
+      }
+
+      final finalResponse = response;
+      if (finalResponse.statusCode < 200 || finalResponse.statusCode >= 300) {
         throw ClientError(
           code: 'download_failed',
           stage: 'profile',
           retryable: true,
-          userMessage: '配置订阅返回 HTTP ${response.statusCode}。',
+          userMessage: '配置订阅返回 HTTP ${finalResponse.statusCode}。',
         );
       }
-      if (response.contentLength > 10 * 1024 * 1024) {
+      final contentType = finalResponse.headers.value(
+        HttpHeaders.contentTypeHeader,
+      );
+      if (contentType?.toLowerCase().contains('text/html') == true) {
+        throw ClientError(
+          code: 'input_html_response',
+          stage: 'profile',
+          retryable: false,
+          userMessage: '配置订阅返回了网页或登录页，而不是配置文件。',
+        );
+      }
+      if (finalResponse.contentLength > 10 * 1024 * 1024) {
         throw ClientError(
           code: 'download_too_large',
           stage: 'profile',
@@ -618,7 +692,7 @@ class MobileClientBackend extends RustClientBackend {
           userMessage: '配置订阅超过 10 MB，已拒绝导入。',
         );
       }
-      final bytes = await response.fold<List<int>>(<int>[], (all, chunk) {
+      final bytes = await finalResponse.fold<List<int>>(<int>[], (all, chunk) {
         all.addAll(chunk);
         if (all.length > 10 * 1024 * 1024) {
           throw const FormatException('configuration too large');
@@ -655,6 +729,108 @@ class MobileClientBackend extends RustClientBackend {
     } finally {
       client.close(force: true);
     }
+  }
+
+  Future<InternetAddress> _validateRemoteImportUri(Uri uri) async {
+    if (uri.host.trim().isEmpty ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      throw const ClientError(
+        code: 'invalid_url',
+        stage: 'profile',
+        retryable: false,
+        userMessage: '配置订阅地址必须包含有效的 HTTP 或 HTTPS 主机名。',
+      );
+    }
+    if (uri.userInfo.isNotEmpty) {
+      throw const ClientError(
+        code: 'url_userinfo_forbidden',
+        stage: 'profile',
+        retryable: false,
+        userMessage: '配置订阅地址不能包含用户名或密码。',
+      );
+    }
+
+    final host = uri.host.toLowerCase().replaceFirst(RegExp(r'\.+$'), '');
+    if (host == 'localhost' ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal')) {
+      throw _ssrfBlockedError();
+    }
+
+    final literal = InternetAddress.tryParse(host);
+    if (literal != null) {
+      if (_isForbiddenRemoteAddress(literal)) {
+        throw _ssrfBlockedError();
+      }
+      return literal;
+    }
+
+    late final List<InternetAddress> resolved;
+    try {
+      resolved = await InternetAddress.lookup(host);
+    } on SocketException {
+      throw const ClientError(
+        code: 'invalid_url',
+        stage: 'profile',
+        retryable: true,
+        userMessage: '无法解析配置订阅服务器的域名。',
+      );
+    }
+    if (resolved.isEmpty || resolved.any(_isForbiddenRemoteAddress)) {
+      throw _ssrfBlockedError();
+    }
+    return resolved.first;
+  }
+
+  ClientError _ssrfBlockedError() => const ClientError(
+    code: 'url_ssrf_blocked',
+    stage: 'profile',
+    retryable: false,
+    userMessage: '已拒绝访问本机、内网、链路本地或保留地址。',
+  );
+
+  bool _isForbiddenRemoteAddress(InternetAddress address) {
+    final bytes = address.rawAddress;
+    if (address.type == InternetAddressType.IPv4) {
+      if (bytes.length != 4) return true;
+      final a = bytes[0];
+      final b = bytes[1];
+      final c = bytes[2];
+      return a == 0 ||
+          a == 10 ||
+          a == 127 ||
+          (a == 169 && b == 254) ||
+          (a == 172 && b >= 16 && b <= 31) ||
+          (a == 192 && b == 168) ||
+          (a == 100 && (b & 0xc0) == 64) ||
+          (a == 192 && b == 0 && c == 0) ||
+          (a == 198 && (b == 18 || b == 19)) ||
+          a >= 224;
+    }
+    if (bytes.length != 16) return true;
+    final isMappedV4 =
+        bytes.sublist(0, 10).every((value) => value == 0) &&
+        bytes[10] == 0xff &&
+        bytes[11] == 0xff;
+    if (isMappedV4) {
+      return _isForbiddenRemoteAddress(
+        InternetAddress.fromRawAddress(bytes.sublist(12)),
+      );
+    }
+    final isUnspecified = bytes.every((value) => value == 0);
+    final isLoopback =
+        bytes.sublist(0, 15).every((value) => value == 0) && bytes[15] == 1;
+    final isUniqueLocal = (bytes[0] & 0xfe) == 0xfc;
+    final isLinkLocal = bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80;
+    final isSiteLocal = bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0xc0;
+    final isMulticast = bytes[0] == 0xff;
+    return isUnspecified ||
+        isLoopback ||
+        isUniqueLocal ||
+        isLinkLocal ||
+        isSiteLocal ||
+        isMulticast;
   }
 
   Future<ImportPreview> _previewBytes(

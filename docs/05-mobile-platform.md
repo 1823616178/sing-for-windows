@@ -24,7 +24,7 @@ flutter pub get
 flutter build apk --release --split-per-abi --no-pub
 ```
 
-Android 端现在使用同一套 Flutter UI 加上本地移动端后端。配置文件和偏好会保存在应用沙盒，支持导入本地 sing-box JSON、导入 HTTPS/经确认的 HTTP 订阅、预览、保存、切换、删除和 TUN 连接。导入配置没有 tun 入站时，应用会补充 `chengliu-tun`、自动路由和严格路由默认值，启动时仍由 `Libbox.checkConfig()` 做最终校验。
+Android 端现在使用同一套 Flutter UI 加上本地移动端后端。配置文件和偏好会保存在应用沙盒，支持导入本地 sing-box JSON、导入 HTTPS/经确认的 HTTP 订阅、预览、保存、切换、删除和 TUN 连接。远程导入会逐跳校验协议、用户信息、域名解析结果和重定向，拒绝本机、内网、链路本地、元数据及保留地址，并固定连接到已校验的 IP。导入配置没有 tun 入站时，应用会补充 `chengliu-tun`、自动路由和严格路由默认值，启动时仍由 `Libbox.checkConfig()` 做最终校验。
 
 如果只需要检查界面和安装流程，可以跳过两个核心脚本。需要验证真实 Android VPN 生命周期时，必须生成 `libbox.aar` 并安装包含它的 APK。
 
