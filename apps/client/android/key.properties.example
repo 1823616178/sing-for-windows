@@ -1,0 +1,6 @@
+# Copy this file to key.properties and fill in the generated keystore values.
+# The real key.properties file is ignored by Git.
+storeFile=release.keystore
+storePassword=YOUR_KEYSTORE_PASSWORD
+keyAlias=YOUR_KEY_ALIAS
+keyPassword=YOUR_KEY_PASSWORD

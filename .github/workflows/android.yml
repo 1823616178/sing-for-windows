@@ -1,0 +1,146 @@
+name: Android packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Build Android APK and AAB
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+
+      - name: Validate workspace version
+        id: release
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --format-version 1 --locked --no-deps | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read the locked Rust workspace' }
+          $versions = @($metadata.packages.version | Sort-Object -Unique)
+          if ($versions.Count -ne 1) { throw 'Workspace versions differ' }
+          $version = [string]$versions[0]
+          $pubspec = Get-Content apps/client/pubspec.yaml -Raw
+          if ($pubspec -notmatch '(?m)^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$' -or $Matches[1] -ne $version) {
+            throw "Flutter version must match $version and include a build number"
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Release tag must be v$version"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "build_number=$($Matches[2])" >> $env:GITHUB_OUTPUT
+
+      - name: Install Android SDK and NDK
+        shell: pwsh
+        run: |
+          $sdk = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { $env:ANDROID_HOME }
+          if ([string]::IsNullOrWhiteSpace($sdk)) { throw 'Android SDK path is not configured.' }
+          $sdkmanager = Join-Path $sdk 'cmdline-tools/latest/bin/sdkmanager.bat'
+          if (-not (Test-Path $sdkmanager)) {
+            $sdkmanager = Get-ChildItem (Join-Path $sdk 'cmdline-tools') -Recurse -Filter sdkmanager.bat |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $sdkmanager) { throw 'sdkmanager was not found.' }
+          & $sdkmanager 'platforms;android-36' 'build-tools;36.1.0' 'ndk;28.2.13676358' | Write-Host
+          if ($LASTEXITCODE -ne 0) { throw 'Android SDK component installation failed.' }
+          "ANDROID_NDK_HOME=$sdk/ndk/28.2.13676358" >> $env:GITHUB_ENV
+          "ANDROID_NDK_ROOT=$sdk/ndk/28.2.13676358" >> $env:GITHUB_ENV
+
+      - name: Build official libbox AAR
+        shell: pwsh
+        run: |
+          $coreVersion = (Get-Content crates/core_dist/core-manifest.json -Raw | ConvertFrom-Json).version
+          pwsh -NoProfile -File packaging/Build-AndroidLibbox.ps1 `
+            -Version $coreVersion `
+            -GoRoot $env:GOROOT `
+            -JavaHome $env:JAVA_HOME `
+            -NdkHome $env:ANDROID_NDK_HOME
+
+      - name: Configure Android release signing
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          $isTag = $env:GITHUB_REF_TYPE -eq 'tag'
+          $missing = @(
+            'ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD',
+            'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'
+          ) | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) }
+          $hasKey = $missing.Count -eq 0
+          if ($isTag -and -not $hasKey) {
+            throw 'Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD before publishing an Android tag.'
+          }
+          if (-not $hasKey) {
+            Write-Warning 'No Android signing Secrets were supplied. The manual build will use the debug keystore.'
+            exit 0
+          }
+          $keystore = Join-Path $PWD 'apps/client/android/app/release.keystore'
+          [IO.File]::WriteAllBytes($keystore, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
+          @"
+          storeFile=release.keystore
+          storePassword=$env:ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$env:ANDROID_KEY_ALIAS
+          keyPassword=$env:ANDROID_KEY_PASSWORD
+          "@ | Set-Content -LiteralPath 'apps/client/android/key.properties' -Encoding utf8
+
+      - name: Build Android packages
+        working-directory: apps/client
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub
+          flutter build apk --release --split-per-abi --no-pub
+          flutter build appbundle --release --no-pub
+
+      - name: Collect Android checksums
+        shell: pwsh
+        run: |
+          $out = 'apps/client/build/release-packages'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          Copy-Item 'apps/client/build/app/outputs/flutter-apk/app-release.apk' "$out/Chengliu-${{ steps.release.outputs.version }}-android-universal.apk"
+          Copy-Item 'apps/client/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk' "$out/Chengliu-${{ steps.release.outputs.version }}-android-arm64-v8a.apk"
+          Copy-Item 'apps/client/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk' "$out/Chengliu-${{ steps.release.outputs.version }}-android-armeabi-v7a.apk"
+          Copy-Item 'apps/client/build/app/outputs/flutter-apk/app-x86_64-release.apk' "$out/Chengliu-${{ steps.release.outputs.version }}-android-x86_64.apk"
+          Copy-Item 'apps/client/build/app/outputs/bundle/release/app-release.aab' "$out/Chengliu-${{ steps.release.outputs.version }}-android.aab"
+          Get-ChildItem $out -File | ForEach-Object {
+            "$( (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() )  $($_.Name)"
+          } | Set-Content "$out/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Upload Android packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: chengliu-${{ steps.release.outputs.version }}-android
+          if-no-files-found: error
+          path: apps/client/build/release-packages/*
+          retention-days: 14

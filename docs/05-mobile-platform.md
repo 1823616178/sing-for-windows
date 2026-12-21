@@ -28,6 +28,12 @@ Android 端现在使用同一套 Flutter UI 加上本地移动端后端。配置
 
 如果只需要检查界面和安装流程，可以跳过两个核心脚本。需要验证真实 Android VPN 生命周期时，必须生成 `libbox.aar` 并安装包含它的 APK。
 
+### Android 发布签名
+
+Android Gradle 会读取 `apps/client/android/key.properties`。该文件可以指向 `apps/client/android/app/release.keystore`，格式参考 `apps/client/android/key.properties.example`。文件和 keystore 已加入 Git 忽略规则，不应提交私钥。没有签名文件时，本地 release 构建仍会回退到 debug keystore，便于验证界面和运行时。
+
+GitHub Android 工作流使用以下 Secrets 注入同一份签名：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。tag 构建会要求这些 Secrets，手动运行工作流可以在没有 Secrets 时继续生成测试包。
+
 macOS runner 已生成，但 Flutter 只会在 macOS 主机上提供 macOS 构建命令。需要在 macOS 上安装 Xcode、CocoaPods 和 Rust 工具链后执行：
 
 ```bash
