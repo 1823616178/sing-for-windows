@@ -83,6 +83,15 @@ jobs:
             -Version $coreVersion `
             -NdkHome $env:ANDROID_NDK_HOME
 
+      # AGP 9.3.1's release lint uses List.removeLast(), which requires JDK 21.
+      # Keep JDK 17 for the libbox generator above, then use JDK 21 for Gradle.
+      - name: Set up Java 21 for Android Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
       - name: Configure Android release signing
         shell: pwsh
         env:
