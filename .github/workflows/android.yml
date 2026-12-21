@@ -81,8 +81,6 @@ jobs:
           $coreVersion = (Get-Content crates/core_dist/core-manifest.json -Raw | ConvertFrom-Json).version
           pwsh -NoProfile -File packaging/Build-AndroidLibbox.ps1 `
             -Version $coreVersion `
-            -GoRoot $env:GOROOT `
-            -JavaHome $env:JAVA_HOME `
             -NdkHome $env:ANDROID_NDK_HOME
 
       - name: Configure Android release signing
