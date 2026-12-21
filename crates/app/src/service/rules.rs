@@ -119,6 +119,7 @@ impl AppService {
                     ip_routing: Default::default(),
                     local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                     tun_interface_override: None,
+                    enable_tun_ipv6: true,
                     test_no_tun: self.cfg.test_no_tun,
                 },
                 RuntimeMaterializePlan {
@@ -135,6 +136,7 @@ impl AppService {
                     ip_routing: Default::default(),
                     local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                     tun_interface_override: None,
+                    enable_tun_ipv6: true,
                     test_no_tun: self.cfg.test_no_tun,
                 },
             ];

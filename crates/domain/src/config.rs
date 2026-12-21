@@ -1151,6 +1151,7 @@ mod tests {
                 routing_mode: LocalProxyRoutingMode::Rule,
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
+                enable_tun_ipv6: true,
                 test_no_tun: false,
             },
         )
@@ -1192,6 +1193,7 @@ mod tests {
                 routing_mode: LocalProxyRoutingMode::Rule,
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
+                enable_tun_ipv6: true,
                 test_no_tun: false,
             },
         )
@@ -1231,6 +1233,7 @@ mod tests {
                 routing_mode: LocalProxyRoutingMode::Rule,
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
+                enable_tun_ipv6: true,
                 test_no_tun: false,
             },
         )
@@ -1253,6 +1256,7 @@ mod tests {
                 routing_mode: LocalProxyRoutingMode::Rule,
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
+                enable_tun_ipv6: true,
                 test_no_tun: false,
             },
         )
@@ -1275,6 +1279,7 @@ mod tests {
                 routing_mode: LocalProxyRoutingMode::Global,
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
+                enable_tun_ipv6: true,
                 test_no_tun: false,
             },
         )
@@ -1337,6 +1342,7 @@ mod tests {
                     routing_mode: LocalProxyRoutingMode::Rule,
                     ip_routing: Default::default(),
                     local_proxy_port: 3067,
+                    enable_tun_ipv6: true,
                     test_no_tun: false,
                 },
             )
@@ -1385,6 +1391,7 @@ mod tests {
                     routing_mode: LocalProxyRoutingMode::Rule,
                     ip_routing: Default::default(),
                     local_proxy_port: 3067,
+                    enable_tun_ipv6: true,
                     test_no_tun: false,
                 },
             )
@@ -1425,6 +1432,7 @@ mod tests {
                 routing_mode: LocalProxyRoutingMode::Direct,
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
+                enable_tun_ipv6: true,
                 test_no_tun: false,
             },
         )
@@ -1477,6 +1485,7 @@ mod tests {
                 routing_mode: LocalProxyRoutingMode::Direct,
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
+                enable_tun_ipv6: true,
                 test_no_tun: false,
             },
         )
@@ -1517,6 +1526,7 @@ mod tests {
                 routing_mode: LocalProxyRoutingMode::Rule,
                 ip_routing: Default::default(),
                 local_proxy_port: 3067,
+                enable_tun_ipv6: true,
                 test_no_tun: false,
             },
         )
@@ -1556,6 +1566,7 @@ mod tests {
             routing_mode: LocalProxyRoutingMode::Rule,
             ip_routing: Default::default(),
             local_proxy_port: 3067,
+            enable_tun_ipv6: true,
             test_no_tun: false,
         };
         let render = |cfg: &Value, plan: &RuntimeMaterializePlan| -> Value {
@@ -1673,6 +1684,7 @@ mod tests {
                     routing_mode: LocalProxyRoutingMode::Rule,
                     ip_routing: Default::default(),
                     local_proxy_port: 3067,
+                    enable_tun_ipv6: true,
                     test_no_tun: false,
                 },
             )
@@ -1704,5 +1716,148 @@ mod tests {
         )
         .unwrap();
         assert!(!blocked.can_activate());
+    }
+
+    #[test]
+    fn tun_materialization_omits_ipv6_when_host_has_no_ipv6_default_route() {
+        // 1. IPv4-only TUN profile does NOT get fd00::1/126 injected when enable_tun_ipv6 = false.
+        let ipv4_only = analyze_config_bytes(
+            include_bytes!("../../../tests/fixtures/valid_minimal.json"),
+            false,
+        )
+        .unwrap();
+        let mat_v4 = materialize_runtime_config(
+            &ipv4_only,
+            &RuntimeMaterializePlan {
+                rule_local_paths: BTreeMap::new(),
+                cache_db_path: "cache.db".into(),
+                clash_api_port: 19097,
+                clash_api_secret: "secret".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
+                local_proxy_port: 3067,
+                enable_tun_ipv6: false,
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let parsed_v4: Value = serde_json::from_str(&mat_v4.json_text).unwrap();
+        assert_eq!(parsed_v4["inbounds"][0]["address"], serde_json::json!(["172.27.88.1/30"]));
+        assert_eq!(
+            parsed_v4["inbounds"][0]["route_exclude_address"],
+            serde_json::json!(["172.27.88.0/30"])
+        );
+        assert!(mat_v4
+            .stripped_fields
+            .iter()
+            .any(|f| f.contains(TUN_IPV6_SKIPPED_NO_HOST_ROUTE_TAG)));
+
+        // 2. Dual-stack TUN profile has IPv6 addresses & IPv6 route excludes stripped while IPv4 stays intact.
+        let mut dual: Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/valid_minimal.json")).unwrap();
+        dual["inbounds"][0]["address"] = serde_json::json!(["172.19.0.1/30", "fd00::1/126"]);
+        dual["inbounds"][0]["route_exclude_address"] =
+            serde_json::json!(["192.0.2.0/24", "fd00::/126"]);
+        let analyzed_dual = analyze_config_bytes(dual.to_string().as_bytes(), false).unwrap();
+        let mat_dual = materialize_runtime_config(
+            &analyzed_dual,
+            &RuntimeMaterializePlan {
+                rule_local_paths: BTreeMap::new(),
+                cache_db_path: "cache.db".into(),
+                clash_api_port: 19097,
+                clash_api_secret: "secret".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
+                local_proxy_port: 3067,
+                enable_tun_ipv6: false,
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let parsed_dual: Value = serde_json::from_str(&mat_dual.json_text).unwrap();
+        assert_eq!(
+            parsed_dual["inbounds"][0]["address"],
+            serde_json::json!(["172.19.0.1/30"])
+        );
+        let excludes = parsed_dual["inbounds"][0]["route_exclude_address"]
+            .as_array()
+            .unwrap();
+        assert!(excludes.iter().any(|e| e == "192.0.2.0/24"));
+        assert!(excludes.iter().any(|e| e == "172.19.0.0/30"));
+        assert!(!excludes.iter().any(|e| e.as_str().is_some_and(|s| s.contains(':'))));
+
+        // 3. Synthesized TUN (from a mixed-only config) stays IPv4-only when enable_tun_ipv6 = false.
+        let mixed = br#"{
+          "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890}],
+          "outbounds": [
+            {"type": "selector", "tag": "pick", "outbounds": ["n1"], "default": "n1"},
+            {"type": "vless", "tag": "n1", "server": "192.0.2.1", "server_port": 443, "uuid": "00000000-0000-4000-8000-000000000001"},
+            {"type": "direct", "tag": "direct"}
+          ],
+          "route": {"rules": [{"action": "sniff"}], "final": "pick"}
+        }"#;
+        let analyzed_mixed = analyze_config_bytes(mixed, false).unwrap();
+        let mat_synth = materialize_runtime_config(
+            &analyzed_mixed,
+            &RuntimeMaterializePlan {
+                rule_local_paths: BTreeMap::new(),
+                cache_db_path: "cache.db".into(),
+                clash_api_port: 19097,
+                clash_api_secret: "secret".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
+                local_proxy_port: 3067,
+                enable_tun_ipv6: false,
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let parsed_synth: Value = serde_json::from_str(&mat_synth.json_text).unwrap();
+        assert_eq!(
+            parsed_synth["inbounds"][0]["address"],
+            serde_json::json!(["172.19.0.1/30"])
+        );
+        assert_eq!(
+            parsed_synth["inbounds"][0]["route_exclude_address"],
+            serde_json::json!(["172.19.0.0/30"])
+        );
+
+        // 4. Safety guard: a custom IPv6-only TUN without any IPv4 address is left untouched.
+        let mut v6_only = dual;
+        v6_only["inbounds"][0]["address"] = serde_json::json!(["fd00::1/126"]);
+        v6_only["inbounds"][0].as_object_mut().unwrap().remove("route_exclude_address");
+        let analyzed_v6_only = analyze_config_bytes(v6_only.to_string().as_bytes(), false).unwrap();
+        let mat_v6_only = materialize_runtime_config(
+            &analyzed_v6_only,
+            &RuntimeMaterializePlan {
+                rule_local_paths: BTreeMap::new(),
+                cache_db_path: "cache.db".into(),
+                clash_api_port: 19097,
+                clash_api_secret: "secret".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
+                local_proxy_port: 3067,
+                enable_tun_ipv6: false,
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let parsed_v6_only: Value = serde_json::from_str(&mat_v6_only.json_text).unwrap();
+        assert_eq!(
+            parsed_v6_only["inbounds"][0]["address"],
+            serde_json::json!(["fd00::1/126"])
+        );
     }
 }

@@ -586,9 +586,21 @@ impl HelperController {
         log_terms.extend(analyzed.selector_tag.iter().cloned());
         log_terms.extend(analyzed.primary_inbound_tag.iter().cloned());
 
-        // 5. Generate ephemeral Clash API port, 32-byte random secret, and materialized config.
+        // 5. Capture network baseline (for TUN), generate ephemeral Clash API port/secret, and materialize config.
         let mut last_err = None;
         for attempt in 0..3 {
+            let mut baseline = if proxy_mode == ProxyMode::Tun && !test_no_tun {
+                match capture_clean_tun_baseline(effective_adapter_name.as_deref()).await {
+                    Ok(b) => b,
+                    Err(e) => return Err(self.cleanup_session_dir_only(&session_dir, e)),
+                }
+            } else {
+                NetworkBaseline::default()
+            };
+            let enable_tun_ipv6 = proxy_mode == ProxyMode::Tun
+                && !test_no_tun
+                && baseline.has_physical_ipv6_default_route(effective_adapter_name.as_deref());
+
             let port = match allocate_loopback_port_excluding(
                 (proxy_mode == ProxyMode::LocalProxy).then_some(local_proxy_port),
             ) {
@@ -611,6 +623,7 @@ impl HelperController {
                     routing_mode,
                     ip_routing: ip_routing.clone(),
                     local_proxy_port,
+                    enable_tun_ipv6,
                     test_no_tun,
                 },
             ) {
@@ -636,15 +649,7 @@ impl HelperController {
                 return Err(self.cleanup_session_dir_only(&session_dir, e));
             }
 
-            // 7. Capture network baseline (for TUN) and persist recovery ledger before starting kernel.
-            let mut baseline = if proxy_mode == ProxyMode::Tun && !test_no_tun {
-                match capture_clean_tun_baseline(effective_adapter_name.as_deref()).await {
-                    Ok(b) => b,
-                    Err(e) => return Err(self.cleanup_session_dir_only(&session_dir, e)),
-                }
-            } else {
-                NetworkBaseline::default()
-            };
+            // 7. Persist recovery ledger before starting kernel.
             let mut ledger = RecoveryLedger {
                 session_id: session_id.clone(),
                 profile_id: profile_id.clone(),

@@ -66,51 +66,57 @@ async fn ip_routing_passes_real_kernel_check_without_starting_network() {
     .unwrap();
     let config = analyze_config_bytes(VALID_MINIMAL.as_bytes(), false).unwrap();
     for proxy_mode in [ProxyMode::Tun, ProxyMode::LocalProxy] {
-        for fallback in [None, Some(IpTarget::Direct), Some(IpTarget::Proxy)] {
-            let runtime = materialize_runtime_config(
-                &config,
-                &RuntimeMaterializePlan {
-                    rule_local_paths: Default::default(),
-                    cache_db_path: tmp.path().join("check.db").to_string_lossy().into_owned(),
-                    clash_api_port: 19099,
-                    clash_api_secret: "check-only".into(),
-                    preferred_node: None,
-                    tun_interface_override: None,
-                    proxy_mode,
-                    routing_mode: LocalProxyRoutingMode::Rule,
-                    ip_routing: IpRouting {
-                        rules: vec![
-                            IpRule {
-                                cidr: "203.0.113.10".into(),
-                                target: IpTarget::Direct,
-                            },
-                            IpRule {
-                                cidr: "2001:db8::/32".into(),
-                                target: IpTarget::Proxy,
-                            },
-                        ],
-                        fallback,
+        for enable_tun_ipv6 in [true, false] {
+            if proxy_mode == ProxyMode::LocalProxy && !enable_tun_ipv6 {
+                continue;
+            }
+            for fallback in [None, Some(IpTarget::Direct), Some(IpTarget::Proxy)] {
+                let runtime = materialize_runtime_config(
+                    &config,
+                    &RuntimeMaterializePlan {
+                        rule_local_paths: Default::default(),
+                        cache_db_path: tmp.path().join("check.db").to_string_lossy().into_owned(),
+                        clash_api_port: 19099,
+                        clash_api_secret: "check-only".into(),
+                        preferred_node: None,
+                        tun_interface_override: None,
+                        proxy_mode,
+                        routing_mode: LocalProxyRoutingMode::Rule,
+                        ip_routing: IpRouting {
+                            rules: vec![
+                                IpRule {
+                                    cidr: "203.0.113.10".into(),
+                                    target: IpTarget::Direct,
+                                },
+                                IpRule {
+                                    cidr: "2001:db8::/32".into(),
+                                    target: IpTarget::Proxy,
+                                },
+                            ],
+                            fallback,
+                        },
+                        local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
+                        enable_tun_ipv6,
+                        test_no_tun: false,
                     },
-                    local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
-                    test_no_tun: false,
-                },
-            )
-            .unwrap();
-            let doc: serde_json::Value = serde_json::from_str(&runtime.json_text).unwrap();
-            let rules = &doc["route"]["rules"];
-            let start = if proxy_mode == ProxyMode::LocalProxy {
-                assert_eq!(rules[2]["clash_mode"], "global");
-                assert_eq!(rules[3]["clash_mode"], "direct");
-                assert_eq!(rules[6]["outbound"], doc["route"]["final"]);
-                4
-            } else {
-                2
-            };
-            assert_eq!(rules[start]["ip_cidr"][0], "203.0.113.10/32");
-            assert_eq!(rules[start + 1]["outbound"], "节点 选择");
-            let file = tmp.path().join("check.json");
-            std::fs::write(&file, runtime.json_text).unwrap();
-            run_kernel_check(&verified.exe_path, &file).unwrap();
+                )
+                .unwrap();
+                let doc: serde_json::Value = serde_json::from_str(&runtime.json_text).unwrap();
+                let rules = &doc["route"]["rules"];
+                let start = if proxy_mode == ProxyMode::LocalProxy {
+                    assert_eq!(rules[2]["clash_mode"], "global");
+                    assert_eq!(rules[3]["clash_mode"], "direct");
+                    assert_eq!(rules[6]["outbound"], doc["route"]["final"]);
+                    4
+                } else {
+                    2
+                };
+                assert_eq!(rules[start]["ip_cidr"][0], "203.0.113.10/32");
+                assert_eq!(rules[start + 1]["outbound"], "节点 选择");
+                let file = tmp.path().join("check.json");
+                std::fs::write(&file, runtime.json_text).unwrap();
+                run_kernel_check(&verified.exe_path, &file).unwrap();
+            }
         }
     }
 }
@@ -159,6 +165,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
                 routing_mode: LocalProxyRoutingMode::Rule,
                 ip_routing: Default::default(),
                 local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
+                enable_tun_ipv6: false,
                 test_no_tun: false,
             },
         )

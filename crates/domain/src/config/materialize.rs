@@ -3,8 +3,23 @@ use ipnet::IpNet;
 use std::net::IpAddr;
 
 const DEFAULT_TUN_IPV6_ADDRESS: &str = "fd00::1/126";
+pub const TUN_IPV6_SKIPPED_NO_HOST_ROUTE_TAG: &str = "ipv6-skipped-no-host-route";
 
-fn tun_has_ipv6(obj: &Map<String, Value>) -> bool {
+fn is_ipv4_cidr(text: &str) -> bool {
+    text.split('/')
+        .next()
+        .and_then(|ip| ip.trim().parse::<IpAddr>().ok())
+        .is_some_and(|ip| ip.is_ipv4())
+}
+
+fn is_ipv6_cidr(text: &str) -> bool {
+    text.split('/')
+        .next()
+        .and_then(|ip| ip.trim().parse::<IpAddr>().ok())
+        .is_some_and(|ip| ip.is_ipv6())
+}
+
+fn tun_has_address_family(obj: &Map<String, Value>, predicate: fn(&str) -> bool) -> bool {
     ["address", "inet4_address", "inet6_address"]
         .iter()
         .filter_map(|key| obj.get(*key))
@@ -17,9 +32,63 @@ fn tun_has_ipv6(obj: &Map<String, Value>) -> bool {
             entries
         })
         .filter_map(Value::as_str)
-        .filter_map(|cidr| cidr.split('/').next())
-        .filter_map(|ip| ip.parse::<IpAddr>().ok())
-        .any(|ip| ip.is_ipv6())
+        .any(predicate)
+}
+
+fn tun_has_ipv4(obj: &Map<String, Value>) -> bool {
+    tun_has_address_family(obj, is_ipv4_cidr)
+}
+
+fn tun_has_ipv6(obj: &Map<String, Value>) -> bool {
+    tun_has_address_family(obj, is_ipv6_cidr)
+}
+
+fn strip_ipv6_entries_from_field(obj: &mut Map<String, Value>, key: &str) -> bool {
+    let mut removed = false;
+    let mut remove_key = false;
+    if let Some(value) = obj.get_mut(key) {
+        match value {
+            Value::Array(entries) => {
+                let before = entries.len();
+                entries.retain(|entry| !entry.as_str().is_some_and(is_ipv6_cidr));
+                if entries.len() < before {
+                    removed = true;
+                }
+                if entries.is_empty() {
+                    remove_key = true;
+                }
+            }
+            Value::String(text) if is_ipv6_cidr(text) => {
+                removed = true;
+                remove_key = true;
+            }
+            _ => {}
+        }
+    }
+    if remove_key {
+        obj.remove(key);
+    }
+    removed
+}
+
+fn strip_tun_ipv6(obj: &mut Map<String, Value>, stripped_fields: &mut Vec<String>, index: usize) {
+    // Keep IPv6 intact if a custom profile defines an IPv6-only TUN without IPv4.
+    if !tun_has_ipv4(obj) {
+        return;
+    }
+    let mut changed = false;
+    changed |= strip_ipv6_entries_from_field(obj, "address");
+    changed |= obj.remove("inet6_address").is_some();
+    changed |= obj.remove("inet6_route_address").is_some();
+    changed |= obj.remove("inet6_route_exclude_address").is_some();
+    changed |= strip_ipv6_entries_from_field(obj, "route_address");
+    changed |= strip_ipv6_entries_from_field(obj, "route_exclude_address");
+    changed |= strip_ipv6_entries_from_field(obj, "dns_address");
+    if changed || obj.get("auto_route").and_then(Value::as_bool) == Some(true) {
+        stripped_fields.push(format!(
+            "inbounds[{index}].address({TUN_IPV6_SKIPPED_NO_HOST_ROUTE_TAG})"
+        ));
+    }
 }
 
 fn ensure_tun_ipv6(obj: &mut Map<String, Value>, stripped_fields: &mut Vec<String>, index: usize) {
@@ -110,6 +179,10 @@ pub struct RuntimeMaterializePlan {
     pub ip_routing: chengliu_contract::IpRouting,
     /// Loopback TCP port for the mixed HTTP+SOCKS5 inbound in LocalProxy mode.
     pub local_proxy_port: u16,
+    /// Whether the TUN inbound should include IPv6 addresses and `::/0` routing.
+    /// Set to `false` on IPv4-only Windows hosts (no physical IPv6 default route)
+    /// so apps do not issue direct IPv6 dials that fail with `WSAENETUNREACH`.
+    pub enable_tun_ipv6: bool,
     /// Test-only switch: strips TUN inbound so non-elevated tests can run sing-box Clash API.
     pub test_no_tun: bool,
 }
@@ -208,7 +281,11 @@ pub fn materialize_runtime_config(
                         for (i, item) in inbounds.iter_mut().enumerate() {
                             if let Value::Object(obj) = item {
                                 if obj.get("type").and_then(Value::as_str) == Some("tun") {
-                                    ensure_tun_ipv6(obj, &mut stripped_fields, i);
+                                    if plan.enable_tun_ipv6 {
+                                        ensure_tun_ipv6(obj, &mut stripped_fields, i);
+                                    } else {
+                                        strip_tun_ipv6(obj, &mut stripped_fields, i);
+                                    }
                                     ensure_tun_route_exclude_address(obj);
                                     if !obj.contains_key("stack") {
                                         obj.insert(
@@ -241,13 +318,15 @@ pub fn materialize_runtime_config(
                         tun.insert("type".to_string(), Value::String("tun".to_string()));
                         tun.insert("tag".to_string(), Value::String(primary_tag));
                         tun.insert("interface_name".to_string(), Value::String(iface));
-                        tun.insert(
-                            "address".to_string(),
-                            Value::Array(vec![
-                                Value::String("172.19.0.1/30".to_string()),
-                                Value::String(DEFAULT_TUN_IPV6_ADDRESS.to_string()),
-                            ]),
-                        );
+                        let mut tun_addresses = vec![Value::String("172.19.0.1/30".to_string())];
+                        if plan.enable_tun_ipv6 {
+                            tun_addresses.push(Value::String(DEFAULT_TUN_IPV6_ADDRESS.to_string()));
+                        } else {
+                            stripped_fields.push(format!(
+                                "inbounds[0].address({TUN_IPV6_SKIPPED_NO_HOST_ROUTE_TAG})"
+                            ));
+                        }
+                        tun.insert("address".to_string(), Value::Array(tun_addresses));
                         tun.insert(
                             "mtu".to_string(),
                             Value::Number(serde_json::Number::from(4064u32)),

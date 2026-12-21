@@ -35,6 +35,7 @@ pub(crate) use repair::{dns_servers_after_repair, owned_adapter_luid};
 
 const NRPT_POLICY_SUBKEY: &str =
     r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig";
+const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
 const IF_TYPE_PROP_VIRTUAL: u32 = 53;
 const IF_TYPE_TUNNEL: u32 = 131;
 
@@ -299,6 +300,38 @@ fn dns_matches(current: &[String], expected: &[String]) -> bool {
 }
 
 impl NetworkBaseline {
+    /// Returns true when at least one active, non-TUN, non-loopback host adapter
+    /// currently carries a routable IPv6 address and a `::/0` default route.
+    ///
+    /// On IPv4-only Windows hosts, injecting `fd00::1/126` + `::/0` onto the TUN
+    /// adapter causes apps to attempt direct IPv6 dials that fail on the physical
+    /// NIC with `WSAENETUNREACH`.
+    pub fn has_physical_ipv6_default_route(&self, excluded_tun_name: Option<&str>) -> bool {
+        self.default_routes.iter().any(|route| {
+            if !route.is_ipv6 || route.prefix_length != 0 {
+                return false;
+            }
+            let Some(adapter) = self.adapters.get(&route.interface_luid) else {
+                return false;
+            };
+            if !adapter.oper_up
+                || adapter.if_type == IF_TYPE_SOFTWARE_LOOPBACK
+                || looks_like_tun_adapter(adapter)
+            {
+                return false;
+            }
+            if excluded_tun_name
+                .is_some_and(|name| adapter.friendly_name.eq_ignore_ascii_case(name))
+            {
+                return false;
+            }
+            adapter
+                .unicast_prefixes
+                .iter()
+                .any(|prefix| is_routable_host_ipv6_prefix(prefix))
+        })
+    }
+
     pub(crate) fn record_tun(&mut self, tun: &TunReadiness, expected: &[String]) {
         self.tun_guid.clone_from(&tun.guid);
         self.tun_routes.clone_from(&tun.routes);
@@ -441,6 +474,19 @@ fn looks_like_tun_adapter(adapter: &AdapterSnapshot) -> bool {
         || desc.contains("tun ")
         || desc.ends_with("tun")
         || matches!(adapter.if_type, IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL)
+}
+
+fn is_routable_host_ipv6_prefix(cidr: &str) -> bool {
+    let Some((ip_str, _)) = cidr.split_once('/') else {
+        return false;
+    };
+    let Ok(v6) = ip_str.parse::<Ipv6Addr>() else {
+        return false;
+    };
+    !v6.is_unspecified()
+        && !v6.is_loopback()
+        && !v6.is_multicast()
+        && !v6.is_unicast_link_local()
 }
 
 fn is_windows_placeholder_ipv6_dns(ip: Ipv6Addr) -> bool {
@@ -1364,5 +1410,85 @@ mod tests {
 
         adjusted.pop();
         assert!(!tun_routes_preserved(&expected, &adjusted));
+    }
+
+    #[test]
+    fn physical_ipv6_default_route_detection_distinguishes_ipv4_only_dual_stack_and_tun() {
+        let mut ipv4_only = NetworkBaseline::default();
+        ipv4_only.adapters.insert(
+            7,
+            AdapterSnapshot {
+                friendly_name: "以太网".into(),
+                description: "Realtek PCIe GbE".into(),
+                if_type: 6,
+                luid: 7,
+                oper_up: true,
+                unicast_prefixes: vec!["192.168.1.0/24".into(), "fe80::/64".into()],
+                ..Default::default()
+            },
+        );
+        ipv4_only.default_routes.push(DefaultRouteSnapshot {
+            interface_luid: 7,
+            next_hop: "192.168.1.1".into(),
+            metric: 5,
+            prefix_length: 0,
+            is_ipv6: false,
+        });
+        assert!(!ipv4_only.has_physical_ipv6_default_route(Some("singbox-tun")));
+
+        // An IPv6 default route on a TUN/virtual adapter must NOT count as physical IPv6.
+        let mut tun_only_v6 = ipv4_only.clone();
+        tun_only_v6.adapters.insert(
+            6,
+            AdapterSnapshot {
+                friendly_name: "singbox-tun".into(),
+                description: "Wintun Userspace Tunnel".into(),
+                if_type: IF_TYPE_PROP_VIRTUAL,
+                luid: 6,
+                oper_up: true,
+                unicast_prefixes: vec!["172.19.0.0/30".into(), "fd00::/126".into()],
+                ..Default::default()
+            },
+        );
+        tun_only_v6.default_routes.push(DefaultRouteSnapshot {
+            interface_luid: 6,
+            next_hop: "fd00::2".into(),
+            metric: 0,
+            prefix_length: 0,
+            is_ipv6: true,
+        });
+        assert!(!tun_only_v6.has_physical_ipv6_default_route(Some("singbox-tun")));
+
+        // A physical adapter with a `::/0` RA but only link-local `fe80::/64` is not routable IPv6.
+        let mut link_local_only = ipv4_only.clone();
+        link_local_only.default_routes.push(DefaultRouteSnapshot {
+            interface_luid: 7,
+            next_hop: "fe80::1".into(),
+            metric: 5,
+            prefix_length: 0,
+            is_ipv6: true,
+        });
+        assert!(!link_local_only.has_physical_ipv6_default_route(Some("singbox-tun")));
+
+        // A physical adapter that is down does not count.
+        let mut down_dual_stack = link_local_only.clone();
+        down_dual_stack
+            .adapters
+            .get_mut(&7)
+            .unwrap()
+            .unicast_prefixes
+            .push("240e:1234::/64".into());
+        down_dual_stack.adapters.get_mut(&7).unwrap().oper_up = false;
+        assert!(!down_dual_stack.has_physical_ipv6_default_route(Some("singbox-tun")));
+
+        // Active dual-stack physical NIC with global IPv6 prefix + `::/0` enables TUN IPv6.
+        let mut dual_stack = down_dual_stack;
+        dual_stack.adapters.get_mut(&7).unwrap().oper_up = true;
+        assert!(dual_stack.has_physical_ipv6_default_route(Some("singbox-tun")));
+
+        // Split `/1` IPv6 routes (used by VPN overlays, never physical default routes) are ignored.
+        let mut split_v6 = dual_stack;
+        split_v6.default_routes.last_mut().unwrap().prefix_length = 1;
+        assert!(!split_v6.has_physical_ipv6_default_route(Some("singbox-tun")));
     }
 }

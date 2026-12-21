@@ -341,6 +341,16 @@ impl AppService {
                     }
                 }
 
+                if started.proxy_mode == ProxyMode::Tun
+                    && started.stripped_fields.iter().any(|field| {
+                        field.contains(chengliu_domain::TUN_IPV6_SKIPPED_NO_HOST_ROUTE_TAG)
+                    })
+                {
+                    self.push_log(
+                        LogLevel::Info,
+                        "当前物理网络未检测到 IPv6 默认路由，TUN 已自动仅启用 IPv4 模式",
+                    );
+                }
                 self.push_log(
                     LogLevel::Info,
                     match started.proxy_mode {
