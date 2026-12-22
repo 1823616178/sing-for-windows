@@ -23,7 +23,14 @@ void main() {
     expect(status.runtimeAvailable, isFalse);
     expect(status.appVersion, '1.0.1');
     expect(status.supportedAbis, ['arm64-v8a', 'x86_64']);
+    expect(status.physicalIpv6Available, isTrue);
     expect(status.canStart, isFalse);
+
+    final v4Only = AndroidVpnStatus.fromMap({
+      'state': 'stopped',
+      'physicalIpv6Available': false,
+    });
+    expect(v4Only.physicalIpv6Available, isFalse);
   });
 
   test('unsupported platforms never advertise a startable VPN', () {

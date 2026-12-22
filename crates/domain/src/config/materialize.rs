@@ -3,7 +3,30 @@ use ipnet::IpNet;
 use std::net::IpAddr;
 
 const DEFAULT_TUN_IPV6_ADDRESS: &str = "fd00::1/126";
+const SYNTH_TUN_IPV4_CANDIDATES: &[&str] = &[
+    "172.19.0.1/30",
+    "172.19.254.1/30",
+    "198.18.0.1/30",
+    "172.31.254.1/30",
+    "10.254.254.1/30",
+];
 pub const TUN_IPV6_SKIPPED_NO_HOST_ROUTE_TAG: &str = "ipv6-skipped-no-host-route";
+
+fn pick_non_conflicting_tun_ipv4(host_excludes: &[String]) -> &'static str {
+    let host_nets: Vec<IpNet> = host_excludes
+        .iter()
+        .filter_map(|cidr| parse_ip_net_or_addr(cidr))
+        .collect();
+    for candidate in SYNTH_TUN_IPV4_CANDIDATES {
+        let Some(cand_net) = parse_ip_net_or_addr(candidate) else {
+            continue;
+        };
+        if !host_nets.iter().any(|host| ip_nets_overlap(&cand_net, host)) {
+            return candidate;
+        }
+    }
+    SYNTH_TUN_IPV4_CANDIDATES[0]
+}
 
 fn is_ipv4_cidr(text: &str) -> bool {
     text.split('/')
@@ -170,6 +193,7 @@ fn ensure_tun_route_exclude_address(
         .filter_map(|cidr| cidr.trim().parse::<IpNet>().ok().map(|net| net.trunc()))
         .filter(|net| (net.addr().is_ipv4() && has_v4) || (net.addr().is_ipv6() && has_v6))
         .filter(|net| !proxy_ip_nets.iter().any(|proxy| ip_nets_overlap(net, proxy)))
+        .filter(|net| !tun_networks.iter().any(|tun| ip_nets_overlap(net, tun)))
         .collect();
     host_networks.sort_by_key(|net| (net.addr().is_ipv6(), net.prefix_len()));
 
@@ -385,7 +409,9 @@ pub fn materialize_runtime_config(
                         tun.insert("type".to_string(), Value::String("tun".to_string()));
                         tun.insert("tag".to_string(), Value::String(primary_tag));
                         tun.insert("interface_name".to_string(), Value::String(iface));
-                        let mut tun_addresses = vec![Value::String("172.19.0.1/30".to_string())];
+                        let mut tun_addresses = vec![Value::String(
+                            pick_non_conflicting_tun_ipv4(&plan.tun_route_excludes).to_string(),
+                        )];
                         if plan.enable_tun_ipv6 {
                             tun_addresses.push(Value::String(DEFAULT_TUN_IPV6_ADDRESS.to_string()));
                         } else {
@@ -419,6 +445,10 @@ pub fn materialize_runtime_config(
     // make the controlled runtime copy safe by adding it before user rules.
     // The raw profile stays unchanged and the runtime config remains isolated.
     ensure_dns_hijack_rule(&mut root);
+    if plan.proxy_mode == ProxyMode::Tun && !plan.enable_tun_ipv6 && !plan.test_no_tun {
+        converge_dns_strategy_ipv4_only(&mut root);
+    }
+    ensure_default_domain_resolver(&mut root);
 
     // A synthesized TUN also captures the core's own outbound sockets. Keep
     // explicit interface choices (per-outbound bindings take precedence).
@@ -630,6 +660,57 @@ pub(super) fn is_leading_infra_dns_rule(rule: &Value) -> bool {
     obj.get("outbound")
         .and_then(Value::as_str)
         .is_some_and(|outbound| outbound.eq_ignore_ascii_case("any"))
+}
+
+fn converge_dns_strategy_ipv4_only(root: &mut Map<String, Value>) {
+    let Some(dns_obj) = root.get_mut("dns").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let should_override = match dns_obj.get("strategy").and_then(Value::as_str) {
+        None | Some("") | Some("prefer_ipv4") | Some("prefer_ipv6") => true,
+        Some(_) => false,
+    };
+    if should_override {
+        dns_obj.insert("strategy".to_string(), Value::String("ipv4_only".to_string()));
+    }
+}
+
+fn ensure_default_domain_resolver(root: &mut Map<String, Value>) {
+    let has_dns_servers = root
+        .get("dns")
+        .and_then(Value::as_object)
+        .and_then(|dns| dns.get("servers"))
+        .and_then(Value::as_array)
+        .is_some_and(|servers| !servers.is_empty());
+    if !has_dns_servers {
+        return;
+    }
+
+    let has_existing = root
+        .get("route")
+        .and_then(Value::as_object)
+        .and_then(|route| route.get("default_domain_resolver"))
+        .is_some_and(|v| match v {
+            Value::String(s) => !s.trim().is_empty(),
+            Value::Object(m) => !m.is_empty(),
+            _ => false,
+        });
+    if has_existing {
+        return;
+    }
+
+    let Some(direct_dns) = find_direct_dns_server(root) else {
+        return;
+    };
+    let route_entry = root
+        .entry("route".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(route_obj) = route_entry.as_object_mut() {
+        route_obj.insert(
+            "default_domain_resolver".to_string(),
+            Value::String(direct_dns),
+        );
+    }
 }
 
 fn ensure_dns_hijack_rule(root: &mut Map<String, Value>) {

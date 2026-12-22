@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS,
-    ERROR_SUCCESS, NO_ERROR,
+    FreeLibrary, ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
+    ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, NO_ERROR,
 };
 use windows::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceLuidToGuid, DeleteIpForwardEntry2, FreeMibTable, GetAdaptersAddresses,
@@ -22,6 +22,7 @@ use windows::Win32::NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH};
 use windows::Win32::Networking::WinSock::{
     ADDRESS_FAMILY, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6,
 };
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteTreeW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY,
     HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_READ, KEY_WRITE, REG_MULTI_SZ, REG_SZ,
@@ -32,6 +33,24 @@ mod repair;
 pub use repair::repair_owned_network_residuals;
 #[cfg(test)]
 pub(crate) use repair::{dns_servers_after_repair, owned_adapter_luid};
+
+/// Best-effort flush of Windows `Dnscache` (equivalent to `ipconfig /flushdns`)
+/// via `dnsapi.dll!DnsFlushResolverCache`. Clears stale pre-TUN negative or
+/// polluted DNS records so the first requests after TUN start/stop resolve cleanly.
+pub fn flush_windows_dns_cache() {
+    type DnsFlushFn = unsafe extern "system" fn() -> i32;
+    let dll_name = to_wide_null(OsStr::new("dnsapi.dll"));
+    unsafe {
+        let Ok(module) = LoadLibraryW(PCWSTR(dll_name.as_ptr())) else {
+            return;
+        };
+        if let Some(proc) = GetProcAddress(module, windows::core::s!("DnsFlushResolverCache")) {
+            let flush: DnsFlushFn = std::mem::transmute(proc);
+            let _ = flush();
+        }
+        let _ = FreeLibrary(module);
+    }
+}
 
 const NRPT_POLICY_SUBKEY: &str =
     r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig";
@@ -1639,5 +1658,10 @@ mod tests {
                 "fd12:3456:789a::/48"
             ]
         );
+    }
+
+    #[test]
+    fn flush_windows_dns_cache_is_safe_and_non_panicking() {
+        flush_windows_dns_cache();
     }
 }

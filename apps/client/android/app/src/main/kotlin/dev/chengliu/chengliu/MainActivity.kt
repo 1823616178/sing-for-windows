@@ -24,6 +24,9 @@ class MainActivity : FlutterActivity() {
     private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "chengliu-bridge").apply { isDaemon = true }
     }
+    private val probeExecutor = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "chengliu-probe").apply { isDaemon = true }
+    }
 
     private val pendingVpnPermissionResults = mutableListOf<MethodChannel.Result>()
     private val pendingNotificationPermissionResults = mutableListOf<MethodChannel.Result>()
@@ -101,6 +104,12 @@ class MainActivity : FlutterActivity() {
                 "closeAllConnections" -> {
                     ioExecutor.execute {
                         val response = ChengliuVpnService.closeAllConnections()
+                        mainHandler.post { result.success(response) }
+                    }
+                }
+                "probeOutletIp" -> {
+                    probeExecutor.execute {
+                        val response = ChengliuVpnService.probeOutletIp()
                         mainHandler.post { result.success(response) }
                     }
                 }
@@ -216,6 +225,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         detachEventListener()
         ioExecutor.shutdown()
+        probeExecutor.shutdownNow()
         super.onDestroy()
     }
 

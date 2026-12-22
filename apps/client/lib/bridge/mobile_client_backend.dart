@@ -1233,7 +1233,13 @@ class MobileClientBackend extends RustClientBackend {
       ipRouting: _snapshot.preferences.ipRouting,
       routingMode: routingMode,
       mobileSettings: mobilePrefs,
+      physicalIpv6Available: status.physicalIpv6Available,
     );
+    if (mobilePrefs.tun.ipStrategy.enablesIpv6 &&
+        mobilePrefs.tun.ipStrategy != MobileIpStrategy.ipv6Only &&
+        !status.physicalIpv6Available) {
+      _pushLog(LogLevel.info, '当前物理网络未检测到可用 IPv6 默认路由，TUN 已自动降级为仅 IPv4 模式');
+    }
     final runtimeConfigFile = File(
       p.join(_runtimeDirectory.path, 'active-config.json'),
     );
@@ -1743,9 +1749,9 @@ class MobileClientBackend extends RustClientBackend {
       'type': 'tun',
       'tag': 'chengliu-tun',
       'interface_name': 'chengliu',
-      'address': ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
+      'address': ['172.19.0.1/30'],
       'auto_route': true,
-      'strict_route': true,
+      'strict_route': false,
       'stack': 'mixed',
     });
     config['inbounds'] = inbounds;
@@ -2888,7 +2894,11 @@ class MobileClientBackend extends RustClientBackend {
     _outletProbeInFlight = true;
     final sessionAtStart = _activeSessionId;
     try {
-      final info = await api.probeOutletIp(proxyPort: _activeLocalMixedPort);
+      OutletIpInfo? info;
+      if (_isAndroid && vpnBridge.isSupported) {
+        info = await vpnBridge.probeOutletIp();
+      }
+      info ??= await api.probeOutletIp(proxyPort: _activeLocalMixedPort);
       if (_activeSessionId != sessionAtStart ||
           _snapshot.phase != ConnectionPhase.connected) {
         return null;

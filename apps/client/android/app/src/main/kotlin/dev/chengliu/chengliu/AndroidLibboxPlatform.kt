@@ -14,7 +14,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.system.ErrnoException
@@ -41,10 +41,12 @@ import io.nekohasekai.libbox.ShellSession
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
+import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface as JavaNetworkInterface
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -62,12 +64,24 @@ internal class AndroidLibboxPlatform(
     private val allowBypass: Boolean = false,
     private val onUnderlyingNetworkChanged: (() -> Unit)? = null,
 ) : PlatformInterface {
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private data class TrackedNetwork(
+        val linkProperties: LinkProperties? = null,
+        val capabilities: NetworkCapabilities? = null,
+    )
+
+    private val netMonitorThread = HandlerThread("chengliu-netmon").apply { start() }
+    private val netMonitorHandler = Handler(netMonitorThread.looper)
     private val dnsExecutor = Executors.newCachedThreadPool()
+    private val trackedNetworks = ConcurrentHashMap<Network, TrackedNetwork>()
 
     private var tunFileDescriptor: ParcelFileDescriptor? = null
     private var interfaceMonitor: ConnectivityManager.NetworkCallback? = null
     private var interfaceMonitorListener: InterfaceUpdateListener? = null
+    private var lastUnderlyingNetwork: Network? = null
+    private var lastReportedIfName: String? = null
+    private var lastReportedIfIndex: Int = -1
+    private var lastReportedExpensive: Boolean? = null
+    private var lastReportedNetworkSignature: String? = null
 
     @Volatile
     private var defaultNetwork: Network? = null
@@ -98,7 +112,10 @@ internal class AndroidLibboxPlatform(
             builder.setMetered(false)
         }
 
-        val underlying = defaultNetwork ?: findBestPhysicalNetwork(connectivityManager(), myInterfaceName)
+        val connectivity = connectivityManager()
+        val underlying = defaultNetwork
+            ?.takeIf { !isExcludedNetwork(connectivity, it) }
+            ?: findBestPhysicalNetwork(connectivity, myInterfaceName, trackedNetworks)
         if (underlying != null) {
             defaultNetwork = underlying
             runCatching { builder.setUnderlyingNetworks(arrayOf(underlying)) }
@@ -110,11 +127,30 @@ internal class AndroidLibboxPlatform(
         ipv6.forEach { builder.addAddress(it.address(), it.prefix()) }
 
         if (options.autoRoute) {
-            if (options.dnsMode?.value != Libbox.DNSModeDisabled) {
-                options.dnsServerAddress.toList()
-                    .filter { it.isNotBlank() }
-                    .forEach { builder.addDnsServer(it) }
+            val dnsServers = if (options.dnsMode?.value != Libbox.DNSModeDisabled) {
+                options.dnsServerAddress.toList().filter { it.isNotBlank() }
+            } else {
+                emptyList()
             }
+            dnsServers.forEach { builder.addDnsServer(it) }
+
+            val protectedV4 = buildList {
+                ipv4.forEach { add(CidrPrefix.from(it.address(), it.prefix())) }
+                dnsServers.forEach { dns ->
+                    parseIpAddress(dns)?.takeIf { it is Inet4Address }?.let {
+                        add(CidrPrefix.fromAddress(it, 32))
+                    }
+                }
+            }.filterNotNull()
+            val protectedV6 = buildList {
+                ipv6.forEach { add(CidrPrefix.from(it.address(), it.prefix())) }
+                dnsServers.forEach { dns ->
+                    parseIpAddress(dns)?.takeIf { it is Inet6Address }?.let {
+                        add(CidrPrefix.fromAddress(it, 128))
+                    }
+                }
+            }.filterNotNull()
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val route4 = options.inet4RouteAddress.toList()
                 val route6 = options.inet6RouteAddress.toList()
@@ -122,17 +158,49 @@ internal class AndroidLibboxPlatform(
                 else if (ipv4.isNotEmpty()) builder.addRoute("0.0.0.0", 0)
                 if (route6.isNotEmpty()) route6.forEach { builder.addRoute(it.toIpPrefix()) }
                 else if (ipv6.isNotEmpty()) builder.addRoute("::", 0)
-                options.inet4RouteExcludeAddress.toList().forEach { builder.excludeRoute(it.toIpPrefix()) }
-                options.inet6RouteExcludeAddress.toList().forEach { builder.excludeRoute(it.toIpPrefix()) }
+
+                val exclude4 = options.inet4RouteExcludeAddress.toList()
+                    .mapNotNull { CidrPrefix.from(it.address(), it.prefix()) }
+                subtractProtectedPrefixes(exclude4, protectedV4, maxSplitCount = 32)
+                    .forEach { builder.excludeRoute(it.toIpPrefix()) }
+
+                val exclude6 = options.inet6RouteExcludeAddress.toList()
+                    .mapNotNull { CidrPrefix.from(it.address(), it.prefix()) }
+                subtractProtectedPrefixes(exclude6, protectedV6, maxSplitCount = 24)
+                    .forEach { builder.excludeRoute(it.toIpPrefix()) }
             } else {
-                options.inet4RouteRange.toList().forEach { builder.addRoute(it.address(), it.prefix()) }
-                options.inet6RouteRange.toList().forEach { builder.addRoute(it.address(), it.prefix()) }
+                val ranges4 = options.inet4RouteRange.toList()
+                val ranges6 = options.inet6RouteRange.toList()
+                ranges4.forEach { builder.addRoute(it.address(), it.prefix()) }
+                ranges6.forEach { builder.addRoute(it.address(), it.prefix()) }
+                // Ensure TUN DNS server IPs are always routed into tun0 on Android <= 12.
+                val range4Prefixes = ranges4.mapNotNull { CidrPrefix.from(it.address(), it.prefix()) }
+                val range6Prefixes = ranges6.mapNotNull { CidrPrefix.from(it.address(), it.prefix()) }
+                for (dns in dnsServers) {
+                    val addr = parseIpAddress(dns) ?: continue
+                    if (addr is Inet4Address) {
+                        val host = CidrPrefix.fromAddress(addr, 32)
+                        if (range4Prefixes.none { it.contains(host) }) {
+                            builder.addRoute(addr, 32)
+                        }
+                    } else if (addr is Inet6Address) {
+                        val host = CidrPrefix.fromAddress(addr, 128)
+                        if (range6Prefixes.none { it.contains(host) }) {
+                            builder.addRoute(addr, 128)
+                        }
+                    }
+                }
             }
+
             val includePackages = options.includePackage.toList()
                 .filter { it.isNotBlank() && it != service.packageName }
+                .distinct()
             val excludePackages = options.excludePackage.toList()
                 .filter { it.isNotBlank() }
+                .distinct()
             // Android VpnService.Builder forbids mixing allowed and disallowed packages.
+            // Always keep Chengliu's own package outside tun0 to prevent self-routing loops
+            // during tunnel startup and portal/update requests.
             if (includePackages.isNotEmpty()) {
                 includePackages.forEach { packageName ->
                     try {
@@ -142,7 +210,8 @@ internal class AndroidLibboxPlatform(
                     }
                 }
             } else {
-                excludePackages.forEach { packageName ->
+                val disallowed = (excludePackages + service.packageName).distinct()
+                disallowed.forEach { packageName ->
                     try {
                         builder.addDisallowedApplication(packageName)
                     } catch (_: NameNotFoundException) {
@@ -165,6 +234,7 @@ internal class AndroidLibboxPlatform(
         val descriptor = builder.establish()
             ?: error("android: the application is not prepared or is revoked")
         tunFileDescriptor = descriptor
+        lastUnderlyingNetwork = underlying
         return descriptor.fd
     }
 
@@ -173,12 +243,15 @@ internal class AndroidLibboxPlatform(
         runCatching { tunFileDescriptor?.close() }
         tunFileDescriptor = null
         myInterfaceName = null
+        lastUnderlyingNetwork = null
     }
 
     @Synchronized
     fun close() {
         interfaceMonitorListener?.let { closeDefaultInterfaceMonitor(it) }
         closeTun()
+        trackedNetworks.clear()
+        runCatching { netMonitorThread.quitSafely() }
         dnsExecutor.shutdownNow()
     }
 
@@ -224,6 +297,11 @@ internal class AndroidLibboxPlatform(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
 
         val connectivity = connectivityManager()
+        // Seed known physical networks before registering callbacks so the very first
+        // getInterfaces() / updateDefaultInterface() never sees an empty table on Android 12+.
+        seedPhysicalNetworks(connectivity)
+        refreshBestUnderlyingNetwork(connectivity, listener)
+
         // NetworkRequest.Builder() includes NET_CAPABILITY_NOT_VPN by default, so
         // Android reports only underlying physical networks and never our own tun0.
         val request = NetworkRequest.Builder()
@@ -234,47 +312,45 @@ internal class AndroidLibboxPlatform(
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (interfaceMonitorListener !== listener) return
-                if (isExcludedNetwork(connectivity, network)) return
-                updateActiveUnderlyingNetwork(connectivity, network, listener)
+                val props = runCatching { connectivity.getLinkProperties(network) }.getOrNull()
+                val caps = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
+                if (isExcludedNetwork(connectivity, network, linkProperties = props, capabilities = caps)) {
+                    trackedNetworks.remove(network)
+                    return
+                }
+                recordTrackedNetwork(network, props, caps)
+                refreshBestUnderlyingNetwork(connectivity, listener)
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
                 if (interfaceMonitorListener !== listener) return
-                if (isExcludedNetwork(connectivity, network, linkProperties = linkProperties)) return
-                if (defaultNetwork == null || defaultNetwork == network) {
-                    updateActiveUnderlyingNetwork(
-                        connectivity,
-                        network,
-                        listener,
-                        linkProperties = linkProperties,
-                    )
+                val caps = trackedNetworks[network]?.capabilities
+                    ?: runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
+                if (isExcludedNetwork(connectivity, network, linkProperties = linkProperties, capabilities = caps)) {
+                    trackedNetworks.remove(network)
+                    return
                 }
+                recordTrackedNetwork(network, linkProperties, caps)
+                refreshBestUnderlyingNetwork(connectivity, listener)
             }
 
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                 if (interfaceMonitorListener !== listener) return
-                if (isExcludedNetwork(connectivity, network, capabilities = capabilities)) return
-                if (defaultNetwork == null || defaultNetwork == network) {
-                    updateActiveUnderlyingNetwork(
-                        connectivity,
-                        network,
-                        listener,
-                        capabilities = capabilities,
-                    )
+                val props = trackedNetworks[network]?.linkProperties
+                    ?: runCatching { connectivity.getLinkProperties(network) }.getOrNull()
+                if (isExcludedNetwork(connectivity, network, linkProperties = props, capabilities = capabilities)) {
+                    trackedNetworks.remove(network)
+                    return
                 }
+                recordTrackedNetwork(network, props, capabilities)
+                refreshBestUnderlyingNetwork(connectivity, listener)
             }
 
             override fun onLost(network: Network) {
                 if (interfaceMonitorListener !== listener) return
+                trackedNetworks.remove(network)
                 if (defaultNetwork != network) return
-                val fallback = findBestPhysicalNetwork(connectivity, myInterfaceName, exclude = network)
-                if (fallback != null) {
-                    updateActiveUnderlyingNetwork(connectivity, fallback, listener)
-                } else {
-                    defaultNetwork = null
-                    updateVpnUnderlyingNetworks(null)
-                    listener.updateDefaultInterface("", -1, false, false)
-                }
+                refreshBestUnderlyingNetwork(connectivity, listener, exclude = network)
             }
         }
         interfaceMonitor = callback
@@ -282,24 +358,21 @@ internal class AndroidLibboxPlatform(
         runCatching {
             when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-                    connectivity.registerBestMatchingNetworkCallback(request, callback, mainHandler)
+                    connectivity.registerBestMatchingNetworkCallback(request, callback, netMonitorHandler)
                 }
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
                     try {
-                        connectivity.requestNetwork(request, callback, mainHandler)
+                        connectivity.requestNetwork(request, callback, netMonitorHandler)
                     } catch (_: SecurityException) {
-                        connectivity.registerNetworkCallback(request, callback, mainHandler)
+                        connectivity.registerNetworkCallback(request, callback, netMonitorHandler)
                     }
                 }
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
-                    connectivity.registerNetworkCallback(request, callback, mainHandler)
+                    connectivity.registerNetworkCallback(request, callback, netMonitorHandler)
                 }
                 else -> {
                     connectivity.registerNetworkCallback(request, callback)
                 }
-            }
-            findBestPhysicalNetwork(connectivity, myInterfaceName)?.let { initial ->
-                updateActiveUnderlyingNetwork(connectivity, initial, listener)
             }
         }.onFailure {
             interfaceMonitor = null
@@ -314,13 +387,26 @@ internal class AndroidLibboxPlatform(
         interfaceMonitor = null
         interfaceMonitorListener = null
         defaultNetwork = null
+        lastUnderlyingNetwork = null
+        lastReportedIfName = null
+        lastReportedIfIndex = -1
+        lastReportedExpensive = null
+        lastReportedNetworkSignature = null
+        trackedNetworks.clear()
         if (callback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching { connectivityManager().unregisterNetworkCallback(callback) }
         }
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator =
-        ListNetworkInterfaceIterator(readInterfaces(service, myInterfaceName))
+        ListNetworkInterfaceIterator(
+            readInterfaces(
+                context = service,
+                excludedInterfaceName = myInterfaceName,
+                extraNetwork = defaultNetwork,
+                tracked = trackedNetworks,
+            ),
+        )
 
     override fun underNetworkExtension(): Boolean = false
 
@@ -386,8 +472,34 @@ internal class AndroidLibboxPlatform(
     private fun connectivityManager(): ConnectivityManager =
         service.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun RoutePrefix.toIpPrefix(): IpPrefix =
         IpPrefix(InetAddress.getByName(address()), prefix())
+
+    private fun seedPhysicalNetworks(connectivity: ConnectivityManager) {
+        for (network in collectCandidateNetworks(connectivity, defaultNetwork, trackedNetworks)) {
+            val props = runCatching { connectivity.getLinkProperties(network) }.getOrNull()
+            val caps = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
+            if (isExcludedNetwork(connectivity, network, linkProperties = props, capabilities = caps)) {
+                continue
+            }
+            if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                recordTrackedNetwork(network, props, caps)
+            }
+        }
+    }
+
+    private fun recordTrackedNetwork(
+        network: Network,
+        linkProperties: LinkProperties?,
+        capabilities: NetworkCapabilities?,
+    ) {
+        val prev = trackedNetworks[network]
+        trackedNetworks[network] = TrackedNetwork(
+            linkProperties = linkProperties ?: prev?.linkProperties,
+            capabilities = capabilities ?: prev?.capabilities,
+        )
+    }
 
     private fun isExcludedNetwork(
         connectivity: ConnectivityManager,
@@ -395,11 +507,15 @@ internal class AndroidLibboxPlatform(
         linkProperties: LinkProperties? = null,
         capabilities: NetworkCapabilities? = null,
     ): Boolean {
-        val caps = capabilities ?: runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
+        val caps = capabilities
+            ?: trackedNetworks[network]?.capabilities
+            ?: runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
         if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
             return true
         }
-        val props = linkProperties ?: runCatching { connectivity.getLinkProperties(network) }.getOrNull()
+        val props = linkProperties
+            ?: trackedNetworks[network]?.linkProperties
+            ?: runCatching { connectivity.getLinkProperties(network) }.getOrNull()
         val name = props?.interfaceName
         if (!name.isNullOrBlank() && name == myInterfaceName) {
             return true
@@ -409,20 +525,44 @@ internal class AndroidLibboxPlatform(
 
     private fun updateVpnUnderlyingNetworks(network: Network?) {
         if (tunFileDescriptor == null) return
+        if (network == lastUnderlyingNetwork) return
+        lastUnderlyingNetwork = network
         runCatching {
             service.setUnderlyingNetworks(network?.let { arrayOf(it) })
         }
     }
 
-    private fun updateActiveUnderlyingNetwork(
+    @Synchronized
+    private fun refreshBestUnderlyingNetwork(
         connectivity: ConnectivityManager,
-        network: Network,
         listener: InterfaceUpdateListener,
-        linkProperties: LinkProperties? = null,
-        capabilities: NetworkCapabilities? = null,
+        exclude: Network? = null,
     ) {
-        val props = linkProperties ?: runCatching { connectivity.getLinkProperties(network) }.getOrNull()
-        val caps = capabilities ?: runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
+        if (interfaceMonitorListener !== listener) return
+        val best = findBestPhysicalNetwork(
+            connectivity = connectivity,
+            excludedInterfaceName = myInterfaceName,
+            tracked = trackedNetworks,
+            preferredCurrent = defaultNetwork,
+            exclude = exclude,
+        )
+        if (best == null) {
+            if (defaultNetwork != null || lastReportedIfIndex != -1) {
+                defaultNetwork = null
+                lastReportedIfName = null
+                lastReportedIfIndex = -1
+                lastReportedExpensive = null
+                lastReportedNetworkSignature = null
+                updateVpnUnderlyingNetworks(null)
+                listener.updateDefaultInterface("", -1, false, false)
+            }
+            return
+        }
+        val cached = trackedNetworks[best]
+        val props = cached?.linkProperties
+            ?: runCatching { connectivity.getLinkProperties(best) }.getOrNull()
+        val caps = cached?.capabilities
+            ?: runCatching { connectivity.getNetworkCapabilities(best) }.getOrNull()
         if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
         val name = props?.interfaceName
         if (name.isNullOrBlank() || name == myInterfaceName) {
@@ -432,11 +572,34 @@ internal class AndroidLibboxPlatform(
         if (index <= 0) {
             return
         }
-        defaultNetwork = network
-        updateVpnUnderlyingNetworks(network)
+        recordTrackedNetwork(best, props, caps)
+        val networkChanged = defaultNetwork != best
+        defaultNetwork = best
+        updateVpnUnderlyingNetworks(best)
         val isExpensive = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-        listener.updateDefaultInterface(name, index, isExpensive, false)
-        onUnderlyingNetworkChanged?.invoke()
+        val signature = buildString {
+            append(name)
+            append('#')
+            append(index)
+            append('#')
+            append(isExpensive)
+            append('#')
+            append(props.dnsServers.joinToString(",") { it.hostAddress.orEmpty() })
+        }
+        val shouldNotifyLibbox = name != lastReportedIfName ||
+            index != lastReportedIfIndex ||
+            isExpensive != lastReportedExpensive ||
+            signature != lastReportedNetworkSignature
+        if (shouldNotifyLibbox) {
+            lastReportedIfName = name
+            lastReportedIfIndex = index
+            lastReportedExpensive = isExpensive
+            lastReportedNetworkSignature = signature
+            listener.updateDefaultInterface(name, index, isExpensive, false)
+        }
+        if (networkChanged) {
+            onUnderlyingNetworkChanged?.invoke()
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -444,7 +607,8 @@ internal class AndroidLibboxPlatform(
         override fun raw(): Boolean = true
 
         override fun exchange(ctx: ExchangeContext, message: ByteArray) {
-            val network = defaultNetwork ?: findBestPhysicalNetwork(connectivityManager(), myInterfaceName)
+            val network = defaultNetwork
+                ?: findBestPhysicalNetwork(connectivityManager(), myInterfaceName, trackedNetworks)
             if (network == null) {
                 ctx.errnoCode(OsConstants.ENETUNREACH)
                 return
@@ -546,47 +710,197 @@ internal class AndroidLibboxPlatform(
         override fun next(): NetworkInterface = values[index++]
     }
 
+    private data class CidrPrefix(
+        val bytes: ByteArray,
+        val prefixLen: Int,
+    ) {
+        val isIpv6: Boolean get() = bytes.size == 16
+
+        fun contains(other: CidrPrefix): Boolean {
+            if (bytes.size != other.bytes.size || prefixLen > other.prefixLen) return false
+            val fullBytes = prefixLen / 8
+            for (i in 0 until fullBytes) {
+                if (bytes[i] != other.bytes[i]) return false
+            }
+            val rem = prefixLen % 8
+            if (rem > 0) {
+                val mask = (0xFF shl (8 - rem)) and 0xFF
+                if ((bytes[fullBytes].toInt() and mask) != (other.bytes[fullBytes].toInt() and mask)) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        fun overlaps(other: CidrPrefix): Boolean = contains(other) || other.contains(this)
+
+        fun split(): Pair<CidrPrefix, CidrPrefix> {
+            val nextPrefix = prefixLen + 1
+            val leftBytes = bytes.copyOf()
+            val rightBytes = bytes.copyOf()
+            val byteIdx = prefixLen / 8
+            val bitMask = 0x80 ushr (prefixLen % 8)
+            leftBytes[byteIdx] = (leftBytes[byteIdx].toInt() and bitMask.inv()).toByte()
+            rightBytes[byteIdx] = (rightBytes[byteIdx].toInt() or bitMask).toByte()
+            return CidrPrefix(leftBytes, nextPrefix) to CidrPrefix(rightBytes, nextPrefix)
+        }
+
+        @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+        fun toIpPrefix(): IpPrefix = IpPrefix(InetAddress.getByAddress(bytes), prefixLen)
+
+        companion object {
+            fun from(address: String, prefixLen: Int): CidrPrefix? {
+                val inet = parseIpAddress(address) ?: return null
+                return fromAddress(inet, prefixLen)
+            }
+
+            fun fromAddress(address: InetAddress, prefixLen: Int): CidrPrefix {
+                val raw = address.address.copyOf()
+                val maxBits = raw.size * 8
+                val clamped = prefixLen.coerceIn(0, maxBits)
+                for (bit in clamped until maxBits) {
+                    val byteIdx = bit / 8
+                    val mask = 0x80 ushr (bit % 8)
+                    raw[byteIdx] = (raw[byteIdx].toInt() and mask.inv()).toByte()
+                }
+                return CidrPrefix(raw, clamped)
+            }
+        }
+    }
+
     companion object {
+        private fun parseIpAddress(raw: String): InetAddress? {
+            val cleaned = raw.trim().substringBefore('%')
+            if (cleaned.isEmpty()) return null
+            // Avoid DNS queries for non-literal inputs.
+            if (!cleaned.any { it == '.' || it == ':' }) return null
+            return runCatching { InetAddress.getByName(cleaned) }.getOrNull()
+        }
+
+        private fun subtractProtectedPrefixes(
+            candidates: List<CidrPrefix>,
+            protectedPrefixes: List<CidrPrefix>,
+            maxSplitCount: Int,
+        ): List<CidrPrefix> {
+            if (candidates.isEmpty() || protectedPrefixes.isEmpty()) return candidates
+            var current = candidates
+            for (prot in protectedPrefixes) {
+                val next = ArrayList<CidrPrefix>(current.size)
+                for (cidr in current) {
+                    if (!cidr.overlaps(prot)) {
+                        next.add(cidr)
+                    } else if (prot.contains(cidr)) {
+                        // Entire excluded prefix is inside protected TUN/DNS range -> drop it.
+                    } else {
+                        val diff = prot.prefixLen - cidr.prefixLen
+                        if (diff > maxSplitCount) {
+                            // Avoid flooding Android Binder/netd with >maxSplitCount split routes
+                            // (e.g. IPv6 fc00::/7 minus /126); ip_is_private handles direct ULA routing.
+                            continue
+                        }
+                        var cursor = cidr
+                        while (cursor.prefixLen < prot.prefixLen) {
+                            val (left, right) = cursor.split()
+                            if (left.contains(prot)) {
+                                next.add(right)
+                                cursor = left
+                            } else {
+                                next.add(left)
+                                cursor = right
+                            }
+                        }
+                    }
+                }
+                current = next
+            }
+            return current
+        }
+
+        private fun collectCandidateNetworks(
+            connectivity: ConnectivityManager,
+            extraNetwork: Network? = null,
+            tracked: Map<Network, TrackedNetwork> = emptyMap(),
+        ): List<Network> {
+            val ordered = LinkedHashSet<Network>()
+            if (extraNetwork != null) ordered.add(extraNetwork)
+            runCatching { connectivity.activeNetwork }.getOrNull()?.let { ordered.add(it) }
+            ordered.addAll(tracked.keys)
+            @Suppress("DEPRECATION")
+            runCatching { connectivity.allNetworks.toList() }.getOrDefault(emptyList())
+                .forEach { ordered.add(it) }
+            return ordered.toList()
+        }
+
+        fun hasPhysicalIpv6DefaultRoute(context: Context): Boolean {
+            val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val network = findBestPhysicalNetwork(connectivity, excludedInterfaceName = null)
+                ?: return false
+            val props = runCatching { connectivity.getLinkProperties(network) }.getOrNull()
+                ?: return false
+            val hasGlobalIpv6 = props.linkAddresses.any { linkAddr ->
+                val addr = linkAddr.address
+                addr is Inet6Address &&
+                    !addr.isAnyLocalAddress &&
+                    !addr.isLoopbackAddress &&
+                    !addr.isLinkLocalAddress &&
+                    !addr.isMulticastAddress &&
+                    !addr.isSiteLocalAddress
+            }
+            if (!hasGlobalIpv6) return false
+            return props.routes.any { route ->
+                val dest = route.destination
+                dest.address is Inet6Address && dest.prefixLength == 0
+            }
+        }
+
         private fun findBestPhysicalNetwork(
             connectivity: ConnectivityManager,
             excludedInterfaceName: String?,
+            tracked: Map<Network, TrackedNetwork> = emptyMap(),
+            preferredCurrent: Network? = null,
             exclude: Network? = null,
         ): Network? {
+            fun getCaps(network: Network): NetworkCapabilities? =
+                runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
+                    ?: tracked[network]?.capabilities
+
+            fun getProps(network: Network): LinkProperties? =
+                runCatching { connectivity.getLinkProperties(network) }.getOrNull()
+                    ?: tracked[network]?.linkProperties
+
             fun isUsable(network: Network): Boolean {
                 if (network == exclude) return false
-                val caps = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
-                    ?: return false
+                val caps = getCaps(network) ?: return false
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false
-                val props = runCatching { connectivity.getLinkProperties(network) }.getOrNull()
-                    ?: return false
+                val props = getProps(network) ?: return false
                 val name = props.interfaceName ?: return false
-                return name.isNotBlank() && name != excludedInterfaceName
+                return name.isNotBlank() && name != excludedInterfaceName && resolveInterfaceIndex(name) > 0
             }
+
+            val candidates = collectCandidateNetworks(connectivity, preferredCurrent, tracked)
+                .filter(::isUsable)
+            if (candidates.isEmpty()) return null
 
             val active = runCatching { connectivity.activeNetwork }.getOrNull()
-            if (active != null && isUsable(active)) {
-                return active
-            }
-
-            val all = runCatching { connectivity.allNetworks.toList() }.getOrDefault(emptyList())
-            return all
-                .filter(::isUsable)
-                .maxByOrNull { network ->
-                    val caps = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
-                    var score = 0
-                    if (caps != null) {
-                        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) score += 100
-                        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) score += 20
-                        score += when {
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 30
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 20
-                            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 10
-                            else -> 0
-                        }
+            return candidates.maxByOrNull { network ->
+                val caps = getCaps(network)
+                var score = 0
+                if (caps != null) {
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) score += 100
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) score += 20
+                    score += when {
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 30
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 20
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 10
+                        else -> 0
                     }
-                    score
                 }
+                if (network == active) score += 15
+                if (network == preferredCurrent) score += 5
+                score
+            }
         }
 
         private fun resolveInterfaceIndex(
@@ -604,19 +918,25 @@ internal class AndroidLibboxPlatform(
         private fun readInterfaces(
             context: Context,
             excludedInterfaceName: String?,
+            extraNetwork: Network? = null,
+            tracked: Map<Network, TrackedNetwork> = emptyMap(),
         ): List<NetworkInterface> {
             val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val networks = runCatching { connectivity.allNetworks.toList() }.getOrDefault(emptyList())
+            val networks = collectCandidateNetworks(connectivity, extraNetwork, tracked)
+            val seenNames = HashSet<String>()
             return networks.mapNotNull { network ->
+                val cached = tracked[network]
                 val linkProperties = runCatching { connectivity.getLinkProperties(network) }.getOrNull()
+                    ?: cached?.linkProperties
                     ?: return@mapNotNull null
                 val capabilities = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
+                    ?: cached?.capabilities
                     ?: return@mapNotNull null
                 if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
                     return@mapNotNull null
                 }
                 val name = linkProperties.interfaceName ?: return@mapNotNull null
-                if (name.isBlank() || name == excludedInterfaceName) {
+                if (name.isBlank() || name == excludedInterfaceName || !seenNames.add(name)) {
                     return@mapNotNull null
                 }
                 val javaInterface = runCatching { JavaNetworkInterface.getByName(name) }.getOrNull()
@@ -672,12 +992,12 @@ internal class AndroidLibboxPlatform(
         }
 
         private fun interfaceFlags(iface: JavaNetworkInterface?): Int {
+            // ConnectivityManager only reports active physical networks here;
+            // always keep IFF_UP|IFF_RUNNING even if Android 11+ SELinux denies
+            // JavaNetworkInterface.isUp(), otherwise sing-box filters the NIC out.
+            var flags = OsConstants.IFF_UP or OsConstants.IFF_RUNNING
             if (iface == null) {
-                return OsConstants.IFF_UP or OsConstants.IFF_RUNNING or OsConstants.IFF_MULTICAST
-            }
-            var flags = 0
-            if (runCatching { iface.isUp }.getOrDefault(false)) {
-                flags = flags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+                return flags or OsConstants.IFF_MULTICAST
             }
             if (runCatching { iface.isLoopback }.getOrDefault(false)) {
                 flags = flags or OsConstants.IFF_LOOPBACK
@@ -685,11 +1005,8 @@ internal class AndroidLibboxPlatform(
             if (runCatching { iface.isPointToPoint }.getOrDefault(false)) {
                 flags = flags or OsConstants.IFF_POINTOPOINT
             }
-            if (runCatching { iface.supportsMulticast() }.getOrDefault(false)) {
+            if (runCatching { iface.supportsMulticast() }.getOrDefault(true)) {
                 flags = flags or OsConstants.IFF_MULTICAST
-            }
-            if (flags == 0) {
-                flags = OsConstants.IFF_UP or OsConstants.IFF_RUNNING or OsConstants.IFF_MULTICAST
             }
             return flags
         }

@@ -932,6 +932,7 @@ impl HelperController {
                 let sel = api_snapshot.unwrap();
 
                 if proxy_mode == ProxyMode::Tun && !test_no_tun {
+                    crate::win_net::flush_windows_dns_cache();
                     ledger.adapter_luid = tun_luid;
                     ledger.tun_dns_servers = observed_tun_dns.clone();
                     if let Err(e) = self.write_ledger(&ledger) {

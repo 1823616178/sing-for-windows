@@ -113,6 +113,7 @@ impl HelperController {
             // Allow Windows NDIS/Wintun PnP teardown to settle briefly before a
             // rapid rule-switch reconnect reopens the same TUN adapter name.
             if tun_clean {
+                crate::win_net::flush_windows_dns_cache();
                 std::thread::sleep(TUN_POST_TEARDOWN_SETTLE);
             }
         }

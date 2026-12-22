@@ -104,11 +104,19 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
   IpRouting ipRouting = const IpRouting(),
   LocalProxyRoutingMode routingMode = LocalProxyRoutingMode.rule,
   MobileProxySettings mobileSettings = const MobileProxySettings(),
+  bool physicalIpv6Available = true,
 }) {
   final root = deepCopyJsonMap(rawConfig);
   final strippedFields = <String>[];
   final tunSettings = mobileSettings.tun;
   final perApp = mobileSettings.perApp;
+  final effectiveEnableIpv6 = switch (tunSettings.ipStrategy) {
+    MobileIpStrategy.ipv4Only => false,
+    MobileIpStrategy.ipv6Only => true,
+    MobileIpStrategy.preferIpv4 ||
+    MobileIpStrategy.preferIpv6 => physicalIpv6Available,
+  };
+  final fakeIpCidrs = _extractFakeIpRanges(root);
 
   // 1. Log configuration: never write to arbitrary filesystem paths; stream to libbox.
   final logMap = _ensureMap(root, 'log');
@@ -154,7 +162,9 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
       index: i,
       tunSettings: tunSettings,
       perApp: perApp,
+      effectiveEnableIpv6: effectiveEnableIpv6,
       proxyIpCidrs: proxyIpCidrs,
+      fakeIpCidrs: fakeIpCidrs,
       strippedFields: strippedFields,
     );
     tunInbounds.add(inbound);
@@ -164,7 +174,7 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
       'type': 'tun',
       'tag': 'chengliu-tun',
       'interface_name': 'chengliu',
-      'address': tunSettings.ipStrategy.enablesIpv6
+      'address': effectiveEnableIpv6
           ? ['172.19.0.1/30', _defaultTunIpv6Address]
           : ['172.19.0.1/30'],
       'auto_route': true,
@@ -176,7 +186,9 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
       index: 0,
       tunSettings: tunSettings,
       perApp: perApp,
+      effectiveEnableIpv6: effectiveEnableIpv6,
       proxyIpCidrs: proxyIpCidrs,
+      fakeIpCidrs: fakeIpCidrs,
       strippedFields: strippedFields,
     );
     tunInbounds.add(tun);
@@ -218,9 +230,14 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
   }
   root['inbounds'] = inbounds;
 
-  // 3. Ensure hijack-dns route rule when DNS servers exist & apply IP strategy.
+  // 3. Ensure hijack-dns route rule, IP strategy, and direct bootstrap domain resolver.
   _ensureDnsHijackRule(root);
-  _applyDnsIpStrategy(root, tunSettings.ipStrategy);
+  _applyDnsIpStrategy(
+    root,
+    tunSettings.ipStrategy,
+    effectiveEnableIpv6: effectiveEnableIpv6,
+  );
+  _ensureDefaultDomainResolver(root);
 
   // 4. Ensure route.auto_detect_interface when auto_route is enabled.
   if (tunInbounds.first['auto_route'] == true) {
@@ -336,7 +353,9 @@ void _applyMobileTunOptions(
   required int index,
   required MobileTunSettings tunSettings,
   required PerAppSettings perApp,
+  required bool effectiveEnableIpv6,
   required List<String> proxyIpCidrs,
+  required List<String> fakeIpCidrs,
   required List<String> strippedFields,
 }) {
   tun['stack'] = tunSettings.stack.wire;
@@ -346,7 +365,7 @@ void _applyMobileTunOptions(
   tun['strict_route'] = tunSettings.strictRoute && !tunSettings.enableLanShare;
 
   if (tun['auto_route'] == true) {
-    if (tunSettings.ipStrategy.enablesIpv6) {
+    if (effectiveEnableIpv6) {
       _ensureTunIpv6(tun, strippedFields, index);
     } else {
       _stripTunIpv6(tun, strippedFields, index);
@@ -354,7 +373,9 @@ void _applyMobileTunOptions(
     _ensureTunRouteExcludeAddress(
       tun,
       tunSettings: tunSettings,
+      effectiveEnableIpv6: effectiveEnableIpv6,
       proxyIpCidrs: proxyIpCidrs,
+      fakeIpCidrs: fakeIpCidrs,
     );
   }
 
@@ -459,10 +480,50 @@ void _ensureTunIpv6(
   strippedFields.add('inbounds[$index].address(ipv6-default)');
 }
 
+List<String> _extractFakeIpRanges(Map<String, dynamic> root) {
+  final dns = root['dns'];
+  if (dns is! Map) return const [];
+  final servers = _mapList(dns['servers']);
+  final ranges = <String>[];
+  for (final server in servers) {
+    if (server['type']?.toString().toLowerCase() != 'fakeip') continue;
+    for (final key in ['inet4_range', 'inet6_range']) {
+      final raw = server[key]?.toString().trim();
+      if (raw != null && raw.isNotEmpty) {
+        ranges.add(raw);
+      }
+    }
+  }
+  return ranges;
+}
+
+String? _deriveTunPeerHostCidr(String cidr) {
+  final parts = cidr.trim().split('/');
+  if (parts.length != 2) return null;
+  final addr = InternetAddress.tryParse(parts[0].trim());
+  final prefixLen = int.tryParse(parts[1].trim());
+  if (addr == null || prefixLen == null) return null;
+  final bytes = List<int>.from(addr.rawAddress);
+  final maxBits = bytes.length * 8;
+  if (prefixLen >= maxBits) return null;
+  // Increment host address by 1 (matching sing-tun's gateway/DNS peer derivation).
+  var carry = 1;
+  for (var i = bytes.length - 1; i >= 0 && carry > 0; i--) {
+    final sum = bytes[i] + carry;
+    bytes[i] = sum & 0xFF;
+    carry = sum >> 8;
+  }
+  if (carry != 0) return null;
+  final peerIp = InternetAddress.fromRawAddress(_toUint8List(bytes)).address;
+  return '$peerIp/$maxBits';
+}
+
 void _ensureTunRouteExcludeAddress(
   Map<String, dynamic> tun, {
   required MobileTunSettings tunSettings,
+  required bool effectiveEnableIpv6,
   required List<String> proxyIpCidrs,
+  required List<String> fakeIpCidrs,
 }) {
   final cidrs = _extractStrings(tun['address'])
     ..addAll(_extractStrings(tun['inet4_address']))
@@ -470,9 +531,39 @@ void _ensureTunRouteExcludeAddress(
   final hasV4 = cidrs.any(_isIpv4Cidr);
   final hasV6 = cidrs.any(_isIpv6Cidr);
 
-  final excludes = tun['route_exclude_address'] is List
-      ? List<dynamic>.from(tun['route_exclude_address'] as List)
-      : <dynamic>[];
+  // Protect TUN's own subnets, TUN DNS server IPs (e.g. 172.19.0.2/32), and
+  // any FakeIP pools from NEVER being excluded on Android; otherwise Android's
+  // VpnService.excludeRoute() / BuildAutoRouteRanges() throws DNS packets out
+  // of tun0 onto the physical NIC and breaks all domain resolution.
+  final protectedCidrs = <String>[];
+  for (final cidr in cidrs) {
+    final net = _truncateNetworkCidr(cidr);
+    if (net != null) protectedCidrs.add(net);
+    final peer = _deriveTunPeerHostCidr(cidr);
+    if (peer != null) protectedCidrs.add(peer);
+  }
+  for (final dnsAddr in _extractStrings(tun['dns_address'])) {
+    final normalized = normalizeIpCidr(dnsAddr);
+    if (normalized != null) protectedCidrs.add(normalized);
+  }
+  for (final fake in fakeIpCidrs) {
+    final net = _truncateNetworkCidr(fake);
+    if (net != null) protectedCidrs.add(net);
+  }
+
+  final rawExcludes = <String>[];
+  final existing = tun['route_exclude_address'];
+  if (existing is List) {
+    for (final entry in existing) {
+      final net = _truncateNetworkCidr(entry.toString());
+      if (net != null && !rawExcludes.contains(net)) {
+        rawExcludes.add(net);
+      }
+    }
+  } else if (existing is String) {
+    final net = _truncateNetworkCidr(existing);
+    if (net != null) rawExcludes.add(net);
+  }
 
   void addExclude(String rawCidr, {bool respectProxyRules = false}) {
     final network = _truncateNetworkCidr(rawCidr);
@@ -483,19 +574,16 @@ void _ensureTunRouteExcludeAddress(
         proxyIpCidrs.any((proxy) => _cidrsOverlap(network, proxy))) {
       return;
     }
-    if (!excludes.contains(network)) {
-      excludes.add(network);
+    if (!rawExcludes.contains(network)) {
+      rawExcludes.add(network);
     }
   }
 
-  for (final cidr in cidrs) {
-    addExclude(cidr);
-  }
   if (tunSettings.excludeLanRoutes) {
     for (final cidr in _lanExcludeCidrsV4) {
       addExclude(cidr, respectProxyRules: true);
     }
-    if (tunSettings.ipStrategy.enablesIpv6) {
+    if (effectiveEnableIpv6) {
       for (final cidr in _lanExcludeCidrsV6) {
         addExclude(cidr, respectProxyRules: true);
       }
@@ -503,7 +591,7 @@ void _ensureTunRouteExcludeAddress(
   }
   if (tunSettings.excludeMulticast) {
     addExclude(_multicastExcludeV4, respectProxyRules: true);
-    if (tunSettings.ipStrategy.enablesIpv6) {
+    if (effectiveEnableIpv6) {
       addExclude(_multicastExcludeV6, respectProxyRules: true);
     }
   }
@@ -514,9 +602,92 @@ void _ensureTunRouteExcludeAddress(
     }
   }
 
-  if (excludes.isNotEmpty) {
-    tun['route_exclude_address'] = excludes;
+  final safeExcludes = _subtractProtectedCidrs(rawExcludes, protectedCidrs);
+  if (safeExcludes.isNotEmpty) {
+    tun['route_exclude_address'] = safeExcludes;
+  } else {
+    tun.remove('route_exclude_address');
   }
+}
+
+bool _cidrContains(
+  ({List<int> bytes, int prefix}) outer,
+  ({List<int> bytes, int prefix}) inner,
+) {
+  if (outer.bytes.length != inner.bytes.length || outer.prefix > inner.prefix) {
+    return false;
+  }
+  return _prefixEquals(outer.bytes, inner.bytes, outer.prefix);
+}
+
+List<String> _subtractProtectedCidrs(
+  List<String> candidates,
+  List<String> protectedCidrs,
+) {
+  final parsedProtected = protectedCidrs
+      .map(_parseCidrBytes)
+      .whereType<({List<int> bytes, int prefix})>()
+      .toList(growable: false);
+  var current = candidates
+      .map(_parseCidrBytes)
+      .whereType<({List<int> bytes, int prefix})>()
+      .toList();
+  for (final prot in parsedProtected) {
+    final next = <({List<int> bytes, int prefix})>[];
+    for (final cidr in current) {
+      if (cidr.bytes.length != prot.bytes.length) {
+        next.add(cidr);
+        continue;
+      }
+      final minPrefix = min(cidr.prefix, prot.prefix);
+      if (!_prefixEquals(cidr.bytes, prot.bytes, minPrefix)) {
+        next.add(cidr);
+        continue;
+      }
+      if (_cidrContains(prot, cidr)) {
+        // Fully inside protected TUN/DNS/FakeIP range -> drop completely.
+        continue;
+      }
+      // `cidr` strictly contains `prot`; bisect around `prot` so protected
+      // addresses stay routed into tun0 without breaking non-overlapping LANs.
+      final maxSplits = cidr.bytes.length == 16 ? 24 : 32;
+      if (prot.prefix - cidr.prefix > maxSplits) {
+        // Skip overly wide IPv6 supernets (e.g. fc00::/7 minus /126) instead
+        // of flooding Android Binder with 100+ routes; ip_is_private handles ULA.
+        continue;
+      }
+      var cursor = cidr;
+      while (cursor.prefix < prot.prefix) {
+        final nextPrefix = cursor.prefix + 1;
+        final leftBytes = List<int>.from(cursor.bytes);
+        final rightBytes = List<int>.from(cursor.bytes);
+        final byteIdx = cursor.prefix ~/ 8;
+        final bitMask = 0x80 >> (cursor.prefix % 8);
+        leftBytes[byteIdx] &= ~bitMask;
+        rightBytes[byteIdx] |= bitMask;
+        final left = (bytes: leftBytes, prefix: nextPrefix);
+        final right = (bytes: rightBytes, prefix: nextPrefix);
+        if (_cidrContains(left, prot)) {
+          next.add(right);
+          cursor = left;
+        } else {
+          next.add(left);
+          cursor = right;
+        }
+      }
+    }
+    current = next;
+  }
+
+  final out = <String>[];
+  for (final item in current) {
+    final addr = InternetAddress.fromRawAddress(_toUint8List(item.bytes)).address;
+    final formatted = '$addr/${item.prefix}';
+    if (!out.contains(formatted)) {
+      out.add(formatted);
+    }
+  }
+  return out;
 }
 
 bool _cidrsOverlap(String a, String b) {
@@ -599,13 +770,38 @@ void _ensureDnsHijackRule(Map<String, dynamic> root) {
 
 void _applyDnsIpStrategy(
   Map<String, dynamic> root,
-  MobileIpStrategy ipStrategy,
-) {
+  MobileIpStrategy ipStrategy, {
+  required bool effectiveEnableIpv6,
+}) {
   if (root['dns'] is! Map) return;
   final dns = _ensureMap(root, 'dns');
-  if (ipStrategy != MobileIpStrategy.preferIpv4 ||
-      dns.containsKey('strategy')) {
-    dns['strategy'] = ipStrategy.wire;
+  if (!effectiveEnableIpv6) {
+    dns['strategy'] = MobileIpStrategy.ipv4Only.wire;
+    return;
+  }
+  final existing = dns['strategy']?.toString().trim().toLowerCase();
+  if (ipStrategy == MobileIpStrategy.preferIpv4 && existing == 'ipv4_only') {
+    return;
+  }
+  dns['strategy'] = ipStrategy.wire;
+}
+
+void _ensureDefaultDomainResolver(Map<String, dynamic> root) {
+  final dns = root['dns'];
+  if (dns is! Map) return;
+  final servers = dns['servers'];
+  if (servers is! List || servers.isEmpty) return;
+
+  final route = _ensureMap(root, 'route');
+  final existing = route['default_domain_resolver'];
+  final hasExisting =
+      (existing is String && existing.trim().isNotEmpty) ||
+      (existing is Map && existing.isNotEmpty);
+  if (hasExisting) return;
+
+  final directDns = _findDirectDnsServer(root);
+  if (directDns != null && directDns.isNotEmpty) {
+    route['default_domain_resolver'] = directDns;
   }
 }
 

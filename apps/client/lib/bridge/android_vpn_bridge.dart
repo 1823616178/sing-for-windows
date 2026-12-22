@@ -256,6 +256,21 @@ class AndroidVpnBridge {
     return (ok: map['ok'] == true, message: map['message'] as String?);
   }
 
+  Future<OutletIpInfo?> probeOutletIp() async {
+    if (!isSupported) return null;
+    final raw = await _channel.invokeMapMethod<String, dynamic>(
+      'probeOutletIp',
+    );
+    if (raw == null || raw['ok'] != true) return null;
+    final ip = raw['ip']?.toString().trim() ?? '';
+    if (ip.isEmpty) return null;
+    final country = raw['countryCode']?.toString().trim();
+    return OutletIpInfo(
+      ip: ip,
+      countryCode: (country == null || country.isEmpty) ? null : country,
+    );
+  }
+
   Future<bool> openUrl(String url) async {
     if (!isSupported) return false;
     return (await _channel.invokeMethod<bool>('openUrl', <String, dynamic>{
@@ -324,6 +339,7 @@ class AndroidVpnStatus {
     required this.coreAvailable,
     required this.vpnPermission,
     this.notificationPermission = true,
+    this.physicalIpv6Available = true,
     required this.supported,
     required this.runtimeAvailable,
     required this.runtimeVersion,
@@ -351,6 +367,7 @@ class AndroidVpnStatus {
       coreAvailable = false,
       vpnPermission = false,
       notificationPermission = true,
+      physicalIpv6Available = false,
       supported = false,
       runtimeAvailable = false,
       runtimeVersion = '',
@@ -378,6 +395,7 @@ class AndroidVpnStatus {
         coreAvailable: map['coreAvailable'] as bool? ?? false,
         vpnPermission: map['vpnPermission'] as bool? ?? false,
         notificationPermission: map['notificationPermission'] as bool? ?? true,
+        physicalIpv6Available: (map['physicalIpv6Available'] as bool?) ?? true,
         supported: true,
         runtimeAvailable: map['runtimeAvailable'] as bool? ?? false,
         runtimeVersion: map['runtimeVersion'] as String? ?? '',
@@ -409,6 +427,7 @@ class AndroidVpnStatus {
   final bool coreAvailable;
   final bool vpnPermission;
   final bool notificationPermission;
+  final bool physicalIpv6Available;
   final bool supported;
   final bool runtimeAvailable;
   final String runtimeVersion;

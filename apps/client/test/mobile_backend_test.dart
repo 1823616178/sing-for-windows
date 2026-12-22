@@ -158,8 +158,24 @@ void main() {
       final tun = inbounds.single as Map;
       expect(tun['iproute2_table_index'], isNull);
       expect(tun['auto_redirect'], isNull);
-      expect(tun['address'], contains('fdfe:dcba:9876::1/126'));
-      expect(tun['route_exclude_address'], contains('172.27.88.0/30'));
+      // Default mobile strategy is ipv4_only + strict_route=false for instant startup reliability.
+      expect(tun['address'], ['172.27.88.1/30']);
+      expect(tun['strict_route'], isFalse);
+      // Android TUN must never exclude its own subnet/DNS (172.27.88.0/30, 172.27.88.2),
+      // while still excluding non-overlapping private LANs (192.168.0.0/16, 172.16.x.x).
+      final excludes = (tun['route_exclude_address'] as List).cast<String>();
+      expect(excludes, isNot(contains('172.27.88.0/30')));
+      expect(excludes, contains('192.168.0.0/16'));
+      expect(
+        diagnoseMaterializedRoute(cfg, ip: '172.27.88.2').matchedRule,
+        isNot(contains('路由排除')),
+      );
+      expect(
+        diagnoseMaterializedRoute(cfg, ip: '172.16.1.1').matchedRule,
+        contains('路由排除'),
+      );
+      expect(cfg['dns']['strategy'], 'ipv4_only');
+      expect(cfg['route']['default_domain_resolver'], 'remote');
 
       final rules = (cfg['route']['rules'] as List).cast<Map>();
       expect(rules[0]['action'], 'sniff');
@@ -1160,6 +1176,136 @@ void main() {
       expect((await backend.getSnapshot()).hasPendingConfig, isTrue);
 
       await backend.disconnect();
+    },
+  );
+
+  test(
+    'materializeAndroidRuntimeConfig protects TUN DNS & FakeIP from route exclusions, degrades IPv6 when unavailable, and auto-sets default_domain_resolver',
+    () {
+      final raw = <String, dynamic>{
+        'inbounds': [
+          {
+            'type': 'tun',
+            'tag': 'tun-in',
+            'address': ['172.19.0.1/30'],
+            'route_exclude_address': ['172.19.0.0/30', '172.16.0.0/12'],
+            'auto_route': true,
+            'strict_route': true,
+          },
+        ],
+        'dns': {
+          'servers': [
+            {
+              'tag': 'dns-remote',
+              'type': 'https',
+              'server': '1.1.1.1',
+              'detour': 'proxy',
+            },
+            {'tag': 'dns-direct', 'type': 'udp', 'server': '223.5.5.5'},
+            {
+              'tag': 'dns-fakeip',
+              'type': 'fakeip',
+              'inet4_range': '198.18.0.0/15',
+            },
+          ],
+          'final': 'dns-remote',
+          'strategy': 'ipv4_only',
+        },
+        'outbounds': [
+          {
+            'type': 'selector',
+            'tag': 'proxy',
+            'outbounds': ['node-1'],
+            'default': 'node-1',
+          },
+          {'type': 'vless', 'tag': 'node-1', 'server': 'node.example.com'},
+          {'type': 'direct', 'tag': 'direct'},
+        ],
+        'route': {
+          'rules': [
+            {'action': 'sniff'},
+          ],
+          'final': 'proxy',
+        },
+      };
+
+      // 1. Default settings: TUN subnet/DNS & FakeIP are protected from route_exclude_address,
+      //    and route.default_domain_resolver is wired to dns-direct.
+      final defaultMat = materializeAndroidRuntimeConfig(
+        raw,
+        cacheDbPath: '/data/cache.db',
+        clashApiPort: 19999,
+        clashApiSecret: 'sec',
+        mobileSettings: const MobileProxySettings(
+          tun: MobileTunSettings(
+            customExcludeCidrs: ['198.18.0.0/15'],
+          ),
+        ),
+      );
+      final tun1 = (defaultMat.config['inbounds'] as List).single as Map;
+      final excludes1 = (tun1['route_exclude_address'] as List).cast<String>();
+      expect(excludes1, isNot(contains('172.19.0.0/30')));
+      expect(excludes1, isNot(contains('172.16.0.0/12')));
+      expect(excludes1, isNot(contains('198.18.0.0/15')));
+      expect(
+        diagnoseMaterializedRoute(defaultMat.config, ip: '172.19.0.2').matchedRule,
+        isNot(contains('路由排除')),
+      );
+      expect(
+        diagnoseMaterializedRoute(defaultMat.config, ip: '198.18.0.5').matchedRule,
+        isNot(contains('路由排除')),
+      );
+      expect(
+        diagnoseMaterializedRoute(defaultMat.config, ip: '172.16.10.1').matchedRule,
+        contains('路由排除'),
+      );
+      expect(
+        diagnoseMaterializedRoute(defaultMat.config, ip: '192.168.1.1').matchedRule,
+        contains('路由排除'),
+      );
+      expect(defaultMat.config['route']['default_domain_resolver'], 'dns-direct');
+
+      // 2. User selects preferIpv4 on a dual-stack network: TUN gets IPv6, IPv6 DNS is never
+      //    excluded by fc00::/7, and explicit profile dns.strategy='ipv4_only' is preserved.
+      final dualMat = materializeAndroidRuntimeConfig(
+        raw,
+        cacheDbPath: '/data/cache.db',
+        clashApiPort: 19999,
+        clashApiSecret: 'sec',
+        physicalIpv6Available: true,
+        mobileSettings: const MobileProxySettings(
+          tun: MobileTunSettings(ipStrategy: MobileIpStrategy.preferIpv4),
+        ),
+      );
+      final tun2 = (dualMat.config['inbounds'] as List).single as Map;
+      expect(tun2['address'], contains('fdfe:dcba:9876::1/126'));
+      expect(
+        diagnoseMaterializedRoute(
+          dualMat.config,
+          ip: 'fdfe:dcba:9876::2',
+        ).matchedRule,
+        isNot(contains('路由排除')),
+      );
+      expect(
+        (tun2['route_exclude_address'] as List).cast<String>(),
+        contains('fe80::/10'),
+      );
+      expect(dualMat.config['dns']['strategy'], 'ipv4_only');
+
+      // 3. User selects preferIpv6 on an IPv4-only Wi-Fi: automatically degrades to IPv4-only.
+      final degradedMat = materializeAndroidRuntimeConfig(
+        raw,
+        cacheDbPath: '/data/cache.db',
+        clashApiPort: 19999,
+        clashApiSecret: 'sec',
+        physicalIpv6Available: false,
+        mobileSettings: const MobileProxySettings(
+          tun: MobileTunSettings(ipStrategy: MobileIpStrategy.preferIpv6),
+        ),
+      );
+      final tun3 = (degradedMat.config['inbounds'] as List).single as Map;
+      expect(tun3['address'], ['172.19.0.1/30']);
+      expect(degradedMat.config['dns']['strategy'], 'ipv4_only');
     },
   );
 }

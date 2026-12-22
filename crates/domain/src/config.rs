@@ -1986,4 +1986,96 @@ mod tests {
         assert!(!proxied_excludes.iter().any(|e| e == "192.168.1.0/24"));
         assert!(proxied_excludes.iter().any(|e| e == "192.168.239.0/24"));
     }
+
+    #[test]
+    fn tun_materialization_converges_ipv4_dns_sets_bootstrap_resolver_and_avoids_host_tun_subnet_collision() {
+        let cfg = br#"{
+          "dns": {
+            "servers": [
+              {"tag": "dns-remote", "type": "https", "server": "1.1.1.1", "detour": "pick"},
+              {"tag": "dns-direct", "type": "udp", "server": "223.5.5.5"}
+            ],
+            "final": "dns-remote",
+            "strategy": "prefer_ipv4"
+          },
+          "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890}],
+          "outbounds": [
+            {"type": "selector", "tag": "pick", "outbounds": ["n1"], "default": "n1"},
+            {"type": "vless", "tag": "n1", "server": "node.example.com", "server_port": 443, "uuid": "00000000-0000-4000-8000-000000000001"},
+            {"type": "direct", "tag": "direct"}
+          ],
+          "route": {"rules": [{"action": "sniff"}], "final": "pick"}
+        }"#;
+        let analyzed = analyze_config_bytes(cfg, false).unwrap();
+        let mat = materialize_runtime_config(
+            &analyzed,
+            &RuntimeMaterializePlan {
+                rule_local_paths: BTreeMap::new(),
+                cache_db_path: "cache.db".into(),
+                clash_api_port: 19098,
+                clash_api_secret: "secret".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
+                app_routing: Default::default(),
+                local_proxy_port: 3067,
+                enable_tun_ipv6: false,
+                // Simulate Hyper-V / WSL2 vEthernet owning 172.19.0.0/20!
+                tun_route_excludes: vec!["172.19.0.0/20".into(), "192.168.1.0/24".into()],
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&mat.json_text).unwrap();
+        // Synthesized TUN avoids colliding with 172.19.0.0/20.
+        assert_eq!(
+            parsed["inbounds"][0]["address"],
+            serde_json::json!(["172.19.254.1/30"])
+        );
+        // IPv4-only TUN converges dns.strategy from prefer_ipv4 -> ipv4_only.
+        assert_eq!(parsed["dns"]["strategy"], "ipv4_only");
+        // Missing route.default_domain_resolver is wired to direct DNS server.
+        assert_eq!(parsed["route"]["default_domain_resolver"], "dns-direct");
+
+        // When a profile explicitly pins 172.19.0.1/30 and host has 172.19.0.0/20,
+        // the overlapping host supernet must not be added to route_exclude_address.
+        let mut explicit_tun: Value = serde_json::from_slice(cfg).unwrap();
+        explicit_tun["inbounds"] = serde_json::json!([{
+            "type": "tun",
+            "tag": "tun-in",
+            "address": ["172.19.0.1/30"],
+            "auto_route": true,
+            "strict_route": true
+        }]);
+        let analyzed_explicit =
+            analyze_config_bytes(explicit_tun.to_string().as_bytes(), false).unwrap();
+        let mat_explicit = materialize_runtime_config(
+            &analyzed_explicit,
+            &RuntimeMaterializePlan {
+                rule_local_paths: BTreeMap::new(),
+                cache_db_path: "cache.db".into(),
+                clash_api_port: 19098,
+                clash_api_secret: "secret".into(),
+                preferred_node: None,
+                tun_interface_override: None,
+                proxy_mode: ProxyMode::Tun,
+                routing_mode: LocalProxyRoutingMode::Rule,
+                ip_routing: Default::default(),
+                app_routing: Default::default(),
+                local_proxy_port: 3067,
+                enable_tun_ipv6: false,
+                tun_route_excludes: vec!["172.19.0.0/20".into(), "192.168.1.0/24".into()],
+                test_no_tun: false,
+            },
+        )
+        .unwrap();
+        let parsed_explicit: Value = serde_json::from_str(&mat_explicit.json_text).unwrap();
+        let excludes = parsed_explicit["inbounds"][0]["route_exclude_address"]
+            .as_array()
+            .unwrap();
+        assert!(!excludes.iter().any(|e| e == "172.19.0.0/20"));
+        assert!(excludes.iter().any(|e| e == "192.168.1.0/24"));
+    }
 }

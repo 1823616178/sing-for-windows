@@ -38,10 +38,10 @@ enum MobileIpStrategy {
   ipv6Only;
 
   static MobileIpStrategy fromWire(String? value) => switch (value) {
-    'ipv4_only' => ipv4Only,
+    'prefer_ipv4' => preferIpv4,
     'prefer_ipv6' => preferIpv6,
     'ipv6_only' => ipv6Only,
-    _ => preferIpv4,
+    _ => ipv4Only,
   };
 
   String get wire => switch (this) {
@@ -52,7 +52,7 @@ enum MobileIpStrategy {
   };
 
   String get label => switch (this) {
-    ipv4Only => '仅 IPv4',
+    ipv4Only => '仅 IPv4（默认）',
     preferIpv4 => '优先 IPv4',
     preferIpv6 => '优先 IPv6',
     ipv6Only => '仅 IPv6',
@@ -588,8 +588,8 @@ class MobileTunSettings {
   const MobileTunSettings({
     this.stack = MobileTunStack.mixed,
     this.mtu = 0,
-    this.strictRoute = true,
-    this.ipStrategy = MobileIpStrategy.preferIpv4,
+    this.strictRoute = false,
+    this.ipStrategy = MobileIpStrategy.ipv4Only,
     this.allowBypass = false,
     this.excludeLanRoutes = true,
     this.excludeMulticast = true,
@@ -673,7 +673,7 @@ class MobileTunSettings {
     return MobileTunSettings(
       stack: MobileTunStack.fromWire(j['stack'] as String?),
       mtu: rawMtu == 0 ? 0 : rawMtu.clamp(1280, 9000),
-      strictRoute: (j['strict_route'] as bool?) ?? true,
+      strictRoute: (j['strict_route'] as bool?) ?? false,
       ipStrategy: MobileIpStrategy.fromWire(j['ip_strategy'] as String?),
       allowBypass: (j['allow_bypass'] as bool?) ?? false,
       excludeLanRoutes: (j['exclude_lan_routes'] as bool?) ?? true,

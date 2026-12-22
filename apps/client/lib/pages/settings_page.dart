@@ -1309,7 +1309,7 @@ class _MobileTunAdvancedCard extends StatelessWidget {
           ),
           OrbitRowLine(
             title: 'IPv4 / IPv6 策略',
-            subtitle: '仅 IPv4 可避免部分弱 IPv6 环境断流，优先 IPv4 为默认平衡方案',
+            subtitle: '默认仅 IPv4 以避免弱 IPv6 环境断流，双栈网络可按需切换',
             showTopBorder: true,
             trailing: OrbitSegmentedControl<MobileIpStrategy>(
               value: tun.ipStrategy,

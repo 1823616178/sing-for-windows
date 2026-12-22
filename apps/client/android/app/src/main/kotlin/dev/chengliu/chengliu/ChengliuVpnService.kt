@@ -879,6 +879,42 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         }
     }
 
+    private fun probeOutletIpInternal(): Map<String, Any> {
+        if (currentState != STATE_RUNNING) {
+            return mapOf("ok" to false)
+        }
+        val server = synchronized(lock) { commandServer }
+            ?: return mapOf("ok" to false)
+        val client = runCatching { server.newHTTPClient() }.getOrNull()
+            ?: return mapOf("ok" to false)
+        return try {
+            val req = client.newRequest()
+            req.setURL("https://www.cloudflare.com/cdn-cgi/trace")
+            req.setMethod("GET")
+            val resp = req.execute()
+            val text = resp.content?.value.orEmpty()
+            var ip = ""
+            var loc = ""
+            for (line in text.lineSequence()) {
+                val eq = line.indexOf('=')
+                if (eq <= 0) continue
+                val key = line.substring(0, eq).trim()
+                val value = line.substring(eq + 1).trim()
+                if (key == "ip" && value.isNotEmpty()) ip = value
+                if (key == "loc" && value.isNotEmpty()) loc = value.uppercase()
+            }
+            if (ip.isNotEmpty()) {
+                mapOf("ok" to true, "ip" to ip, "countryCode" to loc)
+            } else {
+                mapOf("ok" to false)
+            }
+        } catch (_: Throwable) {
+            mapOf("ok" to false)
+        } finally {
+            runCatching { client.close() }
+        }
+    }
+
     private fun closeAllConnectionsInternal(): Map<String, Any> {
         if (currentState != STATE_RUNNING) {
             return mapOf("ok" to false)
@@ -1277,6 +1313,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 "runtimeVersion" to runtimeVersion(),
                 "vpnPermission" to (VpnService.prepare(context) == null),
                 "notificationPermission" to hasNotificationPermission(context),
+                "physicalIpv6Available" to AndroidLibboxPlatform.hasPhysicalIpv6DefaultRoute(context),
                 "appVersion" to BuildConfig.VERSION_NAME,
                 "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
                 "activeGroup" to currentActiveGroup,
@@ -1400,6 +1437,11 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         fun closeAllConnections(): Map<String, Any> {
             val instance = activeInstance ?: return mapOf("ok" to false)
             return instance.closeAllConnectionsInternal()
+        }
+
+        fun probeOutletIp(): Map<String, Any> {
+            val instance = activeInstance ?: return mapOf("ok" to false)
+            return instance.probeOutletIpInternal()
         }
 
         fun setAppInForeground(foreground: Boolean) {
