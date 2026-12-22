@@ -48,6 +48,7 @@ internal data class SavedVpnLaunch(
     val profileName: String,
     val activeNode: String,
     val allowBypass: Boolean,
+    val excludeSelf: Boolean,
     val wakeLock: Boolean,
     val showNotificationSpeed: Boolean,
     val autoConnectAtBoot: Boolean,
@@ -73,6 +74,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
     private var lastNotificationUpdateMs = 0L
     private var lastConfigPath: String? = null
     private var allowBypassEnabled = false
+    private var excludeSelfEnabled = true
     private var wakeLockEnabled = false
     private var showNotificationSpeedEnabled = true
 
@@ -111,6 +113,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 val profileName = intent.getStringExtra(EXTRA_PROFILE_NAME).orEmpty()
                 val initialNode = intent.getStringExtra(EXTRA_ACTIVE_NODE).orEmpty()
                 val allowBypass = intent.getBooleanExtra(EXTRA_ALLOW_BYPASS, false)
+                val excludeSelf = intent.getBooleanExtra(EXTRA_EXCLUDE_SELF, true)
                 val useWakeLock = intent.getBooleanExtra(EXTRA_WAKE_LOCK, false)
                 val showSpeed = intent.getBooleanExtra(EXTRA_SHOW_NOTIFICATION_SPEED, true)
                 val gen = intent.getLongExtra(EXTRA_LAUNCH_GENERATION, 0L)
@@ -129,6 +132,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                         profileName = profileName,
                         initialNode = initialNode,
                         allowBypass = allowBypass,
+                        excludeSelf = excludeSelf,
                         useWakeLock = useWakeLock,
                         showSpeed = showSpeed,
                         generation = gen,
@@ -159,6 +163,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         profileName: String,
         initialNode: String,
         allowBypass: Boolean,
+        excludeSelf: Boolean,
         useWakeLock: Boolean,
         showSpeed: Boolean,
         generation: Long,
@@ -180,6 +185,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             }
             lastConfigPath = configPath
             allowBypassEnabled = allowBypass
+            excludeSelfEnabled = excludeSelf
             wakeLockEnabled = useWakeLock
             showNotificationSpeedEnabled = showSpeed
             lastDownloadBps = 0L
@@ -224,9 +230,11 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             return
         }
 
+        val effectiveExcludeSelf = excludeSelfEnabled && configUsesUserspaceTunStack(content)
         val runtime = AndroidLibboxPlatform(
             service = this,
             allowBypass = allowBypassEnabled,
+            excludeSelf = effectiveExcludeSelf,
             onUnderlyingNetworkChanged = {
                 executor.execute {
                     val server = synchronized(lock) { commandServer }
@@ -275,6 +283,20 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             appendLog("error", "VPN 启动失败：$message")
             failStart(STATE_START_FAILED, message)
         }
+    }
+
+    private fun configUsesUserspaceTunStack(configJson: String): Boolean {
+        return runCatching {
+            val root = JSONObject(configJson)
+            val inbounds = root.optJSONArray("inbounds") ?: return@runCatching false
+            for (i in 0 until inbounds.length()) {
+                val inbound = inbounds.optJSONObject(i) ?: continue
+                if (inbound.optString("type").equals("tun", ignoreCase = true)) {
+                    return@runCatching inbound.optString("stack").equals("gvisor", ignoreCase = true)
+                }
+            }
+            false
+        }.getOrDefault(false)
     }
 
     private fun startTelemetryClient() {
@@ -987,6 +1009,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         const val EXTRA_PROFILE_NAME = "profile_name"
         const val EXTRA_ACTIVE_NODE = "active_node"
         const val EXTRA_ALLOW_BYPASS = "allow_bypass"
+        const val EXTRA_EXCLUDE_SELF = "exclude_self"
         const val EXTRA_WAKE_LOCK = "wake_lock"
         const val EXTRA_SHOW_NOTIFICATION_SPEED = "show_notification_speed"
         const val EXTRA_LAUNCH_GENERATION = "launch_generation"
@@ -1239,6 +1262,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                     profileName = json.optString("profileName"),
                     activeNode = json.optString("activeNode"),
                     allowBypass = json.optBoolean("allowBypass", false),
+                    excludeSelf = json.optBoolean("excludeSelf", true),
                     wakeLock = json.optBoolean("wakeLock", false),
                     showNotificationSpeed = json.optBoolean("showNotificationSpeed", true),
                     autoConnectAtBoot = json.optBoolean("autoConnectAtBoot", false),
@@ -1255,6 +1279,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                         put("profileName", launch.profileName)
                         put("activeNode", launch.activeNode)
                         put("allowBypass", launch.allowBypass)
+                        put("excludeSelf", launch.excludeSelf)
                         put("wakeLock", launch.wakeLock)
                         put("showNotificationSpeed", launch.showNotificationSpeed)
                         put("autoConnectAtBoot", launch.autoConnectAtBoot)
@@ -1276,6 +1301,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 profileName = existing?.profileName.orEmpty(),
                 activeNode = existing?.activeNode.orEmpty(),
                 allowBypass = existing?.allowBypass ?: false,
+                excludeSelf = existing?.excludeSelf ?: true,
                 wakeLock = existing?.wakeLock ?: false,
                 showNotificationSpeed = existing?.showNotificationSpeed ?: true,
                 autoConnectAtBoot = autoConnectAtBoot,
@@ -1292,6 +1318,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 profileName = launch.profileName,
                 activeNode = launch.activeNode,
                 allowBypass = launch.allowBypass,
+                excludeSelf = launch.excludeSelf,
                 wakeLock = launch.wakeLock,
                 showNotificationSpeed = launch.showNotificationSpeed,
                 autoConnectAtBoot = launch.autoConnectAtBoot,
@@ -1339,6 +1366,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             profileName: String? = null,
             activeNode: String? = null,
             allowBypass: Boolean = false,
+            excludeSelf: Boolean = true,
             wakeLock: Boolean = false,
             showNotificationSpeed: Boolean = true,
             autoConnectAtBoot: Boolean? = null,
@@ -1353,6 +1381,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                         profileName = profileName.orEmpty(),
                         activeNode = activeNode.orEmpty(),
                         allowBypass = allowBypass,
+                        excludeSelf = excludeSelf,
                         wakeLock = wakeLock,
                         showNotificationSpeed = showNotificationSpeed,
                         autoConnectAtBoot = autoConnectAtBoot ?: existing?.autoConnectAtBoot ?: false,
@@ -1368,6 +1397,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 .putExtra(EXTRA_PROFILE_NAME, profileName.orEmpty())
                 .putExtra(EXTRA_ACTIVE_NODE, activeNode.orEmpty())
                 .putExtra(EXTRA_ALLOW_BYPASS, allowBypass)
+                .putExtra(EXTRA_EXCLUDE_SELF, excludeSelf)
                 .putExtra(EXTRA_WAKE_LOCK, wakeLock)
                 .putExtra(EXTRA_SHOW_NOTIFICATION_SPEED, showNotificationSpeed)
                 .putExtra(EXTRA_LAUNCH_GENERATION, gen)

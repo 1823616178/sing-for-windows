@@ -1240,6 +1240,9 @@ class MobileClientBackend extends RustClientBackend {
         !status.physicalIpv6Available) {
       _pushLog(LogLevel.info, '当前物理网络未检测到可用 IPv6 默认路由，TUN 已自动降级为仅 IPv4 模式');
     }
+    if (materialized.effectiveTunStack != mobilePrefs.tun.stack.wire) {
+      _pushLog(LogLevel.info, '分应用白名单模式下已自动使用 gVisor 协议栈以保障 TCP 正常握手');
+    }
     final runtimeConfigFile = File(
       p.join(_runtimeDirectory.path, 'active-config.json'),
     );
@@ -1253,7 +1256,7 @@ class MobileClientBackend extends RustClientBackend {
     _emitSnapshotEvent();
     _pushLog(
       LogLevel.info,
-      '正在启动配置「${record.summary.name}」(v${record.summary.revision} · ${routingMode.label})…',
+      '正在启动配置「${record.summary.name}」(v${record.summary.revision} · ${routingMode.label} · ${materialized.effectiveTunStack})…',
     );
 
     await vpnBridge.start(
@@ -1261,6 +1264,7 @@ class MobileClientBackend extends RustClientBackend {
       profileName: record.summary.name,
       activeNode: materialized.effectiveDefaultNode,
       allowBypass: mobilePrefs.tun.allowBypass,
+      excludeSelf: materialized.effectiveTunStack == MobileTunStack.gvisor.wire,
       wakeLock: mobilePrefs.system.wakeLock,
       showNotificationSpeed: mobilePrefs.system.showNotificationSpeed,
       autoConnectAtBoot: mobilePrefs.system.autoConnectAtBoot,
@@ -1752,7 +1756,7 @@ class MobileClientBackend extends RustClientBackend {
       'address': ['172.19.0.1/30'],
       'auto_route': true,
       'strict_route': false,
-      'stack': 'mixed',
+      'stack': 'gvisor',
     });
     config['inbounds'] = inbounds;
     return true;

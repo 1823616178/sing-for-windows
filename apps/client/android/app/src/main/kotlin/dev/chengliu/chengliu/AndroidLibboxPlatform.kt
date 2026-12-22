@@ -62,6 +62,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class AndroidLibboxPlatform(
     private val service: ChengliuVpnService,
     private val allowBypass: Boolean = false,
+    private val excludeSelf: Boolean = true,
     private val onUnderlyingNetworkChanged: (() -> Unit)? = null,
 ) : PlatformInterface {
     private data class TrackedNetwork(
@@ -199,8 +200,10 @@ internal class AndroidLibboxPlatform(
                 .filter { it.isNotBlank() }
                 .distinct()
             // Android VpnService.Builder forbids mixing allowed and disallowed packages.
-            // Always keep Chengliu's own package outside tun0 to prevent self-routing loops
-            // during tunnel startup and portal/update requests.
+            // With gVisor (default), keep Chengliu outside tun0 to prevent self-routing loops.
+            // With Mixed/System stack, sing-tun's kernel TCP forwarder listens inside our UID
+            // without SO_BINDTODEVICE on Android, so our UID must remain inside tun0's ip rule
+            // table (while upstream dials still bypass tun0 via service.protect(fd)).
             if (includePackages.isNotEmpty()) {
                 includePackages.forEach { packageName ->
                     try {
@@ -210,7 +213,11 @@ internal class AndroidLibboxPlatform(
                     }
                 }
             } else {
-                val disallowed = (excludePackages + service.packageName).distinct()
+                val disallowed = if (excludeSelf) {
+                    (excludePackages + service.packageName).distinct()
+                } else {
+                    excludePackages.filter { it != service.packageName }
+                }
                 disallowed.forEach { packageName ->
                     try {
                         builder.addDisallowedApplication(packageName)

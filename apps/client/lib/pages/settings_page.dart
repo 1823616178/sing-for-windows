@@ -1287,7 +1287,7 @@ class _MobileTunAdvancedCard extends StatelessWidget {
         children: [
           OrbitRowLine(
             title: 'TUN 协议栈',
-            subtitle: 'Mixed 兼顾兼容性与吞吐；部分旧系统或弱网可切换 gVisor / System',
+            subtitle: '默认使用 gVisor 用户态协议栈（兼容 Android 14–17 及分应用白名单）；如需调试可切换 Mixed / System',
             trailing: OrbitSegmentedControl<MobileTunStack>(
               value: tun.stack,
               onChanged: (stack) => controller.updateMobileSettings(
@@ -1295,11 +1295,11 @@ class _MobileTunAdvancedCard extends StatelessWidget {
                 toastLabel: 'TUN 协议栈',
               ),
               options: const [
-                OrbitSegmentOption(value: MobileTunStack.mixed, label: 'Mixed'),
                 OrbitSegmentOption(
                   value: MobileTunStack.gvisor,
                   label: 'gVisor',
                 ),
+                OrbitSegmentOption(value: MobileTunStack.mixed, label: 'Mixed'),
                 OrbitSegmentOption(
                   value: MobileTunStack.system,
                   label: 'System',

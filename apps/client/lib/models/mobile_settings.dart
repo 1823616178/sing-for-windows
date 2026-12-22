@@ -12,22 +12,22 @@ const List<String> defaultHttpProxyBypassDomains = <String>[
 ];
 
 enum MobileTunStack {
-  mixed,
   gvisor,
+  mixed,
   system;
 
   static MobileTunStack fromWire(String? value) => switch (value) {
-    'gvisor' => gvisor,
+    'mixed' => mixed,
     'system' => system,
-    _ => mixed,
+    _ => gvisor,
   };
 
   String get wire => name;
 
   String get label => switch (this) {
-    mixed => 'Mixed（默认）',
-    gvisor => 'gVisor（兼容佳）',
-    system => 'System（性能高）',
+    gvisor => 'gVisor（推荐）',
+    mixed => 'Mixed（兼容）',
+    system => 'System（高性能）',
   };
 }
 
@@ -585,8 +585,10 @@ MobilePresetRuleDefinition? findMobilePresetRule(String id) {
 }
 
 class MobileTunSettings {
+  static const int currentSchemaVersion = 2;
+
   const MobileTunSettings({
-    this.stack = MobileTunStack.mixed,
+    this.stack = MobileTunStack.gvisor,
     this.mtu = 0,
     this.strictRoute = false,
     this.ipStrategy = MobileIpStrategy.ipv4Only,
@@ -651,6 +653,7 @@ class MobileTunSettings {
   );
 
   Map<String, dynamic> toJson() => {
+    'schema_version': currentSchemaVersion,
     'stack': stack.wire,
     'mtu': mtu,
     'strict_route': strictRoute,
@@ -668,10 +671,21 @@ class MobileTunSettings {
   };
 
   factory MobileTunSettings.fromJson(Map<String, dynamic> j) {
+    final schemaVersion = (j['schema_version'] as num?)?.toInt() ?? 1;
+    final rawStack = j['stack'] as String?;
+    // v1 (<= 1.0.6) defaulted to `mixed`, which breaks TCP on Android 14-17
+    // when self-exclusion or per-app routing prevents kernel SYN-ACK from
+    // looping back into tun0. Upgrade legacy `mixed`/missing configs to gVisor
+    // automatically while preserving explicit v2 user selections.
+    final resolvedStack =
+        schemaVersion < currentSchemaVersion &&
+            (rawStack == null || rawStack == 'mixed')
+        ? MobileTunStack.gvisor
+        : MobileTunStack.fromWire(rawStack);
     final rawMtu = (j['mtu'] as num?)?.toInt() ?? 0;
     final rawPort = (j['lan_share_port'] as num?)?.toInt();
     return MobileTunSettings(
-      stack: MobileTunStack.fromWire(j['stack'] as String?),
+      stack: resolvedStack,
       mtu: rawMtu == 0 ? 0 : rawMtu.clamp(1280, 9000),
       strictRoute: (j['strict_route'] as bool?) ?? false,
       ipStrategy: MobileIpStrategy.fromWire(j['ip_strategy'] as String?),

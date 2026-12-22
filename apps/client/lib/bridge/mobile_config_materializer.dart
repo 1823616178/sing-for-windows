@@ -50,6 +50,7 @@ class MobileMaterializedConfig {
     required this.strippedFields,
     required this.selectorTag,
     required this.effectiveDefaultNode,
+    this.effectiveTunStack = 'gvisor',
     this.localMixedPort,
   });
 
@@ -58,6 +59,7 @@ class MobileMaterializedConfig {
   final List<String> strippedFields;
   final String? selectorTag;
   final String? effectiveDefaultNode;
+  final String effectiveTunStack;
   final int? localMixedPort;
 }
 
@@ -110,6 +112,19 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
   final strippedFields = <String>[];
   final tunSettings = mobileSettings.tun;
   final perApp = mobileSettings.perApp;
+  // Per-App Whitelist (include_package) excludes Chengliu's own UID from tun0,
+  // which prevents sing-tun's kernel System/Mixed TCP forwarder from routing
+  // SYN-ACK back into tun0. Force gVisor whenever include_package is active.
+  final hasIncludePerApp =
+      perApp.mode == PerAppMode.include &&
+      perApp.packages.any((p) => p.isNotEmpty && p != chengliuAndroidPackageId);
+  final effectiveStack =
+      hasIncludePerApp && tunSettings.stack != MobileTunStack.gvisor
+      ? MobileTunStack.gvisor
+      : tunSettings.stack;
+  if (effectiveStack != tunSettings.stack) {
+    strippedFields.add('inbounds[0].stack(gvisor-for-include-package)');
+  }
   final effectiveEnableIpv6 = switch (tunSettings.ipStrategy) {
     MobileIpStrategy.ipv4Only => false,
     MobileIpStrategy.ipv6Only => true,
@@ -162,6 +177,7 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
       index: i,
       tunSettings: tunSettings,
       perApp: perApp,
+      effectiveStack: effectiveStack,
       effectiveEnableIpv6: effectiveEnableIpv6,
       proxyIpCidrs: proxyIpCidrs,
       fakeIpCidrs: fakeIpCidrs,
@@ -179,13 +195,14 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
           : ['172.19.0.1/30'],
       'auto_route': true,
       'strict_route': tunSettings.strictRoute && !tunSettings.enableLanShare,
-      'stack': tunSettings.stack.wire,
+      'stack': effectiveStack.wire,
     };
     _applyMobileTunOptions(
       tun,
       index: 0,
       tunSettings: tunSettings,
       perApp: perApp,
+      effectiveStack: effectiveStack,
       effectiveEnableIpv6: effectiveEnableIpv6,
       proxyIpCidrs: proxyIpCidrs,
       fakeIpCidrs: fakeIpCidrs,
@@ -344,6 +361,7 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
     strippedFields: strippedFields,
     selectorTag: selectorTag,
     effectiveDefaultNode: effectiveDefault,
+    effectiveTunStack: effectiveStack.wire,
     localMixedPort: localMixedPort,
   );
 }
@@ -353,12 +371,13 @@ void _applyMobileTunOptions(
   required int index,
   required MobileTunSettings tunSettings,
   required PerAppSettings perApp,
+  required MobileTunStack effectiveStack,
   required bool effectiveEnableIpv6,
   required List<String> proxyIpCidrs,
   required List<String> fakeIpCidrs,
   required List<String> strippedFields,
 }) {
-  tun['stack'] = tunSettings.stack.wire;
+  tun['stack'] = effectiveStack.wire;
   if (tunSettings.mtu >= 1280 && tunSettings.mtu <= 9000) {
     tun['mtu'] = tunSettings.mtu;
   }

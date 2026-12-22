@@ -748,7 +748,7 @@ void main() {
         enabledPresets: const ['ai_proxy', 'ad_block'],
         presetActions: const {'ad_block': MobileRuleAction.block},
         tun: const MobileTunSettings(
-          stack: MobileTunStack.gvisor,
+          stack: MobileTunStack.system,
           mtu: 1400,
           strictRoute: true,
           ipStrategy: MobileIpStrategy.ipv4Only,
@@ -1308,6 +1308,178 @@ void main() {
       expect(degradedMat.config['dns']['strategy'], 'ipv4_only');
     },
   );
+
+  test(
+    'MobileTunSettings defaults to gVisor and migrates legacy v1 mixed configs while preserving explicit v2 choices',
+    () {
+      const defaults = MobileTunSettings();
+      expect(defaults.stack, MobileTunStack.gvisor);
+      expect(defaults.strictRoute, isFalse);
+      expect(defaults.ipStrategy, MobileIpStrategy.ipv4Only);
+
+      // Legacy v1 config (missing schema_version) with old `mixed` default upgrades to gVisor.
+      expect(
+        MobileTunSettings.fromJson(const {'stack': 'mixed'}).stack,
+        MobileTunStack.gvisor,
+      );
+      expect(
+        MobileTunSettings.fromJson(const <String, dynamic>{}).stack,
+        MobileTunStack.gvisor,
+      );
+      // Explicit non-default legacy choice (`system`) is preserved.
+      expect(
+        MobileTunSettings.fromJson(const {'stack': 'system'}).stack,
+        MobileTunStack.system,
+      );
+      // Explicit v2 user selection of `mixed` is preserved on round-trip.
+      const explicitMixed = MobileTunSettings(stack: MobileTunStack.mixed);
+      final encoded = explicitMixed.toJson();
+      expect(encoded['schema_version'], MobileTunSettings.currentSchemaVersion);
+      expect(MobileTunSettings.fromJson(encoded).stack, MobileTunStack.mixed);
+    },
+  );
+
+  test(
+    'materializeAndroidRuntimeConfig forces gVisor under Per-App Whitelist and preserves Mixed/System otherwise',
+    () {
+      final raw = <String, dynamic>{
+        'inbounds': [
+          {'type': 'tun', 'tag': 'tun-in', 'address': ['172.19.0.1/30']},
+        ],
+        'outbounds': [
+          {
+            'type': 'selector',
+            'tag': 'proxy',
+            'outbounds': ['node-1'],
+            'default': 'node-1',
+          },
+          {'type': 'vless', 'tag': 'node-1', 'server': 'node.example.com'},
+          {'type': 'direct', 'tag': 'direct'},
+        ],
+        'route': {'final': 'proxy'},
+      };
+
+      for (final requested in [MobileTunStack.mixed, MobileTunStack.system]) {
+        final whitelistMat = materializeAndroidRuntimeConfig(
+          raw,
+          cacheDbPath: '/data/cache.db',
+          clashApiPort: 19999,
+          clashApiSecret: 'sec',
+          mobileSettings: MobileProxySettings(
+            perApp: const PerAppSettings(
+              mode: PerAppMode.include,
+              packages: ['com.android.chrome'],
+            ),
+            tun: MobileTunSettings(stack: requested),
+          ),
+        );
+        final tun = (whitelistMat.config['inbounds'] as List).single as Map;
+        expect(whitelistMat.effectiveTunStack, 'gvisor');
+        expect(tun['stack'], 'gvisor');
+      }
+
+      final blacklistMixed = materializeAndroidRuntimeConfig(
+        raw,
+        cacheDbPath: '/data/cache.db',
+        clashApiPort: 19999,
+        clashApiSecret: 'sec',
+        mobileSettings: const MobileProxySettings(
+          perApp: PerAppSettings(
+            mode: PerAppMode.exclude,
+            packages: ['com.tencent.mm'],
+          ),
+          tun: MobileTunSettings(stack: MobileTunStack.mixed),
+        ),
+      );
+      final tun = (blacklistMixed.config['inbounds'] as List).single as Map;
+      expect(blacklistMixed.effectiveTunStack, 'mixed');
+      expect(tun['stack'], 'mixed');
+    },
+  );
+
+  test(
+    'MobileClientBackend sets excludeSelf=true for gVisor and excludeSelf=false for Mixed/System stacks',
+    () async {
+      final storage = await Directory.systemTemp.createTemp('chengliu-stack-');
+      addTearDown(() => storage.delete(recursive: true));
+      final bridge = _FakeAndroidVpnBridge();
+      final backend = MobileClientBackend(
+        platformLabel: 'Android',
+        vpnBridge: bridge,
+        storageDirectory: storage,
+      );
+      await backend.initApp();
+
+      final fixture = p.normalize(
+        p.join(
+          Directory.current.path,
+          '..',
+          '..',
+          'tests',
+          'fixtures',
+          'valid_minimal.json',
+        ),
+      );
+      final preview = await backend.previewImportFile(fixture);
+      final staged = await backend.stageRules(
+        preview.previewId,
+        consentRawSha256: preview.rawSha256,
+        consentHttpRules: true,
+      );
+      final saved = await backend.commitProfile(
+        staged.stagedId,
+        profileName: '协议栈自排除测试',
+        activate: true,
+      );
+
+      // 1. Default stack is gVisor -> excludeSelf=true.
+      await backend.connect(saved.id, saved.revision);
+      expect(bridge.lastExcludeSelf, isTrue);
+      var runtimeMap =
+          jsonDecode(await File(bridge.lastStartedConfigPath!).readAsString())
+              as Map<String, dynamic>;
+      expect((runtimeMap['inbounds'] as List).first['stack'], 'gvisor');
+      await backend.disconnect();
+
+      // 2. Explicit Mixed stack without Per-App Whitelist -> excludeSelf=false.
+      final prefs = (await backend.getSnapshot()).preferences;
+      await backend.updatePreferences(
+        prefs.copyWith(
+          mobile: prefs.mobile.copyWith(
+            tun: prefs.mobile.tun.copyWith(stack: MobileTunStack.mixed),
+          ),
+        ),
+      );
+      await backend.connect(saved.id, saved.revision);
+      expect(bridge.lastExcludeSelf, isFalse);
+      runtimeMap =
+          jsonDecode(await File(bridge.lastStartedConfigPath!).readAsString())
+              as Map<String, dynamic>;
+      expect((runtimeMap['inbounds'] as List).first['stack'], 'mixed');
+      await backend.disconnect();
+
+      // 3. Explicit Mixed stack WITH Per-App Whitelist -> forced gVisor & excludeSelf=true.
+      final prefs2 = (await backend.getSnapshot()).preferences;
+      await backend.updatePreferences(
+        prefs2.copyWith(
+          mobile: prefs2.mobile.copyWith(
+            perApp: const PerAppSettings(
+              mode: PerAppMode.include,
+              packages: ['com.android.chrome'],
+            ),
+            tun: prefs2.mobile.tun.copyWith(stack: MobileTunStack.mixed),
+          ),
+        ),
+      );
+      await backend.connect(saved.id, saved.revision);
+      expect(bridge.lastExcludeSelf, isTrue);
+      runtimeMap =
+          jsonDecode(await File(bridge.lastStartedConfigPath!).readAsString())
+              as Map<String, dynamic>;
+      expect((runtimeMap['inbounds'] as List).first['stack'], 'gvisor');
+      await backend.disconnect();
+    },
+  );
 }
 
 class _FakeAndroidVpnBridge extends AndroidVpnBridge {
@@ -1322,6 +1494,7 @@ class _FakeAndroidVpnBridge extends AndroidVpnBridge {
   int requestCount = 0;
   bool denyNextPermission = false;
   String? lastStartedConfigPath;
+  bool? lastExcludeSelf;
   String? lastSelectedGroup;
   String? lastSelectedNode;
   String? lastInstalledApk;
@@ -1391,12 +1564,14 @@ class _FakeAndroidVpnBridge extends AndroidVpnBridge {
     String? profileName,
     String? activeNode,
     bool allowBypass = false,
+    bool excludeSelf = true,
     bool wakeLock = false,
     bool showNotificationSpeed = true,
     bool autoConnectAtBoot = false,
     List<String> allowedAutomationPackages = const [],
   }) async {
     lastStartedConfigPath = configPath;
+    lastExcludeSelf = excludeSelf;
     _status = _buildStatus(
       state: 'running',
       message: '代理服务运行中',

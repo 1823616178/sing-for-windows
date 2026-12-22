@@ -50,6 +50,7 @@ class MainActivity : FlutterActivity() {
                     val profileName = call.argument<String>("profileName")
                     val activeNode = call.argument<String>("activeNode")
                     val allowBypass = call.argument<Boolean>("allowBypass") ?: false
+                    val excludeSelf = call.argument<Boolean>("excludeSelf") ?: true
                     val wakeLock = call.argument<Boolean>("wakeLock") ?: false
                     val showNotificationSpeed =
                         call.argument<Boolean>("showNotificationSpeed") ?: true
@@ -65,6 +66,7 @@ class MainActivity : FlutterActivity() {
                             profileName = profileName,
                             activeNode = activeNode,
                             allowBypass = allowBypass,
+                            excludeSelf = excludeSelf,
                             wakeLock = wakeLock,
                             showNotificationSpeed = showNotificationSpeed,
                             autoConnectAtBoot = autoConnectAtBoot,
