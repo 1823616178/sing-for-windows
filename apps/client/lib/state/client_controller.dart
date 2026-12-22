@@ -174,6 +174,7 @@ class ClientController extends StateNotifier<ClientUiState> {
   Timer? _toastTimer;
   Timer? _reconnect;
   Timer? _cooldown;
+  DateTime? _lastUpdateCheckAt;
   Future<void> Function(ProfileSummary)? onTunReconnect;
   bool _checkingRecovery = false;
   bool _exiting = false;
@@ -547,6 +548,7 @@ class ClientController extends StateNotifier<ClientUiState> {
       final prefs = state.snapshot.preferences;
       final local = mode == ProxyMode.localProxy;
       if (prefs.ipRouting != live.preferences.ipRouting ||
+          prefs.appRouting != live.preferences.appRouting ||
           (local &&
               (prefs.localProxyPort != live.preferences.localProxyPort ||
                   prefs.bypassLocalAddresses !=
@@ -555,6 +557,8 @@ class ClientController extends StateNotifier<ClientUiState> {
       }
       if ((live.activeIpRouting != null &&
               live.activeIpRouting != prefs.ipRouting) ||
+          (live.activeAppRouting != null &&
+              live.activeAppRouting != prefs.appRouting) ||
           (local &&
               (live.effectiveLocalProxyPort != prefs.localProxyPort ||
                   live.activeBypassLocalAddresses != null &&
@@ -563,6 +567,7 @@ class ClientController extends StateNotifier<ClientUiState> {
         final saved = await _savePreferences(
           prefs.copyWith(
             ipRouting: live.activeIpRouting,
+            appRouting: live.activeAppRouting,
             localProxyPort: local ? live.effectiveLocalProxyPort : null,
             bypassLocalAddresses: local
                 ? live.activeBypassLocalAddresses
@@ -622,6 +627,8 @@ class ClientController extends StateNotifier<ClientUiState> {
           (state.snapshot.savedProfile?.revision != target.revision ||
               state.snapshot.preferences.ipRouting !=
                   before.preferences.ipRouting ||
+              state.snapshot.preferences.appRouting !=
+                  before.preferences.appRouting ||
               state.snapshot.preferences.localProxyPort !=
                   before.preferences.localProxyPort ||
               state.snapshot.preferences.bypassLocalAddresses !=
@@ -840,13 +847,37 @@ class ClientController extends StateNotifier<ClientUiState> {
       state = state.copyWith(snapshot: snap, initialized: true);
       _listenEvents();
       if (snap.preferences.autoCheckUpdates &&
-          (snap.capabilities.canInstallCore || Platform.isAndroid)) {
+          _supportsAppUpdateCheck(snap.capabilities)) {
         unawaited(checkAppUpdate(silent: true));
       }
     } catch (e) {
       state = state.copyWith(initialized: true);
       showToast(e.toString());
     }
+  }
+
+  bool _supportsAppUpdateCheck(PlatformCapabilities caps) =>
+      caps.canInstallCore || caps.supportsTun || Platform.isAndroid;
+
+  void onAppBackgrounded() {
+    if (_stopping || !state.initialized) return;
+    unawaited(_backend.setAppForeground(false));
+  }
+
+  void onAppResumed() {
+    if (_stopping || !state.initialized) return;
+    unawaited(_backend.setAppForeground(true));
+    final snap = state.snapshot;
+    if (!snap.preferences.autoCheckUpdates ||
+        !_supportsAppUpdateCheck(snap.capabilities)) {
+      return;
+    }
+    final last = _lastUpdateCheckAt;
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(minutes: 5)) {
+      return;
+    }
+    unawaited(checkAppUpdate(silent: true));
   }
 
   // Commands and stream events can complete in either order.
@@ -951,6 +982,15 @@ class ClientController extends StateNotifier<ClientUiState> {
             final dl = (event['download_bps'] as num?)?.toInt();
             final ul = (event['upload_bps'] as num?)?.toInt();
             if (dl == null || ul == null || dl < 0 || ul < 0) return;
+            final dlTotal = (event['downlink_total'] as num?)?.toInt();
+            final ulTotal = (event['uplink_total'] as num?)?.toInt();
+            final proxyDlTotal = (event['proxy_downlink_total'] as num?)
+                ?.toInt();
+            final proxyUlTotal = (event['proxy_uplink_total'] as num?)?.toInt();
+            final connsIn = (event['connections_in'] as num?)?.toInt();
+            final connsOut = (event['connections_out'] as num?)?.toInt();
+            final memBytes = (event['memory_bytes'] as num?)?.toInt();
+            final goroutines = (event['goroutines'] as num?)?.toInt();
             final elapsed =
                 (event['elapsed_secs'] as num?)?.toInt() ??
                 state.snapshot.elapsedSecs;
@@ -997,6 +1037,14 @@ class ClientController extends StateNotifier<ClientUiState> {
                 seq: seq,
                 downloadBps: dl,
                 uploadBps: ul,
+                downlinkTotal: dlTotal,
+                uplinkTotal: ulTotal,
+                proxyDownlinkTotal: proxyDlTotal,
+                proxyUplinkTotal: proxyUlTotal,
+                connectionsIn: connsIn,
+                connectionsOut: connsOut,
+                memoryBytes: memBytes,
+                goroutines: goroutines,
                 elapsedSecs: elapsed,
                 trafficHistory: trimmed,
               ),
@@ -1114,6 +1162,8 @@ class ClientController extends StateNotifier<ClientUiState> {
     final configChanged =
         prefs.autoApplyConfig != previous.autoApplyConfig ||
         prefs.ipRouting != previous.ipRouting ||
+        prefs.appRouting != previous.appRouting ||
+        prefs.mobile.requiresTunnelRestart(previous.mobile) ||
         prefs.localProxyPort != previous.localProxyPort ||
         prefs.bypassLocalAddresses != previous.bypassLocalAddresses;
     if (configChanged) _configTimer?.cancel();
@@ -1295,10 +1345,14 @@ class ClientController extends StateNotifier<ClientUiState> {
     try {
       final snap = await _backend.setRoutingMode(mode);
       _acceptSnapshot(snap);
+      final isMobileTun =
+          !snap.capabilities.supportsLocalProxy && snap.capabilities.supportsTun;
       showToast(
         snap.phase == ConnectionPhase.connected
-            ? '本地代理已切换为${mode.label}'
-            : '已保存${mode.label}，下次以本地代理启动时生效',
+            ? (isMobileTun ? '已实时切换为${mode.label}' : '本地代理已切换为${mode.label}')
+            : (isMobileTun
+                  ? '已保存${mode.label}，下次连接时生效'
+                  : '已保存${mode.label}，下次以本地代理启动时生效'),
       );
     } catch (e) {
       try {
@@ -1347,6 +1401,169 @@ class ClientController extends StateNotifier<ClientUiState> {
     showToast(pending ? 'IP 分流已保存，$configApplyNotice' : 'IP 分流已保存');
     return true;
   }
+
+  Future<bool> setAppRouting(AppRouting routing) async {
+    final prefs = state.snapshot.preferences;
+    if (routing == prefs.appRouting) return true;
+    if (!await _savePreferences(prefs.copyWith(appRouting: routing))) {
+      return false;
+    }
+    final pending = state.snapshot.hasPendingConfig;
+    showToast(pending ? '软件分流已保存，$configApplyNotice' : '软件分流已保存');
+    return true;
+  }
+
+  Future<List<WindowsAppEntry>> listWindowsApps() =>
+      _backend.listWindowsApps();
+
+  Future<bool> updateMobileSettings(
+    MobileProxySettings mobile, {
+    String? toastLabel,
+  }) async {
+    final prefs = state.snapshot.preferences;
+    if (mobile == prefs.mobile) return true;
+    final needsReconnect = prefs.mobile.requiresTunnelRestart(mobile);
+    if (!await _savePreferences(prefs.copyWith(mobile: mobile))) {
+      return false;
+    }
+    if (mobile.system.excludeFromRecents !=
+        prefs.mobile.system.excludeFromRecents) {
+      unawaited(_backend.setExcludeFromRecents(mobile.system.excludeFromRecents));
+    }
+    final label = toastLabel ?? '移动端设置';
+    final pending = needsReconnect && state.snapshot.hasPendingConfig;
+    showToast(pending ? '$label已保存，$configApplyNotice' : '$label已保存');
+    return true;
+  }
+
+  Future<bool> addDomainToLocalWhitelist(String rawDomain) async {
+    final domain = normalizeDomainEntry(rawDomain);
+    if (domain == null) {
+      showToast('域名格式无效：$rawDomain');
+      return false;
+    }
+    final mobile = state.snapshot.preferences.mobile;
+    if (mobile.localWhitelistDomains.contains(domain)) {
+      showToast('「$domain」已在本地直连白名单中');
+      return true;
+    }
+    return updateMobileSettings(
+      mobile.copyWith(
+        localWhitelistDomains: [...mobile.localWhitelistDomains, domain],
+      ),
+      toastLabel: '直连白名单（$domain）',
+    );
+  }
+
+  Future<bool> addIpToLocalWhitelist(String rawIp) async {
+    final cidr = normalizeIpCidr(rawIp);
+    if (cidr == null) {
+      showToast('IP 或网段无效：$rawIp');
+      return false;
+    }
+    final mobile = state.snapshot.preferences.mobile;
+    if (mobile.localWhitelistIps.contains(cidr)) {
+      showToast('「$cidr」已在本地直连白名单中');
+      return true;
+    }
+    return updateMobileSettings(
+      mobile.copyWith(localWhitelistIps: [...mobile.localWhitelistIps, cidr]),
+      toastLabel: '直连白名单（$cidr）',
+    );
+  }
+
+  Future<bool> addPackageToCustomRule(
+    String packageName,
+    MobileRuleAction action, {
+    String? appName,
+    String? outboundTag,
+  }) async {
+    final pkg = packageName.trim();
+    if (pkg.isEmpty) return false;
+    final mobile = state.snapshot.preferences.mobile;
+    final label = (appName != null && appName.isNotEmpty) ? appName : pkg;
+    final rule = MobileCustomRule(
+      id: 'app-${DateTime.now().millisecondsSinceEpoch}',
+      name: '$label · ${action.label}',
+      enabled: true,
+      action: action,
+      outboundTag: outboundTag,
+      packages: [pkg],
+    );
+    return updateMobileSettings(
+      mobile.copyWith(customRules: [rule, ...mobile.customRules]),
+      toastLabel: '应用分流规则（$label → ${rule.actionLabel}）',
+    );
+  }
+
+  Future<void> resetNetworkConnections() async {
+    final ok = await _backend.resetNetworkConnections();
+    showToast(ok ? '已重置网络并清理活跃连接' : '重置网络失败，请确认已连接');
+  }
+
+  Future<OutletIpInfo?> refreshOutletIp({bool silent = false}) async {
+    final info = await _backend.refreshOutletIp();
+    final snap = await _backend.getSnapshot();
+    _acceptSnapshot(snap);
+    if (!silent) {
+      showToast(
+        info != null ? '当前出口：${info.displayLabel}' : '未能获取出口 IP，请检查网络',
+      );
+    }
+    return info;
+  }
+
+  Stream<List<LiveConnection>> watchLiveConnections() =>
+      _backend.watchLiveConnections();
+
+  Future<List<LiveConnection>> getLiveConnections() =>
+      _backend.getLiveConnections();
+
+  Future<bool> closeLiveConnection(String id) =>
+      _backend.closeLiveConnection(id);
+
+  Future<bool> closeAllLiveConnections() async {
+    final ok = await _backend.closeAllLiveConnections();
+    if (ok) showToast('已断开全部活跃连接');
+    return ok;
+  }
+
+  Future<InstalledAppsResult> listInstalledApps() =>
+      _backend.listInstalledApps();
+
+  Future<AppIconBytes?> getAppIcon(String packageName) =>
+      _backend.getAppIcon(packageName);
+
+  Future<RouteDiagnosisResult> diagnoseRoute({
+    String? domain,
+    String? ip,
+    String? packageName,
+    String? wifiSsid,
+    String? networkType,
+    int? port,
+  }) => _backend.diagnoseRoute(
+    domain: domain,
+    ip: ip,
+    packageName: packageName,
+    wifiSsid: wifiSsid,
+    networkType: networkType,
+    port: port,
+  );
+
+  Future<TrafficStatsSnapshot> getTrafficStats() => _backend.getTrafficStats();
+
+  Future<void> clearTrafficStats() async {
+    await _backend.clearTrafficStats();
+    showToast('已清空本地流量统计');
+  }
+
+  Future<MobileSystemStatus> getMobileSystemStatus() =>
+      _backend.getMobileSystemStatus();
+
+  Future<bool> requestIgnoreBatteryOptimizations() =>
+      _backend.requestIgnoreBatteryOptimizations();
+
+  Future<bool> openAppSettings() => _backend.openAppSettings();
 
   Future<bool> setLocalProxyPort(int port) async {
     if (port < minLocalProxyPort || port > maxLocalProxyPort) {
@@ -1456,12 +1673,10 @@ class ClientController extends StateNotifier<ClientUiState> {
       _acceptSnapshot(snap);
     } catch (e) {
       if (!mounted) return;
-      if (_pendingSwitch != null) {
-        try {
-          _acceptSnapshot(await _backend.getSnapshot());
-        } catch (_) {
-          _retryEvents();
-        }
+      try {
+        _acceptSnapshot(await _backend.getSnapshot());
+      } catch (_) {
+        if (_pendingSwitch != null) _retryEvents();
       }
       if (mounted) showToast(e.toString());
     }
@@ -1861,6 +2076,7 @@ class ClientController extends StateNotifier<ClientUiState> {
 
   Future<AppUpdateInfo?> checkAppUpdate({bool silent = false}) async {
     if (state.checkingUpdate || state.downloadingUpdate) return null;
+    _lastUpdateCheckAt = DateTime.now();
     final previousTag = state.snapshot.appUpdate.releaseTag;
     state = state.copyWith(checkingUpdate: true);
     try {

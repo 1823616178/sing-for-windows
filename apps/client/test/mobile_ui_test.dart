@@ -97,4 +97,175 @@ void main() {
     final best = await probe.probe();
     expect(best, '香港 01');
   });
+
+  testWidgets('Mobile welcome view omits early VPN authorization and runtime check buttons', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final mobileCaps = const PlatformCapabilities(
+      supportsTun: true,
+      supportsLocalProxy: false,
+      supportsLiveSelect: true,
+      supportsTraffic: true,
+      canInstallCore: false,
+      supportsTray: false,
+      tunServiceInstalled: true,
+    );
+    final empty = AppSnapshot.empty();
+    final backend = FakeClientBackend(
+      initial: AppSnapshot(
+        seq: empty.seq,
+        phase: ConnectionPhase.disconnected,
+        reachability: empty.reachability,
+        core: empty.core,
+        profiles: const [],
+        controlApiHealthy: false,
+        elapsedSecs: 0,
+        trafficHistory: const [],
+        logs: const [],
+        recoveryItems: const [],
+        preferences: empty.preferences,
+        capabilities: mobileCaps,
+      ),
+    );
+    backend.nextUpdateResult = AppUpdateInfo(
+      currentVersion: '1.0.4',
+      status: UpdateCheckStatus.updateAvailable,
+      checkedAtMs: DateTime.now().millisecondsSinceEpoch,
+      latestVersion: '1.0.5',
+      releaseTag: 'v1.0.5',
+      releaseName: '澄流 v1.0.5',
+      releaseNotes: 'Android 首次登录页更新提醒',
+      publishedAt: '2026-12-22T09:00:00Z',
+      releasePageUrl:
+          'https://github.com/1823616178/sing-for-windows/releases/tag/v1.0.5',
+      assetName: 'Chengliu-1.0.5-android-arm64-v8a.apk',
+      assetDownloadUrl:
+          'https://github.com/1823616178/sing-for-windows/releases/download/v1.0.5/Chengliu-1.0.5-android-arm64-v8a.apk',
+      assetSizeBytes: 100 * 1024 * 1024,
+      assetSha256: '1234567890abcdef' * 4,
+      message: '发现新版本 v1.0.5',
+    );
+    await tester.pumpWidget(_buildMobileApp(backend));
+    await tester.pumpAndSettle();
+
+    expect(find.text('账号登录'), findsOneWidget);
+    expect(find.text('授权 VPN'), findsNothing);
+    expect(find.text('检查运行时'), findsNothing);
+    expect(backend.updateCheckCount, 1);
+    expect(find.textContaining('发现澄流新版本 v1.0.5'), findsOneWidget);
+    expect(find.text('查看更新'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Mobile overview exposes live mode switch, telemetry strip, and navigates to Per-App, Connections, Diversion, and Stats pages',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const mobileCaps = PlatformCapabilities(
+        supportsTun: true,
+        supportsLocalProxy: false,
+        supportsLiveSelect: true,
+        supportsTraffic: true,
+        canInstallCore: false,
+        supportsTray: false,
+        tunServiceInstalled: true,
+      );
+      final snap = FakeClientBackend.createSampleConnectedSnapshot(
+        capabilities: mobileCaps,
+      );
+      final backend = FakeClientBackend(initial: snap);
+      await tester.pumpWidget(_buildMobileApp(backend));
+      await tester.pumpAndSettle();
+
+      // Overview control card + live routing mode switch without disconnecting.
+      expect(find.text('规则模式'), findsOneWidget);
+      expect(find.text('全局模式'), findsOneWidget);
+      expect(find.text('直连模式'), findsOneWidget);
+      await tester.tap(find.text('全局模式'));
+      await tester.pumpAndSettle();
+      expect(
+        (await backend.getSnapshot()).activeRoutingMode,
+        LocalProxyRoutingMode.global,
+      );
+
+      // Enriched TrafficPanel telemetry tags & buttons visible.
+      expect(find.textContaining('累计'), findsOneWidget);
+      expect(find.text('实时连接'), findsOneWidget);
+      expect(find.text('流量统计'), findsOneWidget);
+
+      // Navigate to Per-App Proxy page, switch to exclude, select WeChat, and save.
+      await tester.tap(find.textContaining('分应用：'));
+      await tester.pumpAndSettle();
+      expect(find.text('分应用代理'), findsOneWidget);
+      await tester.tap(find.text('黑名单绕过'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('微信'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      final afterPerApp = (await backend.getSnapshot()).preferences.mobile.perApp;
+      expect(afterPerApp.mode, PerAppMode.exclude);
+      expect(afterPerApp.packages, contains('com.tencent.mm'));
+
+      // Navigate to Connections page, inspect connection, and one-click add domain to whitelist.
+      await tester.ensureVisible(find.text('实时连接'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('实时连接'));
+      await tester.pumpAndSettle();
+      expect(find.text('api.openai.com:443'), findsOneWidget);
+      await tester.tap(find.text('api.openai.com:443'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('域名加入直连白名单'));
+      await tester.pumpAndSettle();
+      expect(
+        (await backend.getSnapshot()).preferences.mobile.localWhitelistDomains,
+        contains('api.openai.com'),
+      );
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+
+      // Navigate to Diversion Hub, toggle preset, and run route diagnosis.
+      await tester.ensureVisible(find.text('白名单 1 · 分流 0'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('白名单 1 · 分流 0'));
+      await tester.pumpAndSettle();
+      expect(find.text('白名单与分流中心'), findsOneWidget);
+      await tester.tap(find.text('分流与预设'));
+      await tester.pumpAndSettle();
+      expect(find.text('广告与追踪拦截'), findsOneWidget);
+      await tester.tap(find.text('规则诊断'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'api.openai.com');
+      await tester.tap(find.text('开始诊断'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('AI 服务代理'), findsOneWidget);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+
+      // Navigate to Local Traffic Stats page.
+      await tester.ensureVisible(find.text('流量统计'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('流量统计'));
+      await tester.pumpAndSettle();
+      expect(find.text('本地流量统计'), findsOneWidget);
+      expect(find.text('ChatGPT'), findsOneWidget);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+
+      // Settings page exposes new TUN & System Integration sections.
+      await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+      expect(find.text('TUN 与高级网络'), findsOneWidget);
+      expect(find.text('系统集成与保活'), findsOneWidget);
+      expect(find.text('区分软件代理（分应用）'), findsOneWidget);
+    },
+  );
 }

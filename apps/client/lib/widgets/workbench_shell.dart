@@ -469,6 +469,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                   ? UnauthenticatedWelcomeView(
                                       uiState: uiState,
                                       controller: ctrl,
+                                      onExitForUpdate: widget.onExitForUpdate,
                                     )
                                   : LayoutBuilder(
                                       builder: (ctx, mainBox) {

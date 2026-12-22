@@ -1,18 +1,20 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../bridge/android_vpn_bridge.dart';
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
+import '../widgets/app_routing_dialog.dart';
 import '../widgets/import_dialogs.dart';
 import '../widgets/orbit_ui.dart';
 import '../widgets/portal_panel.dart';
 import '../widgets/traffic_chart.dart';
+import 'connections_page.dart';
+import 'mobile_diversion_page.dart';
+import 'per_app_proxy_page.dart';
+import 'traffic_stats_page.dart';
 
 class OverviewPage extends StatelessWidget {
   const OverviewPage({
@@ -41,49 +43,10 @@ class OverviewPage extends StatelessWidget {
       children: [
         if (!snap.capabilities.supportsTun &&
             !snap.capabilities.supportsLocalProxy) ...[
-          OrbitBanner(
+          const OrbitBanner(
             tone: OrbitBannerTone.notice,
-            title: Platform.isAndroid ? 'Android 运行能力提示' : '移动端界面预览',
-            message: Platform.isAndroid
-                ? 'Android libbox 核心、VPN 前台服务和 TUN FD 桥接已接入。移动端 Rust 配置存储仍在完善，当前不自动启动代理，避免不完整隧道造成网络黑洞。'
-                : '当前平台已完成界面适配。代理核心和系统 VPN 服务尚未接入，暂不能建立代理连接。',
-            trailing: Platform.isAndroid
-                ? Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      OrbitButton(
-                        label: '检查运行时',
-                        compact: true,
-                        onPressed: () async {
-                          final status = await AndroidVpnBridge().status();
-                          final version = status.runtimeVersion.isEmpty
-                              ? '未知版本'
-                              : 'v${status.runtimeVersion}';
-                          controller.showToast(
-                            status.runtimeAvailable
-                                ? 'libbox $version 已加载'
-                                : 'libbox 未加载：${status.message}',
-                          );
-                        },
-                      ),
-                      OrbitButton(
-                        label: '授权 VPN',
-                        compact: true,
-                        style: OrbitButtonStyle.primary,
-                        onPressed: () async {
-                          final granted = await AndroidVpnBridge()
-                              .requestPermission();
-                          controller.showToast(
-                            granted
-                                ? 'Android VPN 权限已授权'
-                                : '未完成 Android VPN 授权',
-                          );
-                        },
-                      ),
-                    ],
-                  )
-                : null,
+            title: '移动端界面预览',
+            message: '当前平台已完成界面适配。代理核心和系统 VPN 服务尚未接入，暂不能建立代理连接。',
           ),
           const SizedBox(height: 14),
         ],
@@ -306,6 +269,14 @@ class OverviewPage extends StatelessWidget {
               narrow: narrow,
             ),
             const SizedBox(height: 14),
+          ] else if (snap.capabilities.supportsTun &&
+              !snap.capabilities.supportsLocalProxy) ...[
+            _MobileControlCard(
+              snap: snap,
+              controller: controller,
+              narrow: narrow,
+            ),
+            const SizedBox(height: 14),
           ],
           // 4-cell properties strip (2x2 on narrow)
           _PropertiesCard(
@@ -322,12 +293,23 @@ class OverviewPage extends StatelessWidget {
           // 60s traffic chart
           Consumer(
             builder: (context, ref, _) {
+              final isMobileTun =
+                  snap.capabilities.supportsTun &&
+                  !snap.capabilities.supportsLocalProxy;
               final data = ref.watch(
                 clientControllerProvider.select(
                   (s) => (
                     s.snapshot.downloadBps,
                     s.snapshot.uploadBps,
                     s.snapshot.trafficHistory,
+                    s.snapshot.downlinkTotal,
+                    s.snapshot.uplinkTotal,
+                    s.snapshot.proxyDownlinkTotal,
+                    s.snapshot.proxyUplinkTotal,
+                    s.snapshot.connectionsIn,
+                    s.snapshot.connectionsOut,
+                    s.snapshot.memoryBytes,
+                    s.snapshot.goroutines,
                   ),
                 ),
               );
@@ -337,6 +319,30 @@ class OverviewPage extends StatelessWidget {
                 uploadBps: data.$2,
                 history: data.$3,
                 narrow: narrow,
+                downlinkTotal: isMobileTun ? data.$4 : null,
+                uplinkTotal: isMobileTun ? data.$5 : null,
+                proxyDownlinkTotal: isMobileTun ? data.$6 : null,
+                proxyUplinkTotal: isMobileTun ? data.$7 : null,
+                connectionsIn: isMobileTun ? data.$8 : null,
+                connectionsOut: isMobileTun ? data.$9 : null,
+                memoryBytes: isMobileTun ? data.$10 : null,
+                goroutines: isMobileTun ? data.$11 : null,
+                onOpenConnections: isMobileTun
+                    ? () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              ConnectionsPage(controller: controller),
+                        ),
+                      )
+                    : null,
+                onOpenStats: isMobileTun
+                    ? () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) =>
+                              TrafficStatsPage(controller: controller),
+                        ),
+                      )
+                    : null,
               );
             },
           ),
@@ -430,7 +436,7 @@ class OverviewPage extends StatelessWidget {
                   connected
                       ? (snap.effectiveProxyMode == ProxyMode.localProxy
                             ? '本地代理已连接 (:${snap.effectiveLocalProxyPort}) · ${snap.reachability.label}'
-                            : '全局网卡已连接 · ${snap.reachability.label}')
+                            : 'VPN 隧道已连接（${snap.effectiveRoutingMode.shortLabel}）· ${snap.outletIp != null ? OutletIpInfo(ip: snap.outletIp!, countryCode: snap.outletCountryCode).displayLabel : snap.reachability.label}')
                       : '未连接',
                   style: TextStyle(fontSize: 12, color: t.textSecondary),
                 ),
@@ -439,6 +445,137 @@ class OverviewPage extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+class _MobileControlCard extends StatelessWidget {
+  const _MobileControlCard({
+    required this.snap,
+    required this.controller,
+    required this.narrow,
+  });
+
+  final AppSnapshot snap;
+  final ClientController controller;
+  final bool narrow;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final routing = snap.effectiveRoutingMode;
+    final connected = snap.phase == ConnectionPhase.connected;
+    final busy =
+        snap.phase.isBusyStarting ||
+        snap.phase == ConnectionPhase.disconnecting;
+    final mobile = snap.preferences.mobile;
+    final perAppCount = mobile.perApp.packages.length;
+    final perAppLabel = mobile.perApp.mode == PerAppMode.off
+        ? '分应用：全部'
+        : '分应用：${mobile.perApp.mode.shortLabel}($perAppCount)';
+    final diversionCount =
+        mobile.enabledPresets.length + mobile.enabledCustomRuleCount;
+    final outlet = snap.outletIp != null
+        ? OutletIpInfo(ip: snap.outletIp!, countryCode: snap.outletCountryCode)
+        : null;
+
+    return OrbitBox(
+      padding: EdgeInsets.symmetric(horizontal: narrow ? 12 : 14, vertical: 10),
+      borderColor: connected ? t.accentPrimaryRing : t.border,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          OrbitSegmentedControl<LocalProxyRoutingMode>(
+            value: routing,
+            expand: true,
+            enabled: !busy && snap.phase != ConnectionPhase.controlApiLost,
+            onChanged: (next) {
+              if (next != routing) {
+                return controller.setRoutingMode(next);
+              }
+            },
+            options: const [
+              OrbitSegmentOption(
+                value: LocalProxyRoutingMode.rule,
+                label: '规则模式',
+                icon: LucideIcons.gitFork,
+              ),
+              OrbitSegmentOption(
+                value: LocalProxyRoutingMode.global,
+                label: '全局模式',
+                icon: LucideIcons.earth,
+              ),
+              OrbitSegmentOption(
+                value: LocalProxyRoutingMode.direct,
+                label: '直连模式',
+                icon: LucideIcons.arrowRight,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              OrbitInkWell(
+                borderRadius: BorderRadius.circular(4),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => PerAppProxyPage(controller: controller),
+                  ),
+                ),
+                child: OrbitTag(
+                  icon: LucideIcons.smartphone,
+                  label: perAppLabel,
+                  muted: !mobile.perApp.active,
+                ),
+              ),
+              OrbitInkWell(
+                borderRadius: BorderRadius.circular(4),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => MobileDiversionPage(controller: controller),
+                  ),
+                ),
+                child: OrbitTag(
+                  icon: LucideIcons.shieldCheck,
+                  label:
+                      '白名单 ${mobile.totalWhitelistCount} · 分流 $diversionCount',
+                  muted: mobile.totalWhitelistCount == 0 && diversionCount == 0,
+                ),
+              ),
+              GestureDetector(
+                onLongPress: connected
+                    ? () => controller.resetNetworkConnections()
+                    : null,
+                child: OrbitInkWell(
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => ConnectionsPage(controller: controller),
+                    ),
+                  ),
+                  child: OrbitTag(
+                    icon: LucideIcons.activity,
+                    label: '${snap.connectionsIn ?? 0} 连接',
+                    muted: !connected,
+                  ),
+                ),
+              ),
+              OrbitInkWell(
+                borderRadius: BorderRadius.circular(4),
+                onTap: () => controller.refreshOutletIp(),
+                child: OrbitTag(
+                  icon: LucideIcons.globe,
+                  label: outlet != null ? outlet.displayLabel : '检测出口 IP',
+                  muted: outlet == null,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -573,6 +710,27 @@ class _ProxyModeCard extends StatelessWidget {
                     muted: !connected,
                   ),
               ],
+              Tooltip(
+                message: '按软件进程名或完整路径配置直连、代理或拦截',
+                child: OrbitInkWell(
+                  mouseCursor: SystemMouseCursors.click,
+                  borderRadius: BorderRadius.circular(4),
+                  onTap: () => showAppRoutingDialog(
+                    context,
+                    initial: snap.preferences.appRouting,
+                    currentProxyMode: mode,
+                    loadApps: controller.listWindowsApps,
+                    onSave: controller.setAppRouting,
+                  ),
+                  child: OrbitTag(
+                    icon: LucideIcons.layers,
+                    label: snap.preferences.appRouting.rules.isEmpty
+                        ? '区分软件代理'
+                        : '分软件 ${snap.preferences.appRouting.rules.length} · ${snap.preferences.appRouting.fallbackLabel}',
+                    muted: snap.preferences.appRouting.rules.isEmpty,
+                  ),
+                ),
+              ),
             ],
           ),
           if (mode == ProxyMode.localProxy)

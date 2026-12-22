@@ -275,14 +275,21 @@ impl ProfileStore {
         else {
             return UserPreferences::default();
         };
-        let routing = prefs
+        let ip_routing = prefs
             .as_object_mut()
             .and_then(|obj| obj.remove("ip_routing_dpapi"))
             .and_then(|value| hex::decode(value.as_str()?).ok())
             .and_then(|data| unprotect_current_user(&data).ok())
             .and_then(|data| serde_json::from_slice(&data).ok());
+        let app_routing = prefs
+            .as_object_mut()
+            .and_then(|obj| obj.remove("app_routing_dpapi"))
+            .and_then(|value| hex::decode(value.as_str()?).ok())
+            .and_then(|data| unprotect_current_user(&data).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok());
         let mut settings: UserPreferences = serde_json::from_value(prefs).unwrap_or_default();
-        settings.ip_routing = routing.unwrap_or_default();
+        settings.ip_routing = ip_routing.unwrap_or_default();
+        settings.app_routing = app_routing.unwrap_or_default();
         settings
     }
 
@@ -294,14 +301,20 @@ impl ProfileStore {
                 "无法序列化界面偏好设置",
             )
         };
-        // Keep IPs out of the plaintext preferences and commit both parts atomically.
+        // Keep IPs and local app paths out of plaintext preferences and commit atomically.
         let mut stored = serde_json::to_value(prefs).map_err(invalid)?;
         let obj = stored.as_object_mut().expect("preferences are an object");
         obj.remove("ip_routing");
+        obj.remove("app_routing");
         if !prefs.ip_routing.rules.is_empty() {
             let bytes = serde_json::to_vec(&prefs.ip_routing).map_err(invalid)?;
             let encrypted = protect_current_user(&bytes)?;
             obj.insert("ip_routing_dpapi".into(), hex::encode(encrypted).into());
+        }
+        if !prefs.app_routing.rules.is_empty() {
+            let bytes = serde_json::to_vec(&prefs.app_routing).map_err(invalid)?;
+            let encrypted = protect_current_user(&bytes)?;
+            obj.insert("app_routing_dpapi".into(), hex::encode(encrypted).into());
         }
         let bytes = serde_json::to_vec_pretty(&stored).map_err(invalid)?;
         atomic_write(&self.prefs_path(), &bytes)
@@ -766,6 +779,27 @@ mod tests {
         assert!(!fs::read_to_string(store.prefs_path())
             .unwrap()
             .contains("203.0.113.10"));
+        assert_eq!(store.load_preferences(), prefs);
+        store.save_preferences(&UserPreferences::default()).unwrap();
+        assert_eq!(store.load_preferences(), UserPreferences::default());
+    }
+
+    #[test]
+    fn local_app_rules_survive_restart_without_plaintext_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProfileStore::new(dir.path().to_path_buf()).unwrap();
+        let mut prefs = UserPreferences::default();
+        prefs.app_routing.rules.push(chengliu_contract::AppRule {
+            value: r"C:\Program Files\SecretApp\secret.exe".into(),
+            match_kind: chengliu_contract::AppMatchKind::ProcessPath,
+            target: chengliu_contract::AppRuleTarget::Proxy,
+            label: Some("SecretApp".into()),
+        });
+        prefs.app_routing.fallback = Some(chengliu_contract::IpTarget::Direct);
+        store.save_preferences(&prefs).unwrap();
+        let raw = fs::read_to_string(store.prefs_path()).unwrap();
+        assert!(!raw.contains("SecretApp"));
+        assert!(!raw.contains("secret.exe"));
         assert_eq!(store.load_preferences(), prefs);
         store.save_preferences(&UserPreferences::default()).unwrap();
         assert_eq!(store.load_preferences(), UserPreferences::default());

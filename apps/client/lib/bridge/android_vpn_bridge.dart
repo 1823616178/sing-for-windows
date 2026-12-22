@@ -2,12 +2,10 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
-/// Typed boundary for Android's VpnService, libbox telemetry, and OS helpers.
-///
-/// The channels are intentionally independent from the Windows Rust bridge.
-/// Android owns the VPN permission dialog, foreground service, and libbox
-/// CommandServer/CommandClient lifecycle, while Flutter handles profile
-/// storage, portal APIs, and UI rendering.
+import '../models/mobile_telemetry.dart';
+
+/// Typed boundary for Android's VpnService, libbox telemetry, Per-App Proxy,
+/// live connections, Quick Settings sync, and OS power/task helpers.
 class AndroidVpnBridge {
   AndroidVpnBridge({MethodChannel? channel, EventChannel? eventChannel})
     : _channel = channel ?? const MethodChannel(_channelName),
@@ -54,6 +52,11 @@ class AndroidVpnBridge {
     String? configPath,
     String? profileName,
     String? activeNode,
+    bool allowBypass = false,
+    bool wakeLock = false,
+    bool showNotificationSpeed = true,
+    bool autoConnectAtBoot = false,
+    List<String> allowedAutomationPackages = const [],
   }) async {
     if (!isSupported) return const AndroidVpnStatus.unsupported();
     final raw = await _channel.invokeMapMethod<String, dynamic>(
@@ -62,6 +65,11 @@ class AndroidVpnBridge {
         'configPath': configPath,
         'profileName': profileName,
         'activeNode': activeNode,
+        'allowBypass': allowBypass,
+        'wakeLock': wakeLock,
+        'showNotificationSpeed': showNotificationSpeed,
+        'autoConnectAtBoot': autoConnectAtBoot,
+        'allowedAutomationPackages': allowedAutomationPackages,
       },
     );
     return AndroidVpnStatus.fromMap(raw ?? const {});
@@ -89,6 +97,147 @@ class AndroidVpnBridge {
       ok: map['ok'] == true,
       selected: map['selected'] as String?,
       message: map['message'] as String?,
+    );
+  }
+
+  Future<({bool ok, String? mode, String? message})> setClashMode(
+    String mode,
+  ) async {
+    if (!isSupported) {
+      return (ok: false, mode: null, message: '当前平台不支持 Android VPN');
+    }
+    final raw = await _channel.invokeMapMethod<String, dynamic>(
+      'setClashMode',
+      <String, dynamic>{'mode': mode},
+    );
+    final map = raw ?? const <String, dynamic>{};
+    return (
+      ok: map['ok'] == true,
+      mode: map['mode'] as String?,
+      message: map['message'] as String?,
+    );
+  }
+
+  Future<({bool ok, String? message})> resetNetwork() async {
+    if (!isSupported) {
+      return (ok: false, message: '当前平台不支持 Android VPN');
+    }
+    final raw = await _channel.invokeMapMethod<String, dynamic>('resetNetwork');
+    final map = raw ?? const <String, dynamic>{};
+    return (ok: map['ok'] == true, message: map['message'] as String?);
+  }
+
+  Future<bool> closeConnection(String id) async {
+    if (!isSupported) return false;
+    final raw = await _channel.invokeMapMethod<String, dynamic>(
+      'closeConnection',
+      <String, dynamic>{'id': id},
+    );
+    return raw?['ok'] == true;
+  }
+
+  Future<bool> closeAllConnections() async {
+    if (!isSupported) return false;
+    final raw = await _channel.invokeMapMethod<String, dynamic>(
+      'closeAllConnections',
+    );
+    return raw?['ok'] == true;
+  }
+
+  Future<void> setAppInForeground(bool foreground) async {
+    if (!isSupported) return;
+    await _channel.invokeMethod<bool>('setAppInForeground', <String, dynamic>{
+      'foreground': foreground,
+    });
+  }
+
+  Future<void> setConnectionsWatching(bool watching) async {
+    if (!isSupported) return;
+    await _channel.invokeMethod<bool>(
+      'setConnectionsWatching',
+      <String, dynamic>{'watching': watching},
+    );
+  }
+
+  Future<List<LiveConnection>> getConnectionsSnapshot() async {
+    if (!isSupported) return const [];
+    final raw = await _channel.invokeListMethod<dynamic>(
+      'getConnectionsSnapshot',
+    );
+    if (raw == null) return const [];
+    return raw
+        .whereType<Map>()
+        .map(LiveConnection.fromMap)
+        .toList(growable: false);
+  }
+
+  Future<InstalledAppsResult> listInstalledApps() async {
+    if (!isSupported) {
+      return const InstalledAppsResult(apps: [], permissionRestricted: false);
+    }
+    final raw = await _channel.invokeMapMethod<String, dynamic>(
+      'listInstalledApps',
+    );
+    final map = raw ?? const <String, dynamic>{};
+    final apps = ((map['apps'] as List?) ?? const [])
+        .whereType<Map>()
+        .map(InstalledAppInfo.fromMap)
+        .where((a) => a.packageName.isNotEmpty)
+        .toList(growable: false);
+    return InstalledAppsResult(
+      apps: apps,
+      permissionRestricted: map['permissionRestricted'] == true,
+    );
+  }
+
+  Future<Uint8List?> getAppIcon(String packageName) async {
+    if (!isSupported || packageName.isEmpty) return null;
+    return _channel.invokeMethod<Uint8List>('getAppIcon', <String, dynamic>{
+      'packageName': packageName,
+    });
+  }
+
+  Future<MobileSystemStatus> getSystemStatus() async {
+    if (!isSupported) return const MobileSystemStatus();
+    final raw = await _channel.invokeMapMethod<String, dynamic>(
+      'getSystemStatus',
+    );
+    return MobileSystemStatus.fromMap(raw ?? const {});
+  }
+
+  Future<bool> setExcludeFromRecents(bool exclude) async {
+    if (!isSupported) return false;
+    return (await _channel.invokeMethod<bool>(
+          'setExcludeFromRecents',
+          <String, dynamic>{'exclude': exclude},
+        )) ??
+        false;
+  }
+
+  Future<bool> requestIgnoreBatteryOptimizations() async {
+    if (!isSupported) return false;
+    return (await _channel.invokeMethod<bool>(
+          'requestIgnoreBatteryOptimizations',
+        )) ??
+        false;
+  }
+
+  Future<bool> openAppSettings() async {
+    if (!isSupported) return false;
+    return (await _channel.invokeMethod<bool>('openAppSettings')) ?? false;
+  }
+
+  Future<void> updateAutomationConfig({
+    required bool autoConnectAtBoot,
+    required List<String> allowedAutomationPackages,
+  }) async {
+    if (!isSupported) return;
+    await _channel.invokeMethod<bool>(
+      'updateAutomationConfig',
+      <String, dynamic>{
+        'autoConnectAtBoot': autoConnectAtBoot,
+        'allowedAutomationPackages': allowedAutomationPackages,
+      },
     );
   }
 
@@ -182,9 +331,16 @@ class AndroidVpnStatus {
     this.supportedAbis = const [],
     this.activeGroup = '',
     this.activeNode = '',
+    this.clashMode = 'rule',
     this.startedAtMs = 0,
     this.downloadBps = 0,
     this.uploadBps = 0,
+    this.downlinkTotal = 0,
+    this.uplinkTotal = 0,
+    this.connectionsIn = 0,
+    this.connectionsOut = 0,
+    this.memoryBytes = 0,
+    this.goroutines = 0,
     this.trafficAvailable = false,
     this.logs = const [],
   });
@@ -202,9 +358,16 @@ class AndroidVpnStatus {
       supportedAbis = const [],
       activeGroup = '',
       activeNode = '',
+      clashMode = 'rule',
       startedAtMs = 0,
       downloadBps = 0,
       uploadBps = 0,
+      downlinkTotal = 0,
+      uplinkTotal = 0,
+      connectionsIn = 0,
+      connectionsOut = 0,
+      memoryBytes = 0,
+      goroutines = 0,
       trafficAvailable = false,
       logs = const [];
 
@@ -224,9 +387,16 @@ class AndroidVpnStatus {
             .toList(growable: false),
         activeGroup: map['activeGroup'] as String? ?? '',
         activeNode: map['activeNode'] as String? ?? '',
+        clashMode: map['clashMode'] as String? ?? 'rule',
         startedAtMs: (map['startedAtMs'] as num?)?.toInt() ?? 0,
         downloadBps: (map['downloadBps'] as num?)?.toInt() ?? 0,
         uploadBps: (map['uploadBps'] as num?)?.toInt() ?? 0,
+        downlinkTotal: (map['downlinkTotal'] as num?)?.toInt() ?? 0,
+        uplinkTotal: (map['uplinkTotal'] as num?)?.toInt() ?? 0,
+        connectionsIn: (map['connectionsIn'] as num?)?.toInt() ?? 0,
+        connectionsOut: (map['connectionsOut'] as num?)?.toInt() ?? 0,
+        memoryBytes: (map['memoryBytes'] as num?)?.toInt() ?? 0,
+        goroutines: (map['goroutines'] as num?)?.toInt() ?? 0,
         trafficAvailable: map['trafficAvailable'] as bool? ?? false,
         logs: ((map['logs'] as List?) ?? const [])
             .whereType<Map>()
@@ -246,9 +416,16 @@ class AndroidVpnStatus {
   final List<String> supportedAbis;
   final String activeGroup;
   final String activeNode;
+  final String clashMode;
   final int startedAtMs;
   final int downloadBps;
   final int uploadBps;
+  final int downlinkTotal;
+  final int uplinkTotal;
+  final int connectionsIn;
+  final int connectionsOut;
+  final int memoryBytes;
+  final int goroutines;
   final bool trafficAvailable;
   final List<AndroidNativeLogEntry> logs;
 

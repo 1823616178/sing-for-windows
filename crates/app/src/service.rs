@@ -120,6 +120,7 @@ struct AppInner {
     active_local_proxy_port: Option<u16>,
     active_bypass_local_addresses: Option<bool>,
     active_ip_routing: Option<chengliu_contract::IpRouting>,
+    active_app_routing: Option<chengliu_contract::AppRouting>,
     system_proxy_active: bool,
     control_api_healthy: bool,
     connected_since_ms: Option<i64>,
@@ -191,6 +192,7 @@ impl AppInner {
         self.active_local_proxy_port = None;
         self.active_bypass_local_addresses = None;
         self.active_ip_routing = None;
+        self.active_app_routing = None;
         self.system_proxy_active = false;
         self.control_api_healthy = false;
         self.connected_since_ms = None;
@@ -304,6 +306,7 @@ impl AppService {
             active_local_proxy_port: None,
             active_bypass_local_addresses: None,
             active_ip_routing: None,
+            active_app_routing: None,
             system_proxy_active: false,
             control_api_healthy: false,
             connected_since_ms: None,
@@ -389,6 +392,7 @@ impl AppService {
         mut prefs: UserPreferences,
     ) -> Result<UserPreferences, AppError> {
         prefs.ip_routing = chengliu_domain::config::normalize_ip_routing(&prefs.ip_routing)?;
+        prefs.app_routing = chengliu_domain::config::normalize_app_routing(&prefs.app_routing)?;
         let local_proxy_port = if prefs.local_proxy_port < MIN_LOCAL_PROXY_PORT {
             DEFAULT_LOCAL_PROXY_PORT
         } else {
@@ -433,6 +437,20 @@ impl AppService {
             self.emit_snapshot();
         }
         Ok(clamped)
+    }
+
+    pub async fn list_windows_apps(
+        &self,
+    ) -> Result<Vec<chengliu_contract::WindowsAppEntry>, AppError> {
+        tokio::task::spawn_blocking(chengliu_windows_runtime::discover_windows_apps)
+            .await
+            .map_err(|_| {
+                AppError::new(
+                    ErrorCode::Internal,
+                    ErrorStage::Internal,
+                    "扫描本机软件列表失败",
+                )
+            })
     }
 }
 mod logs;

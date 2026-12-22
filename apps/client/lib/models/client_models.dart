@@ -1,9 +1,15 @@
 import 'dart:convert';
+import 'dart:io';
 
+import 'app_routing.dart';
 import 'country_names.dart';
 import 'ip_routing.dart';
+import 'mobile_settings.dart';
 
+export 'app_routing.dart';
 export 'ip_routing.dart';
+export 'mobile_settings.dart';
+export 'mobile_telemetry.dart';
 
 const int defaultLocalProxyPort = 3067;
 const int minLocalProxyPort = 1024;
@@ -214,7 +220,7 @@ enum ConnectionPhase {
     profileNeedsReview => '配置待确认',
     disconnected => '已断开',
     preparing => '准备连接',
-    awaitingElevation => '等待管理员授权',
+    awaitingElevation => Platform.isAndroid ? '等待 VPN 授权' : '等待管理员授权',
     starting => '正在连接',
     connected => '已连接',
     controlApiLost => '连接状态异常',
@@ -797,6 +803,8 @@ class UserPreferences {
     this.autoSetSystemProxy = true,
     this.bypassLocalAddresses = true,
     this.ipRouting = const IpRouting(),
+    this.appRouting = const AppRouting(),
+    this.mobile = const MobileProxySettings(),
     this.autoCheckUpdates = true,
     this.dismissedPublicAnnouncements = const [],
   });
@@ -816,6 +824,8 @@ class UserPreferences {
   final bool autoSetSystemProxy;
   final bool bypassLocalAddresses;
   final IpRouting ipRouting;
+  final AppRouting appRouting;
+  final MobileProxySettings mobile;
   final bool autoCheckUpdates;
   final List<String> dismissedPublicAnnouncements;
 
@@ -835,6 +845,8 @@ class UserPreferences {
     bool? autoSetSystemProxy,
     bool? bypassLocalAddresses,
     IpRouting? ipRouting,
+    AppRouting? appRouting,
+    MobileProxySettings? mobile,
     bool? autoCheckUpdates,
     List<String>? dismissedPublicAnnouncements,
   }) => UserPreferences(
@@ -853,6 +865,8 @@ class UserPreferences {
     autoSetSystemProxy: autoSetSystemProxy ?? this.autoSetSystemProxy,
     bypassLocalAddresses: bypassLocalAddresses ?? this.bypassLocalAddresses,
     ipRouting: ipRouting ?? this.ipRouting,
+    appRouting: appRouting ?? this.appRouting,
+    mobile: mobile ?? this.mobile,
     autoCheckUpdates: autoCheckUpdates ?? this.autoCheckUpdates,
     dismissedPublicAnnouncements:
         dismissedPublicAnnouncements ?? this.dismissedPublicAnnouncements,
@@ -876,6 +890,8 @@ class UserPreferences {
     'auto_set_system_proxy': autoSetSystemProxy,
     'bypass_local_addresses': bypassLocalAddresses,
     'ip_routing': ipRouting.toJson(),
+    'app_routing': appRouting.toJson(),
+    if (mobile != const MobileProxySettings()) 'mobile': mobile.toJson(),
     'auto_check_updates': autoCheckUpdates,
     'dismissed_public_announcements': dismissedPublicAnnouncements,
   };
@@ -901,6 +917,14 @@ class UserPreferences {
     autoSetSystemProxy: (j['auto_set_system_proxy'] as bool?) ?? true,
     bypassLocalAddresses: (j['bypass_local_addresses'] as bool?) ?? true,
     ipRouting: IpRouting.fromJson(j['ip_routing'] ?? const <String, dynamic>{}),
+    appRouting: AppRouting.fromJson(
+      j['app_routing'] is Map<String, dynamic>
+          ? j['app_routing'] as Map<String, dynamic>
+          : const <String, dynamic>{},
+    ),
+    mobile: j['mobile'] is Map<String, dynamic>
+        ? MobileProxySettings.fromJson(j['mobile'] as Map<String, dynamic>)
+        : const MobileProxySettings(),
     autoCheckUpdates: (j['auto_check_updates'] as bool?) ?? true,
     dismissedPublicAnnouncements:
         ((j['dismissed_public_announcements'] as List?) ?? const [])
@@ -960,6 +984,8 @@ class AppSnapshot {
     this.activeLocalProxyPort,
     this.activeBypassLocalAddresses,
     this.activeIpRouting,
+    this.activeAppRouting,
+    this.activeMobileSettings,
     this.cleanupRequired = false,
     this.systemProxyActive = false,
     required this.controlApiHealthy,
@@ -967,6 +993,16 @@ class AppSnapshot {
     required this.elapsedSecs,
     this.downloadBps,
     this.uploadBps,
+    this.downlinkTotal,
+    this.uplinkTotal,
+    this.proxyDownlinkTotal,
+    this.proxyUplinkTotal,
+    this.connectionsIn,
+    this.connectionsOut,
+    this.memoryBytes,
+    this.goroutines,
+    this.outletIp,
+    this.outletCountryCode,
     required this.trafficHistory,
     required this.logs,
     this.startupDiagnostics = const [],
@@ -997,6 +1033,8 @@ class AppSnapshot {
   final int? activeLocalProxyPort;
   final bool? activeBypassLocalAddresses;
   final IpRouting? activeIpRouting;
+  final AppRouting? activeAppRouting;
+  final MobileProxySettings? activeMobileSettings;
   final bool cleanupRequired;
   final bool systemProxyActive;
   final bool controlApiHealthy;
@@ -1004,6 +1042,16 @@ class AppSnapshot {
   final int elapsedSecs;
   final int? downloadBps;
   final int? uploadBps;
+  final int? downlinkTotal;
+  final int? uplinkTotal;
+  final int? proxyDownlinkTotal;
+  final int? proxyUplinkTotal;
+  final int? connectionsIn;
+  final int? connectionsOut;
+  final int? memoryBytes;
+  final int? goroutines;
+  final String? outletIp;
+  final String? outletCountryCode;
   final List<TrafficPoint> trafficHistory;
   final List<LogEntry> logs;
   final List<LogEntry> startupDiagnostics;
@@ -1046,6 +1094,12 @@ class AppSnapshot {
       (runningProfile != null ||
           (activeIpRouting != null &&
               activeIpRouting != preferences.ipRouting) ||
+          (activeAppRouting != null &&
+              activeAppRouting != preferences.appRouting) ||
+          (activeMobileSettings != null &&
+              activeMobileSettings!.requiresTunnelRestart(
+                preferences.mobile,
+              )) ||
           (effectiveProxyMode == ProxyMode.localProxy &&
               (effectiveLocalProxyPort != preferences.localProxyPort ||
                   (activeBypassLocalAddresses != null &&
@@ -1102,6 +1156,17 @@ class AppSnapshot {
     int? elapsedSecs,
     int? downloadBps,
     int? uploadBps,
+    int? downlinkTotal,
+    int? uplinkTotal,
+    int? proxyDownlinkTotal,
+    int? proxyUplinkTotal,
+    int? connectionsIn,
+    int? connectionsOut,
+    int? memoryBytes,
+    int? goroutines,
+    String? outletIp,
+    String? outletCountryCode,
+    ReachabilityState? reachability,
     List<TrafficPoint>? trafficHistory,
     List<LogEntry>? logs,
     List<LogEntry>? startupDiagnostics,
@@ -1112,7 +1177,7 @@ class AppSnapshot {
     operationId: operationId,
     sessionId: sessionId,
     phase: phase,
-    reachability: reachability,
+    reachability: reachability ?? this.reachability,
     core: core,
     activeProfileId: activeProfileId,
     portalProfileId: portalProfileId,
@@ -1126,6 +1191,8 @@ class AppSnapshot {
     activeLocalProxyPort: activeLocalProxyPort,
     activeBypassLocalAddresses: activeBypassLocalAddresses,
     activeIpRouting: activeIpRouting,
+    activeAppRouting: activeAppRouting,
+    activeMobileSettings: activeMobileSettings,
     cleanupRequired: cleanupRequired,
     systemProxyActive: systemProxyActive,
     controlApiHealthy: controlApiHealthy,
@@ -1133,6 +1200,16 @@ class AppSnapshot {
     elapsedSecs: elapsedSecs ?? this.elapsedSecs,
     downloadBps: downloadBps ?? this.downloadBps,
     uploadBps: uploadBps ?? this.uploadBps,
+    downlinkTotal: downlinkTotal ?? this.downlinkTotal,
+    uplinkTotal: uplinkTotal ?? this.uplinkTotal,
+    proxyDownlinkTotal: proxyDownlinkTotal ?? this.proxyDownlinkTotal,
+    proxyUplinkTotal: proxyUplinkTotal ?? this.proxyUplinkTotal,
+    connectionsIn: connectionsIn ?? this.connectionsIn,
+    connectionsOut: connectionsOut ?? this.connectionsOut,
+    memoryBytes: memoryBytes ?? this.memoryBytes,
+    goroutines: goroutines ?? this.goroutines,
+    outletIp: outletIp ?? this.outletIp,
+    outletCountryCode: outletCountryCode ?? this.outletCountryCode,
     trafficHistory: trafficHistory ?? this.trafficHistory,
     logs: logs ?? this.logs,
     startupDiagnostics: startupDiagnostics ?? this.startupDiagnostics,
@@ -1176,6 +1253,14 @@ class AppSnapshot {
     activeIpRouting: j['active_ip_routing'] == null
         ? null
         : IpRouting.fromJson(j['active_ip_routing']),
+    activeAppRouting: j['active_app_routing'] is Map<String, dynamic>
+        ? AppRouting.fromJson(j['active_app_routing'] as Map<String, dynamic>)
+        : null,
+    activeMobileSettings: j['active_mobile_settings'] is Map<String, dynamic>
+        ? MobileProxySettings.fromJson(
+            j['active_mobile_settings'] as Map<String, dynamic>,
+          )
+        : null,
     cleanupRequired: (j['cleanup_required'] as bool?) ?? false,
     systemProxyActive: (j['system_proxy_active'] as bool?) ?? false,
     controlApiHealthy: (j['control_api_healthy'] as bool?) ?? false,
@@ -1183,6 +1268,16 @@ class AppSnapshot {
     elapsedSecs: (j['elapsed_secs'] as num?)?.toInt() ?? 0,
     downloadBps: (j['download_bps'] as num?)?.toInt(),
     uploadBps: (j['upload_bps'] as num?)?.toInt(),
+    downlinkTotal: (j['downlink_total'] as num?)?.toInt(),
+    uplinkTotal: (j['uplink_total'] as num?)?.toInt(),
+    proxyDownlinkTotal: (j['proxy_downlink_total'] as num?)?.toInt(),
+    proxyUplinkTotal: (j['proxy_uplink_total'] as num?)?.toInt(),
+    connectionsIn: (j['connections_in'] as num?)?.toInt(),
+    connectionsOut: (j['connections_out'] as num?)?.toInt(),
+    memoryBytes: (j['memory_bytes'] as num?)?.toInt(),
+    goroutines: (j['goroutines'] as num?)?.toInt(),
+    outletIp: j['outlet_ip'] as String?,
+    outletCountryCode: j['outlet_country_code'] as String?,
     trafficHistory: ((j['traffic_history'] as List?) ?? const [])
         .map((e) => TrafficPoint.fromJson(e as Map<String, dynamic>))
         .toList(growable: false),

@@ -673,3 +673,11 @@ pub async fn portal_dns_whitelist(
             .map_err(serialize_err)?,
     )
 }
+
+pub async fn list_windows_apps() -> Result<String, String> {
+    let apps = get_service()?
+        .list_windows_apps()
+        .await
+        .map_err(serialize_err)?;
+    serialize_ok(&apps)
+}

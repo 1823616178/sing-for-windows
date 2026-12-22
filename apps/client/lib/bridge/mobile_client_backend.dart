@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -12,6 +13,7 @@ import 'android_vpn_bridge.dart';
 import 'client_backend.dart';
 import 'mobile_config_materializer.dart';
 import 'mobile_portal_client.dart';
+import 'mobile_traffic_stats.dart';
 import 'mobile_updater.dart';
 
 const _keepSnapshotValue = Object();
@@ -61,6 +63,7 @@ class MobileClientBackend extends RustClientBackend {
   Future<AppSnapshot>? _initialization;
 
   final _events = StreamController<Map<String, dynamic>>.broadcast();
+  final _connectionsEvents = StreamController<List<LiveConnection>>.broadcast();
   StreamSubscription<Map<String, dynamic>>? _nativeEventSub;
   Timer? _heartbeatTimer;
 
@@ -68,9 +71,18 @@ class MobileClientBackend extends RustClientBackend {
   DateTime? _connectedAt;
   ProfileSummary? _runningProfile;
   IpRouting? _activeIpRouting;
+  MobileProxySettings? _activeMobileSettings;
+  Map<String, dynamic>? _lastMaterializedConfig;
+  int? _activeLocalMixedPort;
   String? _activeGroup;
   String? _activeNode;
   MobileClashApiClient? _clashApi;
+  MobileTrafficStatsStore? _statsStore;
+  int _connectionWatchers = 0;
+  List<LiveConnection> _latestConnections = const [];
+  int _sessionProxyDownTotal = 0;
+  int _sessionProxyUpTotal = 0;
+  bool _outletProbeInFlight = false;
   List<String> _supportedAbis = const ['arm64-v8a'];
   int _lastNativeLogSeq = 0;
   int _localLogSeq = 1000000;
@@ -213,6 +225,17 @@ class MobileClientBackend extends RustClientBackend {
     await _loadPreferences();
     await _loadDiagnostics();
     await _loadProfilesAndSessions();
+    _statsStore = MobileTrafficStatsStore(
+      File(p.join(_dataDirectory!.path, 'traffic_stats.json')),
+    );
+    await _statsStore!.load(
+      retentionDays: _snapshot.preferences.mobile.system.statsRetentionDays,
+    );
+    if (_isAndroid &&
+        vpnBridge.isSupported &&
+        _snapshot.preferences.mobile.system.excludeFromRecents) {
+      unawaited(vpnBridge.setExcludeFromRecents(true));
+    }
     _initialized = true;
     await _refreshNativeState();
     _attachNativeEvents();
@@ -257,12 +280,28 @@ class MobileClientBackend extends RustClientBackend {
         if (!available) return;
         final down = (event['downloadBps'] as num?)?.toInt() ?? 0;
         final up = (event['uploadBps'] as num?)?.toInt() ?? 0;
+        final downTotal = (event['downlinkTotal'] as num?)?.toInt() ?? 0;
+        final upTotal = (event['uplinkTotal'] as num?)?.toInt() ?? 0;
+        final connsIn = (event['connectionsIn'] as num?)?.toInt() ?? 0;
+        final connsOut = (event['connectionsOut'] as num?)?.toInt() ?? 0;
+        final memBytes = (event['memoryBytes'] as num?)?.toInt() ?? 0;
+        final goroutines = (event['goroutines'] as num?)?.toInt() ?? 0;
         final ts =
             (event['timestampMs'] as num?)?.toInt() ??
             DateTime.now().millisecondsSinceEpoch;
         final elapsed = _connectedAt == null
             ? _snapshot.elapsedSecs
             : DateTime.now().difference(_connectedAt!).inSeconds;
+        final sysPrefs = _snapshot.preferences.mobile.system;
+        _statsStore?.recordTrafficSample(
+          timestampMs: ts,
+          downloadBps: down,
+          uploadBps: up,
+          downlinkTotal: downTotal,
+          uplinkTotal: upTotal,
+          enabled: sysPrefs.enableTrafficStats,
+          retentionDays: sysPrefs.statsRetentionDays,
+        );
         _trafficHistory.removeWhere((p) => ts - p.timestampMs >= 60000);
         _trafficHistory.add(
           TrafficPoint(timestampMs: ts, downloadBps: down, uploadBps: up),
@@ -270,9 +309,21 @@ class MobileClientBackend extends RustClientBackend {
         if (_trafficHistory.length > 60) {
           _trafficHistory.removeRange(0, _trafficHistory.length - 60);
         }
+        final proxyDown = _sessionProxyDownTotal > 0
+            ? _sessionProxyDownTotal
+            : null;
+        final proxyUp = _sessionProxyUpTotal > 0 ? _sessionProxyUpTotal : null;
         _snapshot = _replaceSnapshot(
           downloadBps: down,
           uploadBps: up,
+          downlinkTotal: downTotal,
+          uplinkTotal: upTotal,
+          proxyDownlinkTotal: proxyDown,
+          proxyUplinkTotal: proxyUp,
+          connectionsIn: connsIn,
+          connectionsOut: connsOut,
+          memoryBytes: memBytes > 0 ? memBytes : _snapshot.memoryBytes,
+          goroutines: goroutines > 0 ? goroutines : _snapshot.goroutines,
           elapsedSecs: elapsed,
           trafficHistory: List<TrafficPoint>.unmodifiable(_trafficHistory),
         );
@@ -282,9 +333,57 @@ class MobileClientBackend extends RustClientBackend {
           'session_id': _activeSessionId,
           'download_bps': down,
           'upload_bps': up,
+          'downlink_total': downTotal,
+          'uplink_total': upTotal,
+          'proxy_downlink_total': ?proxyDown,
+          'proxy_uplink_total': ?proxyUp,
+          'connections_in': connsIn,
+          'connections_out': connsOut,
+          if (memBytes > 0) 'memory_bytes': memBytes,
+          if (goroutines > 0) 'goroutines': goroutines,
           'elapsed_secs': elapsed,
           'observed_at_ms': ts,
         });
+      case 'connections':
+        final rawItems = event['items'];
+        if (rawItems is! List) return;
+        final parsed = rawItems
+            .whereType<Map>()
+            .map(LiveConnection.fromMap)
+            .toList(growable: false);
+        _latestConnections = parsed;
+        final ts =
+            (event['timestampMs'] as num?)?.toInt() ??
+            DateTime.now().millisecondsSinceEpoch;
+        final sysPrefs = _snapshot.preferences.mobile.system;
+        final deltas = _statsStore?.recordConnections(
+          connections: parsed,
+          timestampMs: ts,
+          enabled: sysPrefs.enableTrafficStats,
+          desensitize: sysPrefs.desensitizeStats,
+          retentionDays: sysPrefs.statsRetentionDays,
+        );
+        if (deltas != null) {
+          _sessionProxyUpTotal += deltas.proxyUpDelta;
+          _sessionProxyDownTotal += deltas.proxyDownDelta;
+        }
+        if (!_connectionsEvents.isClosed) {
+          _connectionsEvents.add(parsed);
+        }
+      case 'clash_mode':
+        final rawMode = event['mode']?.toString();
+        if (rawMode != null && rawMode.isNotEmpty) {
+          final mode = LocalProxyRoutingMode.fromWire(rawMode);
+          if (_snapshot.activeRoutingMode != mode) {
+            _snapshot = _replaceSnapshot(
+              activeRoutingMode: mode,
+              preferences: _snapshot.preferences.copyWith(
+                localProxyRoutingMode: mode,
+              ),
+            );
+            _emitSnapshotEvent();
+          }
+        }
       case 'log':
         final rawEntries = event['entries'];
         if (rawEntries is! List) return;
@@ -329,13 +428,25 @@ class MobileClientBackend extends RustClientBackend {
           _clearLiveSessionState();
           _snapshot = _replaceSnapshot(
             phase: ConnectionPhase.disconnected,
+            reachability: ReachabilityState.unchecked,
             sessionId: null,
             runningProfile: null,
             activeIpRouting: null,
+            activeMobileSettings: null,
             connectedSinceMs: null,
             elapsedSecs: 0,
             downloadBps: null,
             uploadBps: null,
+            downlinkTotal: null,
+            uplinkTotal: null,
+            proxyDownlinkTotal: null,
+            proxyUplinkTotal: null,
+            connectionsIn: null,
+            connectionsOut: null,
+            memoryBytes: null,
+            goroutines: null,
+            outletIp: null,
+            outletCountryCode: null,
             trafficHistory: const [],
             lastError: revoked
                 ? ClientError(
@@ -696,6 +807,10 @@ class MobileClientBackend extends RustClientBackend {
   Future<void> _refreshNativeState() async {
     if (!_isAndroid || !vpnBridge.isSupported) return;
     final status = await vpnBridge.status();
+    _applyNativeStatus(status);
+  }
+
+  void _applyNativeStatus(AndroidVpnStatus status) {
     if (status.supportedAbis.isNotEmpty) {
       _supportedAbis = status.supportedAbis;
     }
@@ -751,6 +866,9 @@ class MobileClientBackend extends RustClientBackend {
       if (status.activeGroup.isNotEmpty) _activeGroup = status.activeGroup;
       if (status.activeNode.isNotEmpty) _activeNode = status.activeNode;
       _ensureHeartbeat(true);
+      final liveMode = status.clashMode.isNotEmpty
+          ? LocalProxyRoutingMode.fromWire(status.clashMode)
+          : _snapshot.preferences.localProxyRoutingMode;
       _snapshot = _replaceSnapshot(
         phase: ConnectionPhase.connected,
         core: core,
@@ -759,6 +877,25 @@ class MobileClientBackend extends RustClientBackend {
         runningProfile: _visibleRunningProfile(),
         activeGroup: _activeGroup ?? profile?.summary.selectorTag,
         activeNode: _activeNode ?? profile?.summary.preferredNode,
+        activeRoutingMode: liveMode,
+        downlinkTotal: status.downlinkTotal > 0
+            ? status.downlinkTotal
+            : _snapshot.downlinkTotal,
+        uplinkTotal: status.uplinkTotal > 0
+            ? status.uplinkTotal
+            : _snapshot.uplinkTotal,
+        connectionsIn: status.trafficAvailable
+            ? status.connectionsIn
+            : _snapshot.connectionsIn,
+        connectionsOut: status.trafficAvailable
+            ? status.connectionsOut
+            : _snapshot.connectionsOut,
+        memoryBytes: status.memoryBytes > 0
+            ? status.memoryBytes
+            : _snapshot.memoryBytes,
+        goroutines: status.goroutines > 0
+            ? status.goroutines
+            : _snapshot.goroutines,
         connectedSinceMs: _connectedAt!.millisecondsSinceEpoch,
         elapsedSecs: DateTime.now().difference(_connectedAt!).inSeconds,
         logs: List<LogEntry>.unmodifiable(_logs),
@@ -862,9 +999,16 @@ class MobileClientBackend extends RustClientBackend {
     _connectedAt = null;
     _runningProfile = null;
     _activeIpRouting = null;
+    _activeMobileSettings = null;
+    _activeLocalMixedPort = null;
     _activeGroup = null;
     _activeNode = null;
     _clashApi = null;
+    _latestConnections = const [];
+    _sessionProxyDownTotal = 0;
+    _sessionProxyUpTotal = 0;
+    _statsStore?.resetSessionCounters();
+    unawaited(_statsStore?.save());
     _trafficHistory.clear();
   }
 
@@ -890,8 +1034,32 @@ class MobileClientBackend extends RustClientBackend {
   @override
   Future<UserPreferences> updatePreferences(UserPreferences prefs) async {
     if (!_initialized) await initApp();
+    final previous = _snapshot.preferences;
     _snapshot = _replaceSnapshot(preferences: prefs);
     await _persistPreferences();
+    if (prefs.mobile.system.statsRetentionDays !=
+        previous.mobile.system.statsRetentionDays) {
+      _statsStore?.prune(
+        retentionDays: prefs.mobile.system.statsRetentionDays,
+      );
+      unawaited(_statsStore?.save());
+    }
+    if (_isAndroid &&
+        vpnBridge.isSupported &&
+        (prefs.mobile.system.autoConnectAtBoot !=
+                previous.mobile.system.autoConnectAtBoot ||
+            !listEquals(
+              prefs.mobile.system.allowedAutomationPackages,
+              previous.mobile.system.allowedAutomationPackages,
+            ))) {
+      unawaited(
+        vpnBridge.updateAutomationConfig(
+          autoConnectAtBoot: prefs.mobile.system.autoConnectAtBoot,
+          allowedAutomationPackages:
+              prefs.mobile.system.allowedAutomationPackages,
+        ),
+      );
+    }
     _emitSnapshotEvent();
     return prefs;
   }
@@ -904,8 +1072,28 @@ class MobileClientBackend extends RustClientBackend {
 
   @override
   Future<AppSnapshot> setRoutingMode(LocalProxyRoutingMode mode) async {
+    if (!_initialized) await initApp();
+    if (_snapshot.phase == ConnectionPhase.connected &&
+        _isAndroid &&
+        vpnBridge.isSupported) {
+      final nativeRes = await vpnBridge.setClashMode(mode.wire);
+      if (!nativeRes.ok) {
+        final apiOk = await _clashApi?.setMode(mode.wire) ?? false;
+        if (!apiOk) {
+          throw ClientError(
+            code: 'control_api_lost',
+            stage: 'control_api',
+            retryable: true,
+            userMessage: nativeRes.message ?? '切换分流模式失败，请稍后重试',
+          );
+        }
+      }
+      _pushLog(LogLevel.info, '已实时切换分流模式为：${mode.label}');
+    }
     final prefs = _snapshot.preferences.copyWith(localProxyRoutingMode: mode);
-    await updatePreferences(prefs);
+    _snapshot = _replaceSnapshot(preferences: prefs, activeRoutingMode: mode);
+    await _persistPreferences();
+    _emitSnapshotEvent();
     return _snapshot;
   }
 
@@ -964,6 +1152,7 @@ class MobileClientBackend extends RustClientBackend {
     await _persistProfiles();
 
     var status = await vpnBridge.status();
+    _applyNativeStatus(status);
     if (!status.runtimeAvailable && !status.coreAvailable) {
       const error = ClientError(
         code: 'core_unavailable',
@@ -1021,7 +1210,8 @@ class MobileClientBackend extends RustClientBackend {
       unawaited(vpnBridge.requestNotificationPermission());
     }
 
-    // Materialize isolated runtime config (Android TUN + local rules + IP routing + Clash API).
+    // Materialize isolated runtime config (Android TUN + Per-App + local rules +
+    // local whitelist + diversion presets/custom rules + Clash mode + Clash API).
     final rawConfig =
         jsonDecode(await record.configFile.readAsString())
             as Map<String, dynamic>;
@@ -1031,6 +1221,8 @@ class MobileClientBackend extends RustClientBackend {
       _runtimeDirectory.path,
       'cache-${record.id}-v${record.summary.revision}.db',
     );
+    final mobilePrefs = _snapshot.preferences.mobile;
+    final routingMode = _snapshot.preferences.localProxyRoutingMode;
     final materialized = materializeAndroidRuntimeConfig(
       rawConfig,
       cacheDbPath: cacheDbPath,
@@ -1039,6 +1231,8 @@ class MobileClientBackend extends RustClientBackend {
       ruleLocalPaths: record.ruleLocalPaths,
       preferredNode: record.preferredNode ?? record.summary.preferredNode,
       ipRouting: _snapshot.preferences.ipRouting,
+      routingMode: routingMode,
+      mobileSettings: mobilePrefs,
     );
     final runtimeConfigFile = File(
       p.join(_runtimeDirectory.path, 'active-config.json'),
@@ -1053,13 +1247,18 @@ class MobileClientBackend extends RustClientBackend {
     _emitSnapshotEvent();
     _pushLog(
       LogLevel.info,
-      '正在启动配置「${record.summary.name}」(v${record.summary.revision})…',
+      '正在启动配置「${record.summary.name}」(v${record.summary.revision} · ${routingMode.label})…',
     );
 
     await vpnBridge.start(
       configPath: runtimeConfigFile.path,
       profileName: record.summary.name,
       activeNode: materialized.effectiveDefaultNode,
+      allowBypass: mobilePrefs.tun.allowBypass,
+      wakeLock: mobilePrefs.system.wakeLock,
+      showNotificationSpeed: mobilePrefs.system.showNotificationSpeed,
+      autoConnectAtBoot: mobilePrefs.system.autoConnectAtBoot,
+      allowedAutomationPackages: mobilePrefs.system.allowedAutomationPackages,
     );
     AndroidVpnStatus finalStatus = status;
     for (var i = 0; i < 100; i++) {
@@ -1100,6 +1299,9 @@ class MobileClientBackend extends RustClientBackend {
     _connectedAt = DateTime.now();
     _runningProfile = record.summary;
     _activeIpRouting = _snapshot.preferences.ipRouting;
+    _activeMobileSettings = mobilePrefs;
+    _lastMaterializedConfig = materialized.config;
+    _activeLocalMixedPort = materialized.localMixedPort;
     _activeGroup = finalStatus.activeGroup.isNotEmpty
         ? finalStatus.activeGroup
         : materialized.selectorTag;
@@ -1107,22 +1309,44 @@ class MobileClientBackend extends RustClientBackend {
         ? finalStatus.activeNode
         : materialized.effectiveDefaultNode;
     _clashApi = MobileClashApiClient(port: clashPort, secret: clashSecret);
+    _sessionProxyDownTotal = 0;
+    _sessionProxyUpTotal = 0;
+    _statsStore?.resetSessionCounters();
     _trafficHistory.clear();
     _ensureHeartbeat(true);
 
     _snapshot = _replaceSnapshot(
       phase: ConnectionPhase.connected,
+      reachability: ReachabilityState.unchecked,
       sessionId: _activeSessionId,
       runningProfile: _visibleRunningProfile(),
       activeGroup: _activeGroup,
       activeNode: _activeNode,
+      activeRoutingMode: routingMode,
       activeIpRouting: _activeIpRouting,
+      activeMobileSettings: _activeMobileSettings,
+      downlinkTotal: 0,
+      uplinkTotal: 0,
+      proxyDownlinkTotal: null,
+      proxyUplinkTotal: null,
+      connectionsIn: 0,
+      connectionsOut: 0,
+      memoryBytes: null,
+      goroutines: null,
+      outletIp: null,
+      outletCountryCode: null,
       connectedSinceMs: _connectedAt!.millisecondsSinceEpoch,
       elapsedSecs: 0,
       profiles: _activeSummaries(),
       lastError: null,
     );
     _emitSnapshotEvent();
+    if (_connectionWatchers > 0) {
+      unawaited(vpnBridge.setConnectionsWatching(true));
+    }
+    if (Platform.isAndroid) {
+      unawaited(refreshOutletIp());
+    }
     return _activeSessionId!;
   }
 
@@ -1180,19 +1404,32 @@ class MobileClientBackend extends RustClientBackend {
       await vpnBridge.stop();
     }
     final wasConnected = _snapshot.phase.isConnectedOrDegraded;
+    await _statsStore?.save();
     _clearLiveSessionState();
     if (wasConnected) {
       _pushLog(LogLevel.info, '已断开 Android VPN 代理连接');
     }
     _snapshot = _replaceSnapshot(
       phase: ConnectionPhase.disconnected,
+      reachability: ReachabilityState.unchecked,
       sessionId: null,
       runningProfile: null,
       activeIpRouting: null,
+      activeMobileSettings: null,
       connectedSinceMs: null,
       elapsedSecs: 0,
       downloadBps: null,
       uploadBps: null,
+      downlinkTotal: null,
+      uplinkTotal: null,
+      proxyDownlinkTotal: null,
+      proxyUplinkTotal: null,
+      connectionsIn: null,
+      connectionsOut: null,
+      memoryBytes: null,
+      goroutines: null,
+      outletIp: null,
+      outletCountryCode: null,
       trafficHistory: const [],
       profiles: _activeSummaries(),
       lastError: null,
@@ -2292,6 +2529,9 @@ class MobileClientBackend extends RustClientBackend {
       _activeGroup = actualGroup;
       _activeNode = memberTag;
       _pushLog(LogLevel.info, '已实时切换至节点：${record.summary.nodeLabel(memberTag)}');
+      if (Platform.isAndroid) {
+        unawaited(refreshOutletIp());
+      }
     }
 
     // Persist preference without bumping config revision (no reconnect needed).
@@ -2400,6 +2640,8 @@ class MobileClientBackend extends RustClientBackend {
     _logs.clear();
     _startupDiagnostics.clear();
     _trafficHistory.clear();
+    _lastMaterializedConfig = null;
+    await _statsStore?.clear();
 
     for (final dir in [
       _profilesDirectory,
@@ -2456,6 +2698,271 @@ class MobileClientBackend extends RustClientBackend {
 
   @override
   Future<AppSnapshot> recheckRecovery() => getSnapshot();
+
+  @override
+  Future<void> setAppForeground(bool foreground) async {
+    if (_isAndroid && vpnBridge.isSupported) {
+      await vpnBridge.setAppInForeground(foreground);
+    }
+    if (foreground && _initialized) {
+      await _refreshNativeState();
+      _emitSnapshotEvent();
+    }
+  }
+
+  @override
+  Future<bool> resetNetworkConnections() async {
+    if (_snapshot.phase != ConnectionPhase.connected) return false;
+    if (_isAndroid && vpnBridge.isSupported) {
+      final res = await vpnBridge.resetNetwork();
+      if (res.ok) return true;
+    }
+    return await _clashApi?.closeAllConnections() ?? false;
+  }
+
+  @override
+  Stream<List<LiveConnection>> watchLiveConnections() {
+    late StreamController<List<LiveConnection>> controller;
+    StreamSubscription<List<LiveConnection>>? sub;
+    Timer? pollTimer;
+
+    controller = StreamController<List<LiveConnection>>(
+      onListen: () {
+        _connectionWatchers++;
+        if (_latestConnections.isNotEmpty) {
+          controller.add(_latestConnections);
+        }
+        if (_isAndroid && vpnBridge.isSupported && _connectionWatchers == 1) {
+          unawaited(vpnBridge.setConnectionsWatching(true));
+        }
+        sub = _connectionsEvents.stream.listen(controller.add);
+        // Fetch initial snapshot immediately & fallback-poll Clash API if native stream is idle.
+        unawaited(() async {
+          final snap = await getLiveConnections();
+          if (!controller.isClosed && snap.isNotEmpty) {
+            controller.add(snap);
+          }
+        }());
+        pollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+          if (controller.isClosed ||
+              _snapshot.phase != ConnectionPhase.connected) {
+            return;
+          }
+          if (_latestConnections.isEmpty && _clashApi != null) {
+            final conns = await _clashApi!.getConnections();
+            if (!controller.isClosed && conns.isNotEmpty) {
+              _latestConnections = conns;
+              controller.add(conns);
+            }
+          }
+        });
+      },
+      onCancel: () async {
+        pollTimer?.cancel();
+        await sub?.cancel();
+        _connectionWatchers = (_connectionWatchers - 1).clamp(0, 1000);
+        if (_isAndroid && vpnBridge.isSupported && _connectionWatchers == 0) {
+          unawaited(vpnBridge.setConnectionsWatching(false));
+        }
+      },
+    );
+    return controller.stream;
+  }
+
+  @override
+  Future<List<LiveConnection>> getLiveConnections() async {
+    if (_snapshot.phase != ConnectionPhase.connected) return const [];
+    if (_isAndroid && vpnBridge.isSupported) {
+      final native = await vpnBridge.getConnectionsSnapshot();
+      if (native.isNotEmpty) {
+        _latestConnections = native;
+        return native;
+      }
+    }
+    final api = _clashApi;
+    if (api != null) {
+      final conns = await api.getConnections();
+      if (conns.isNotEmpty) {
+        _latestConnections = conns;
+      }
+      return conns;
+    }
+    return _latestConnections;
+  }
+
+  @override
+  Future<bool> closeLiveConnection(String id) async {
+    if (_snapshot.phase != ConnectionPhase.connected) return false;
+    if (_isAndroid && vpnBridge.isSupported) {
+      final ok = await vpnBridge.closeConnection(id);
+      if (ok) return true;
+    }
+    return await _clashApi?.closeConnection(id) ?? false;
+  }
+
+  @override
+  Future<bool> closeAllLiveConnections() async {
+    if (_snapshot.phase != ConnectionPhase.connected) return false;
+    if (_isAndroid && vpnBridge.isSupported) {
+      final ok = await vpnBridge.closeAllConnections();
+      if (ok) return true;
+    }
+    return await _clashApi?.closeAllConnections() ?? false;
+  }
+
+  @override
+  Future<InstalledAppsResult> listInstalledApps() async {
+    if (!_isAndroid || !vpnBridge.isSupported) {
+      return const InstalledAppsResult(apps: [], permissionRestricted: false);
+    }
+    return vpnBridge.listInstalledApps();
+  }
+
+  @override
+  Future<List<WindowsAppEntry>> listWindowsApps() async => const [];
+
+  @override
+  Future<AppIconBytes?> getAppIcon(String packageName) async {
+    if (!_isAndroid || !vpnBridge.isSupported) return null;
+    return vpnBridge.getAppIcon(packageName);
+  }
+
+  @override
+  Future<RouteDiagnosisResult> diagnoseRoute({
+    String? domain,
+    String? ip,
+    String? packageName,
+    String? wifiSsid,
+    String? networkType,
+    int? port,
+  }) async {
+    if (!_initialized) await initApp();
+    var config = _lastMaterializedConfig;
+    if (config == null) {
+      final id = _snapshot.activeProfileId;
+      final record = id == null ? null : _profiles[id];
+      if (record == null) {
+        return const RouteDiagnosisResult(
+          inputSummary: '未选择配置',
+          clashMode: 'rule',
+          matchedRule: '无可用配置',
+          matchedDetail: '请先导入或启用一份配置后再进行分流诊断',
+          outbound: '—',
+          isFinalFallback: true,
+        );
+      }
+      final rawConfig =
+          jsonDecode(await record.configFile.readAsString())
+              as Map<String, dynamic>;
+      config = materializeAndroidRuntimeConfig(
+        rawConfig,
+        cacheDbPath: p.join(_runtimeDirectory.path, 'diag-cache.db'),
+        clashApiPort: 19090,
+        clashApiSecret: 'diag',
+        ruleLocalPaths: record.ruleLocalPaths,
+        preferredNode: record.preferredNode ?? record.summary.preferredNode,
+        ipRouting: _snapshot.preferences.ipRouting,
+        routingMode: _snapshot.effectiveRoutingMode,
+        mobileSettings: _snapshot.preferences.mobile,
+      ).config;
+    }
+    return diagnoseMaterializedRoute(
+      config,
+      domain: domain,
+      ip: ip,
+      packageName: packageName,
+      wifiSsid: wifiSsid,
+      networkType: networkType,
+      port: port,
+      clashMode: _snapshot.effectiveRoutingMode.wire,
+    );
+  }
+
+  @override
+  Future<OutletIpInfo?> refreshOutletIp() async {
+    if (_snapshot.phase != ConnectionPhase.connected || _outletProbeInFlight) {
+      return null;
+    }
+    final api = _clashApi;
+    if (api == null) return null;
+    _outletProbeInFlight = true;
+    final sessionAtStart = _activeSessionId;
+    try {
+      final info = await api.probeOutletIp(proxyPort: _activeLocalMixedPort);
+      if (_activeSessionId != sessionAtStart ||
+          _snapshot.phase != ConnectionPhase.connected) {
+        return null;
+      }
+      if (info != null) {
+        _snapshot = _replaceSnapshot(
+          reachability: ReachabilityState.available,
+          outletIp: info.ip,
+          outletCountryCode: info.countryCode,
+        );
+      } else {
+        // Fallback: probe active node delay through Clash API to verify reachability.
+        final delay = _activeNode != null
+            ? await api.probeDelay(_activeNode!)
+            : null;
+        if (_activeSessionId != sessionAtStart) return null;
+        _snapshot = _replaceSnapshot(
+          reachability: delay != null
+              ? ReachabilityState.available
+              : ReachabilityState.unreachable,
+        );
+      }
+      _emitSnapshotEvent();
+      return info;
+    } finally {
+      _outletProbeInFlight = false;
+    }
+  }
+
+  @override
+  Future<TrafficStatsSnapshot> getTrafficStats() async {
+    if (!_initialized) await initApp();
+    final sys = _snapshot.preferences.mobile.system;
+    return _statsStore?.snapshot(
+          enabled: sys.enableTrafficStats,
+          retentionDays: sys.statsRetentionDays,
+        ) ??
+        TrafficStatsSnapshot(
+          enabled: sys.enableTrafficStats,
+          retentionDays: sys.statsRetentionDays,
+        );
+  }
+
+  @override
+  Future<void> clearTrafficStats() async {
+    if (!_initialized) await initApp();
+    await _statsStore?.clear();
+  }
+
+  @override
+  Future<MobileSystemStatus> getMobileSystemStatus() async {
+    if (!_isAndroid || !vpnBridge.isSupported) {
+      return const MobileSystemStatus();
+    }
+    return vpnBridge.getSystemStatus();
+  }
+
+  @override
+  Future<bool> setExcludeFromRecents(bool exclude) async {
+    if (!_isAndroid || !vpnBridge.isSupported) return false;
+    return vpnBridge.setExcludeFromRecents(exclude);
+  }
+
+  @override
+  Future<bool> requestIgnoreBatteryOptimizations() async {
+    if (!_isAndroid || !vpnBridge.isSupported) return false;
+    return vpnBridge.requestIgnoreBatteryOptimizations();
+  }
+
+  @override
+  Future<bool> openAppSettings() async {
+    if (!_isAndroid || !vpnBridge.isSupported) return false;
+    return vpnBridge.openAppSettings();
+  }
 
   @override
   Future<CoreInfo> inspectCore() async {
@@ -3382,6 +3889,7 @@ class MobileClientBackend extends RustClientBackend {
 
   AppSnapshot _replaceSnapshot({
     ConnectionPhase? phase,
+    ReachabilityState? reachability,
     Object? sessionId = _keepSnapshotValue,
     Object? runningProfile = _keepSnapshotValue,
     Object? activeProfileId = _keepSnapshotValue,
@@ -3391,12 +3899,24 @@ class MobileClientBackend extends RustClientBackend {
     Object? activeGroup = _keepSnapshotValue,
     Object? activeNode = _keepSnapshotValue,
     Object? preferredNode = _keepSnapshotValue,
+    Object? activeRoutingMode = _keepSnapshotValue,
     Object? activeIpRouting = _keepSnapshotValue,
+    Object? activeMobileSettings = _keepSnapshotValue,
     Object? lastError = _keepSnapshotValue,
     Object? connectedSinceMs = _keepSnapshotValue,
     int? elapsedSecs,
     Object? downloadBps = _keepSnapshotValue,
     Object? uploadBps = _keepSnapshotValue,
+    Object? downlinkTotal = _keepSnapshotValue,
+    Object? uplinkTotal = _keepSnapshotValue,
+    Object? proxyDownlinkTotal = _keepSnapshotValue,
+    Object? proxyUplinkTotal = _keepSnapshotValue,
+    Object? connectionsIn = _keepSnapshotValue,
+    Object? connectionsOut = _keepSnapshotValue,
+    Object? memoryBytes = _keepSnapshotValue,
+    Object? goroutines = _keepSnapshotValue,
+    Object? outletIp = _keepSnapshotValue,
+    Object? outletCountryCode = _keepSnapshotValue,
     List<TrafficPoint>? trafficHistory,
     UserPreferences? preferences,
     List<LogEntry>? logs,
@@ -3435,22 +3955,62 @@ class MobileClientBackend extends RustClientBackend {
                   : null) ??
               _snapshot.preferredNode)
         : preferredNode as String?;
+    final nextActiveRoutingMode = identical(activeRoutingMode, _keepSnapshotValue)
+        ? (_snapshot.activeRoutingMode ??
+              (preferences ?? _snapshot.preferences).localProxyRoutingMode)
+        : activeRoutingMode as LocalProxyRoutingMode?;
     final nextActiveIpRouting = identical(activeIpRouting, _keepSnapshotValue)
         ? _snapshot.activeIpRouting
         : activeIpRouting as IpRouting?;
+    final nextActiveMobileSettings =
+        identical(activeMobileSettings, _keepSnapshotValue)
+        ? _snapshot.activeMobileSettings
+        : activeMobileSettings as MobileProxySettings?;
     final nextDownloadBps = identical(downloadBps, _keepSnapshotValue)
         ? _snapshot.downloadBps
         : downloadBps as int?;
     final nextUploadBps = identical(uploadBps, _keepSnapshotValue)
         ? _snapshot.uploadBps
         : uploadBps as int?;
+    final nextDownlinkTotal = identical(downlinkTotal, _keepSnapshotValue)
+        ? _snapshot.downlinkTotal
+        : downlinkTotal as int?;
+    final nextUplinkTotal = identical(uplinkTotal, _keepSnapshotValue)
+        ? _snapshot.uplinkTotal
+        : uplinkTotal as int?;
+    final nextProxyDownlinkTotal =
+        identical(proxyDownlinkTotal, _keepSnapshotValue)
+        ? _snapshot.proxyDownlinkTotal
+        : proxyDownlinkTotal as int?;
+    final nextProxyUplinkTotal = identical(proxyUplinkTotal, _keepSnapshotValue)
+        ? _snapshot.proxyUplinkTotal
+        : proxyUplinkTotal as int?;
+    final nextConnectionsIn = identical(connectionsIn, _keepSnapshotValue)
+        ? _snapshot.connectionsIn
+        : connectionsIn as int?;
+    final nextConnectionsOut = identical(connectionsOut, _keepSnapshotValue)
+        ? _snapshot.connectionsOut
+        : connectionsOut as int?;
+    final nextMemoryBytes = identical(memoryBytes, _keepSnapshotValue)
+        ? _snapshot.memoryBytes
+        : memoryBytes as int?;
+    final nextGoroutines = identical(goroutines, _keepSnapshotValue)
+        ? _snapshot.goroutines
+        : goroutines as int?;
+    final nextOutletIp = identical(outletIp, _keepSnapshotValue)
+        ? _snapshot.outletIp
+        : outletIp as String?;
+    final nextOutletCountryCode =
+        identical(outletCountryCode, _keepSnapshotValue)
+        ? _snapshot.outletCountryCode
+        : outletCountryCode as String?;
 
     return AppSnapshot(
       seq: bumpSequence ? _snapshot.seq + 1 : _snapshot.seq,
       operationId: null,
       sessionId: nextSessionId,
       phase: phase ?? _snapshot.phase,
-      reachability: _snapshot.reachability,
+      reachability: reachability ?? _snapshot.reachability,
       core: core ?? _snapshot.core,
       activeProfileId: nextActiveProfileId,
       portalProfileId: nextPortalProfileId,
@@ -3460,10 +4020,11 @@ class MobileClientBackend extends RustClientBackend {
       activeNode: nextActiveNode,
       preferredNode: nextPreferredNode,
       activeProxyMode: ProxyMode.tun,
-      activeRoutingMode: _snapshot.preferences.localProxyRoutingMode,
+      activeRoutingMode: nextActiveRoutingMode,
       activeLocalProxyPort: null,
       activeBypassLocalAddresses: null,
       activeIpRouting: nextActiveIpRouting,
+      activeMobileSettings: nextActiveMobileSettings,
       cleanupRequired: false,
       systemProxyActive: false,
       controlApiHealthy: (phase ?? _snapshot.phase).isConnectedOrDegraded,
@@ -3471,6 +4032,16 @@ class MobileClientBackend extends RustClientBackend {
       elapsedSecs: elapsedSecs ?? _snapshot.elapsedSecs,
       downloadBps: nextDownloadBps,
       uploadBps: nextUploadBps,
+      downlinkTotal: nextDownlinkTotal,
+      uplinkTotal: nextUplinkTotal,
+      proxyDownlinkTotal: nextProxyDownlinkTotal,
+      proxyUplinkTotal: nextProxyUplinkTotal,
+      connectionsIn: nextConnectionsIn,
+      connectionsOut: nextConnectionsOut,
+      memoryBytes: nextMemoryBytes,
+      goroutines: nextGoroutines,
+      outletIp: nextOutletIp,
+      outletCountryCode: nextOutletCountryCode,
       trafficHistory: trafficHistory ?? _snapshot.trafficHistory,
       logs: logs ?? _snapshot.logs,
       startupDiagnostics: startupDiagnostics ?? _snapshot.startupDiagnostics,
@@ -3631,11 +4202,22 @@ class MobileClientBackend extends RustClientBackend {
     'active_proxy_mode': snapshot.activeProxyMode?.wire,
     'active_routing_mode': snapshot.activeRoutingMode?.wire,
     'active_ip_routing': snapshot.activeIpRouting?.toJson(),
+    'active_mobile_settings': snapshot.activeMobileSettings?.toJson(),
     'control_api_healthy': snapshot.controlApiHealthy,
     'connected_since_ms': snapshot.connectedSinceMs,
     'elapsed_secs': snapshot.elapsedSecs,
     'download_bps': snapshot.downloadBps,
     'upload_bps': snapshot.uploadBps,
+    'downlink_total': snapshot.downlinkTotal,
+    'uplink_total': snapshot.uplinkTotal,
+    'proxy_downlink_total': snapshot.proxyDownlinkTotal,
+    'proxy_uplink_total': snapshot.proxyUplinkTotal,
+    'connections_in': snapshot.connectionsIn,
+    'connections_out': snapshot.connectionsOut,
+    'memory_bytes': snapshot.memoryBytes,
+    'goroutines': snapshot.goroutines,
+    'outlet_ip': snapshot.outletIp,
+    'outlet_country_code': snapshot.outletCountryCode,
     'traffic_history': [
       for (final pt in snapshot.trafficHistory)
         {

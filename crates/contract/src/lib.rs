@@ -589,6 +589,57 @@ pub struct IpRouting {
     pub fallback: Option<IpTarget>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppRuleTarget {
+    Direct,
+    Proxy,
+    Block,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppMatchKind {
+    #[default]
+    ProcessName,
+    ProcessPath,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppRule {
+    /// Executable filename (e.g. `chrome.exe`) or full path (e.g. `C:\...\chrome.exe`).
+    pub value: String,
+    #[serde(default)]
+    pub match_kind: AppMatchKind,
+    pub target: AppRuleTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppRouting {
+    #[serde(default)]
+    pub rules: Vec<AppRule>,
+    /// None continues through IP routing / original profile rules.
+    /// Some(Direct) acts as whitelist mode (only Proxy-matched apps use proxy; unmatched apps go Direct).
+    /// Some(Proxy) routes all unmatched apps through the active proxy selector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<IpTarget>,
+}
+
+/// Discovered Windows application or running process for the Per-App picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsAppEntry {
+    pub process_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_path: Option<String>,
+    pub display_name: String,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub is_system: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UserPreferences {
     pub high_contrast: bool,
@@ -610,6 +661,8 @@ pub struct UserPreferences {
     pub local_proxy_routing_mode: LocalProxyRoutingMode,
     #[serde(default)]
     pub ip_routing: IpRouting,
+    #[serde(default)]
+    pub app_routing: AppRouting,
     #[serde(default = "default_local_proxy_port")]
     pub local_proxy_port: u16,
     #[serde(default = "default_true")]
@@ -637,6 +690,7 @@ impl Default for UserPreferences {
             proxy_mode: ProxyMode::LocalProxy,
             local_proxy_routing_mode: LocalProxyRoutingMode::Rule,
             ip_routing: IpRouting::default(),
+            app_routing: AppRouting::default(),
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: true,
             bypass_local_addresses: true,
@@ -701,6 +755,8 @@ pub struct AppSnapshot {
     pub active_bypass_local_addresses: Option<bool>,
     #[serde(default)]
     pub active_ip_routing: Option<IpRouting>,
+    #[serde(default)]
+    pub active_app_routing: Option<AppRouting>,
     #[serde(default)]
     pub cleanup_required: bool,
     #[serde(default)]
@@ -826,7 +882,10 @@ pub enum HelperRequest {
         proxy_mode: ProxyMode,
         #[serde(default)]
         routing_mode: LocalProxyRoutingMode,
+        #[serde(default)]
         ip_routing: IpRouting,
+        #[serde(default)]
+        app_routing: AppRouting,
         #[serde(default = "default_local_proxy_port")]
         local_proxy_port: u16,
         #[serde(default)]

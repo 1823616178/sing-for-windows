@@ -236,6 +236,7 @@ pub struct RuntimeMaterializePlan {
     /// Routing mode for LocalProxy (`rule`, `global` or `direct`).
     pub routing_mode: LocalProxyRoutingMode,
     pub ip_routing: chengliu_contract::IpRouting,
+    pub app_routing: chengliu_contract::AppRouting,
     /// Loopback TCP port for the mixed HTTP+SOCKS5 inbound in LocalProxy mode.
     pub local_proxy_port: u16,
     /// Whether the TUN inbound should include IPv6 addresses and `::/0` routing.
@@ -507,13 +508,31 @@ pub fn materialize_runtime_config(
         }
     }
 
-    // Local global mode must take precedence over the custom IP rules.
+    let original_dns_final = root
+        .get("dns")
+        .and_then(Value::as_object)
+        .and_then(|dns| dns.get("final"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    // Local global mode must take precedence over the custom IP and app rules.
     super::ip_routing::apply(&mut root, &selector_tag, &plan.ip_routing)?;
+    super::app_routing::apply(
+        &mut root,
+        &selector_tag,
+        &plan.app_routing,
+        plan.ip_routing.rules.len(),
+    )?;
 
     // 4b. In LocalProxy mode, wire `clash_mode` rules so `rule`, `global` and `direct` modes can be
     //     selected at launch and switched live via Clash API PATCH /configs without restarting.
     if plan.proxy_mode == ProxyMode::LocalProxy {
-        inject_local_proxy_clash_mode_rules(&mut root, &selector_tag);
+        inject_local_proxy_clash_mode_rules(
+            &mut root,
+            &selector_tag,
+            original_dns_final.as_deref(),
+        );
     }
 
     // 5. Inject isolated cache_file and restricted loopback Clash API.
@@ -599,7 +618,7 @@ pub(super) fn is_leading_infra_route_rule(rule: &Value) -> bool {
     false
 }
 
-fn is_leading_infra_dns_rule(rule: &Value) -> bool {
+pub(super) fn is_leading_infra_dns_rule(rule: &Value) -> bool {
     let Some(obj) = rule.as_object() else {
         return false;
     };
@@ -660,7 +679,7 @@ fn ensure_dns_hijack_rule(root: &mut Map<String, Value>) {
     );
 }
 
-fn ensure_direct_outbound(root: &mut Map<String, Value>) -> Option<String> {
+pub(super) fn ensure_direct_outbound(root: &mut Map<String, Value>) -> Option<String> {
     let outbounds = root.get_mut("outbounds")?.as_array_mut()?;
     if let Some(tag) = outbounds
         .iter()
@@ -704,7 +723,7 @@ fn has_catchall_dns_mode_rule(rules: &[Value], mode: &str, server: &str) -> bool
     })
 }
 
-fn find_direct_dns_server(root: &Map<String, Value>) -> Option<String> {
+pub(super) fn find_direct_dns_server(root: &Map<String, Value>) -> Option<String> {
     let direct_outbounds: HashSet<&str> = root
         .get("outbounds")
         .and_then(Value::as_array)
@@ -741,12 +760,18 @@ fn find_direct_dns_server(root: &Map<String, Value>) -> Option<String> {
             servers.iter().find_map(|server| {
                 let obj = server.as_object()?;
                 let tag = obj.get("tag")?.as_str()?;
-                obj.get("detour").is_none().then(|| tag.to_owned())
+                let server_type = obj.get("type").and_then(Value::as_str);
+                (!matches!(server_type, Some("fakeip" | "rcode")) && obj.get("detour").is_none())
+                    .then(|| tag.to_owned())
             })
         })
 }
 
-fn inject_local_proxy_clash_mode_rules(root: &mut Map<String, Value>, selector_tag: &str) {
+fn inject_local_proxy_clash_mode_rules(
+    root: &mut Map<String, Value>,
+    selector_tag: &str,
+    original_dns_final: Option<&str>,
+) {
     // Omitting route.final selects the first outbound, even if it is direct.
     let first_outbound = root["outbounds"][0]["tag"]
         .as_str()
@@ -803,14 +828,18 @@ fn inject_local_proxy_clash_mode_rules(root: &mut Map<String, Value>, selector_t
         }
     }
 
-    // Global mode uses dns.final. Direct mode selects the first DNS server that
+    // Global mode uses original dns.final. Direct mode selects the first DNS server that
     // does not detour through another outbound, preserving split-DNS profiles.
     if let Some(Value::Object(dns_obj)) = root.get_mut("dns") {
-        let final_dns = dns_obj
-            .get("final")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
+        let final_dns = original_dns_final
+            .map(ToString::to_string)
+            .or_else(|| {
+                dns_obj
+                    .get("final")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            });
         if final_dns.is_some() || direct_dns_server.is_some() {
             let rules_entry = dns_obj
                 .entry("rules".to_string())

@@ -59,6 +59,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal class AndroidLibboxPlatform(
     private val service: ChengliuVpnService,
+    private val allowBypass: Boolean = false,
+    private val onUnderlyingNetworkChanged: (() -> Unit)? = null,
 ) : PlatformInterface {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val dnsExecutor = Executors.newCachedThreadPool()
@@ -87,6 +89,10 @@ internal class AndroidLibboxPlatform(
         val builder = service.Builder()
             .setSession("澄流")
             .setMtu(options.mtu)
+
+        if (allowBypass) {
+            builder.allowBypass()
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
@@ -123,7 +129,9 @@ internal class AndroidLibboxPlatform(
                 options.inet6RouteRange.toList().forEach { builder.addRoute(it.address(), it.prefix()) }
             }
             val includePackages = options.includePackage.toList()
+                .filter { it.isNotBlank() && it != service.packageName }
             val excludePackages = options.excludePackage.toList()
+                .filter { it.isNotBlank() }
             // Android VpnService.Builder forbids mixing allowed and disallowed packages.
             if (includePackages.isNotEmpty()) {
                 includePackages.forEach { packageName ->
@@ -320,7 +328,10 @@ internal class AndroidLibboxPlatform(
 
     override fun includeAllNetworks(): Boolean = false
 
-    override fun readWIFIState(): WIFIState = WIFIState("", "")
+    override fun readWIFIState(): WIFIState {
+        val (ssid, bssid) = AndroidAppInventory.readWifiInfo(service)
+        return WIFIState(ssid, bssid)
+    }
 
     override fun clearDNSCache() = Unit
 
@@ -425,6 +436,7 @@ internal class AndroidLibboxPlatform(
         updateVpnUnderlyingNetworks(network)
         val isExpensive = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         listener.updateDefaultInterface(name, index, isExpensive, false)
+        onUnderlyingNetworkChanged?.invoke()
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)

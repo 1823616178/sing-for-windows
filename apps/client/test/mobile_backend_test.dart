@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:chengliu/bridge/android_vpn_bridge.dart';
 import 'package:chengliu/bridge/mobile_client_backend.dart';
 import 'package:chengliu/bridge/mobile_config_materializer.dart';
+import 'package:chengliu/bridge/mobile_traffic_stats.dart';
 import 'package:chengliu/bridge/mobile_updater.dart';
 import 'package:chengliu/models/client_models.dart';
 
@@ -164,8 +165,23 @@ void main() {
       expect(rules[0]['action'], 'sniff');
       expect(rules[1]['action'], 'hijack-dns');
       expect(rules[2]['ip_is_private'], isTrue);
-      expect(rules[3]['ip_cidr'], ['203.0.113.0/24']);
-      expect(rules[3]['outbound'], 'direct');
+      expect(
+        rules.any((r) => r['clash_mode'] == 'global' && r['outbound'] == '节点 选择'),
+        isTrue,
+      );
+      expect(
+        rules.any((r) => r['clash_mode'] == 'direct' && r['outbound'] == 'direct'),
+        isTrue,
+      );
+      expect(
+        rules.any(
+          (r) =>
+              r['ip_cidr'] is List &&
+              (r['ip_cidr'] as List).contains('203.0.113.0/24') &&
+              r['outbound'] == 'direct',
+        ),
+        isTrue,
+      );
       expect(cfg['route']['final'], '节点 选择');
       expect(cfg['route']['auto_detect_interface'], isTrue);
 
@@ -628,6 +644,524 @@ void main() {
     expect(launched, downloaded.downloadedPath);
     expect(bridge.lastInstalledApk, downloaded.downloadedPath);
   });
+
+  test(
+    'connect requests VPN permission on demand, recovers cleanly on denial, and succeeds on retry',
+    () async {
+      final storage = await Directory.systemTemp.createTemp('chengliu-perm-');
+      addTearDown(() => storage.delete(recursive: true));
+      final bridge = _FakeAndroidVpnBridge()..denyNextPermission = true;
+      final backend = MobileClientBackend(
+        platformLabel: 'Android',
+        vpnBridge: bridge,
+        storageDirectory: storage,
+      );
+      await backend.initApp();
+
+      final fixture = p.normalize(
+        p.join(
+          Directory.current.path,
+          '..',
+          '..',
+          'tests',
+          'fixtures',
+          'valid_minimal.json',
+        ),
+      );
+      final preview = await backend.previewImportFile(fixture);
+      final staged = await backend.stageRules(
+        preview.previewId,
+        consentRawSha256: preview.rawSha256,
+        consentHttpRules: true,
+      );
+      final saved = await backend.commitProfile(
+        staged.stagedId,
+        profileName: '按需授权测试',
+        activate: true,
+      );
+
+      // Permission must not have been requested before the user taps Connect.
+      expect(bridge.requestCount, 0);
+
+      // First Connect triggers permission prompt; user denies -> cleanly disconnected.
+      await expectLater(
+        backend.connect(saved.id, saved.revision),
+        throwsA(
+          isA<ClientError>().having(
+            (e) => e.code,
+            'code',
+            'vpn_permission_required',
+          ),
+        ),
+      );
+      expect(bridge.requestCount, 1);
+      final afterDeny = await backend.getSnapshot();
+      expect(afterDeny.phase, ConnectionPhase.disconnected);
+      expect(afterDeny.lastError?.code, 'vpn_permission_required');
+
+      // Second Connect prompts again; user approves -> connects immediately.
+      final session = await backend.connect(saved.id, saved.revision);
+      expect(session, startsWith('android-'));
+      expect(bridge.requestCount, 2);
+      final connected = await backend.getSnapshot();
+      expect(connected.phase, ConnectionPhase.connected);
+    },
+  );
+
+  test(
+    'MobileProxySettings round-trips JSON and detects tunnel-restart-requiring changes',
+    () {
+      const base = MobileProxySettings();
+      final uiOnly = base.copyWith(
+        perApp: base.perApp.copyWith(hideSystemApps: false, hideAppIcons: true),
+        system: base.system.copyWith(
+          excludeFromRecents: true,
+          desensitizeStats: false,
+          statsRetentionDays: 14,
+        ),
+      );
+      expect(base.requiresTunnelRestart(uiOnly), isFalse);
+
+      final tunnelChanged = base.copyWith(
+        perApp: const PerAppSettings(
+          mode: PerAppMode.exclude,
+          packages: ['com.tencent.mm'],
+        ),
+        localWhitelistDomains: const ['corp.example.com'],
+        localWhitelistIps: const ['198.51.100.0/24'],
+        enabledPresets: const ['ai_proxy', 'ad_block'],
+        presetActions: const {'ad_block': MobileRuleAction.block},
+        tun: const MobileTunSettings(
+          stack: MobileTunStack.gvisor,
+          mtu: 1400,
+          strictRoute: true,
+          ipStrategy: MobileIpStrategy.ipv4Only,
+          allowBypass: true,
+          enableLanShare: true,
+          lanSharePort: 8899,
+          lanShareUsername: 'alice',
+          lanSharePassword: 'secret',
+        ),
+        customRules: const [
+          MobileCustomRule(
+            id: 'r1',
+            name: 'Office Wi-Fi Direct',
+            action: MobileRuleAction.direct,
+            wifiSsids: ['Office-5G'],
+            networkTypes: ['wifi'],
+            packages: ['com.example.work'],
+          ),
+        ],
+      );
+      expect(base.requiresTunnelRestart(tunnelChanged), isTrue);
+
+      final decoded = MobileProxySettings.fromJson(tunnelChanged.toJson());
+      expect(decoded, tunnelChanged);
+    },
+  );
+
+  test(
+    'materializeAndroidRuntimeConfig applies Per-App, TUN stack/MTU/IPv4/LAN share, local whitelist, presets, and custom rules',
+    () {
+      final raw = <String, dynamic>{
+        'inbounds': [
+          {
+            'type': 'tun',
+            'tag': 'tun-in',
+            'address': ['172.27.88.1/30', 'fdfe:dcba:9876::1/126'],
+            'auto_route': true,
+            'strict_route': true,
+          },
+        ],
+        'dns': {
+          'servers': [
+            {'tag': 'remote', 'type': 'https', 'server': '1.1.1.1'},
+            {'tag': 'local', 'type': 'udp', 'server': '223.5.5.5'},
+          ],
+          'rules': [],
+        },
+        'outbounds': [
+          {
+            'type': 'selector',
+            'tag': 'proxy',
+            'outbounds': ['HK-1', 'JP-1'],
+            'default': 'HK-1',
+          },
+          {'type': 'tuic', 'tag': 'HK-1'},
+          {'type': 'vless', 'tag': 'JP-1'},
+          {'type': 'direct', 'tag': 'direct'},
+        ],
+        'route': {
+          'rules': [
+            {'action': 'sniff'},
+            {'ip_is_private': true, 'outbound': 'direct'},
+          ],
+          'final': 'proxy',
+        },
+      };
+
+      const settings = MobileProxySettings(
+        privateDirect: true,
+        localWhitelistDomains: ['internal.corp.com'],
+        localWhitelistIps: ['203.0.113.10/32'],
+        perApp: PerAppSettings(
+          mode: PerAppMode.include,
+          packages: ['com.openai.chatgpt', chengliuAndroidPackageId],
+        ),
+        tun: MobileTunSettings(
+          stack: MobileTunStack.gvisor,
+          mtu: 1400,
+          strictRoute: true,
+          ipStrategy: MobileIpStrategy.ipv4Only,
+          excludeLanRoutes: true,
+          excludeMulticast: true,
+          customExcludeCidrs: ['100.64.0.0/10'],
+          appendHttpProxy: true,
+          enableLanShare: true,
+          lanSharePort: 8899,
+          lanShareUsername: 'u1',
+          lanSharePassword: 'p1',
+        ),
+        enabledPresets: ['ad_block', 'ai_proxy'],
+        customRules: [
+          MobileCustomRule(
+            id: 'c1',
+            name: 'JP for Work App on Wi-Fi',
+            action: MobileRuleAction.node,
+            outboundTag: 'JP-1',
+            packages: ['com.example.work'],
+            wifiSsids: ['Office-5G'],
+            networkTypes: ['wifi'],
+          ),
+        ],
+      );
+
+      final mat = materializeAndroidRuntimeConfig(
+        raw,
+        cacheDbPath: '/data/cache.db',
+        clashApiPort: 19999,
+        clashApiSecret: 'sec',
+        ruleLocalPaths: const {},
+        routingMode: LocalProxyRoutingMode.rule,
+        mobileSettings: settings,
+        ipRouting: const IpRouting(
+          rules: [(cidr: '192.168.50.0/24', target: IpTarget.proxy)],
+        ),
+      );
+
+      final cfg = mat.config;
+      final inbounds = (cfg['inbounds'] as List).cast<Map>();
+      expect(inbounds, hasLength(2));
+      final tun = inbounds.firstWhere((e) => e['type'] == 'tun');
+      expect(tun['stack'], 'gvisor');
+      expect(tun['mtu'], 1400);
+      // strict_route is automatically relaxed when LAN share is enabled.
+      expect(tun['strict_route'], isFalse);
+      // IPv4-only strips IPv6 TUN address.
+      expect(tun['address'], ['172.27.88.1/30']);
+      // Self package must be filtered out of include_package.
+      expect(tun['include_package'], ['com.openai.chatgpt']);
+      // route_exclude_address excludes custom + multicast, but skips 192.168.0.0/16 due to proxy rule overlap!
+      final excluded = (tun['route_exclude_address'] as List).cast<String>();
+      expect(excluded, contains('100.64.0.0/10'));
+      expect(excluded, contains('224.0.0.0/4'));
+      expect(excluded, isNot(contains('192.168.0.0/16')));
+      // platform.http_proxy wired to mixed inbound.
+      expect(tun['platform']['http_proxy']['enabled'], isTrue);
+      expect(tun['platform']['http_proxy']['server_port'], 8899);
+
+      final mixed = inbounds.firstWhere((e) => e['type'] == 'mixed');
+      expect(mixed['listen'], '0.0.0.0');
+      expect(mixed['listen_port'], 8899);
+      expect((mixed['users'] as List).single['username'], 'u1');
+
+      final rules = (cfg['route']['rules'] as List).cast<Map>();
+      // Local direct whitelist rule present
+      expect(
+        rules.any(
+          (r) =>
+              r['domain_suffix'] is List &&
+              (r['domain_suffix'] as List).contains('internal.corp.com') &&
+              r['outbound'] == 'direct',
+        ),
+        isTrue,
+      );
+      // Custom rule with node target, package, wifi_ssid, network_type
+      expect(
+        rules.any(
+          (r) =>
+              r['outbound'] == 'JP-1' &&
+              (r['package_name'] as List?)?.contains('com.example.work') == true &&
+              (r['wifi_ssid'] as List?)?.contains('Office-5G') == true &&
+              (r['network_type'] as List?)?.contains('wifi') == true,
+        ),
+        isTrue,
+      );
+      // Built-in preset block rule uses action: reject
+      expect(
+        rules.any(
+          (r) =>
+              r['action'] == 'reject' &&
+              (r['domain_suffix'] as List?)?.contains('doubleclick.net') == true,
+        ),
+        isTrue,
+      );
+      // DNS rules include local whitelist direct resolution + clash_mode rules
+      final dnsRules = (cfg['dns']['rules'] as List).cast<Map>();
+      expect(
+        dnsRules.any(
+          (r) =>
+              (r['domain_suffix'] as List?)?.contains('internal.corp.com') == true &&
+              r['server'] == 'local',
+        ),
+        isTrue,
+      );
+      expect(
+        dnsRules.any((r) => r['clash_mode'] == 'direct' && r['server'] == 'local'),
+        isTrue,
+      );
+
+      // Route diagnosis verifies per-app bypass, TUN exclude, whitelist, custom rule, and global mode!
+      final bypassDiag = diagnoseMaterializedRoute(
+        cfg,
+        clashMode: 'rule',
+        domain: 'api.openai.com',
+        packageName: 'com.tencent.mm',
+      );
+      expect(bypassDiag.outbound, contains('direct'));
+      expect(bypassDiag.matchedRule, contains('应用白名单'));
+
+      final wlDiag = diagnoseMaterializedRoute(
+        cfg,
+        clashMode: 'rule',
+        domain: 'sub.internal.corp.com',
+        packageName: 'com.openai.chatgpt',
+      );
+      expect(wlDiag.outbound, 'direct');
+
+      final excludeDiag = diagnoseMaterializedRoute(
+        cfg,
+        clashMode: 'rule',
+        ip: '100.64.1.5',
+        packageName: 'com.openai.chatgpt',
+      );
+      expect(excludeDiag.outbound, contains('direct'));
+      expect(excludeDiag.matchedRule, contains('路由排除'));
+
+      final globalDiag = diagnoseMaterializedRoute(
+        cfg,
+        clashMode: 'global',
+        domain: 'anything.example.org',
+        packageName: 'com.openai.chatgpt',
+      );
+      expect(globalDiag.outbound, 'proxy');
+    },
+  );
+
+  test(
+    'MobileTrafficStatsStore aggregates samples & connections, desensitizes hosts, persists, and clears',
+    () async {
+      final storage = await Directory.systemTemp.createTemp('chengliu-stats-');
+      addTearDown(() => storage.delete(recursive: true));
+      final statsFile = File(p.join(storage.path, 'traffic_stats.json'));
+
+      expect(
+        MobileTrafficStatsStore.desensitizeHost('api.v2.openai.com'),
+        '*.openai.com',
+      );
+      expect(
+        MobileTrafficStatsStore.desensitizeHost('192.168.1.5'),
+        '192.168.*.*',
+      );
+
+      final store = MobileTrafficStatsStore(statsFile);
+      await store.load();
+
+      final now = DateTime.now().millisecondsSinceEpoch;
+      store.recordTrafficSample(
+        timestampMs: now,
+        downloadBps: 2000,
+        uploadBps: 500,
+        downlinkTotal: 4000,
+        uplinkTotal: 1000,
+        enabled: true,
+        retentionDays: 7,
+      );
+      store.recordConnections(
+        connections: const [
+          LiveConnection(
+            id: 'c1',
+            domain: 'api.v2.openai.com',
+            destination: '104.18.32.7:443',
+            uplinkTotal: 2000,
+            downlinkTotal: 8000,
+            rule: 'ai_proxy',
+            outbound: 'HK-1',
+            outboundType: 'tuic',
+            packageName: 'com.openai.chatgpt',
+            appName: 'ChatGPT',
+          ),
+          LiveConnection(
+            id: 'c2',
+            domain: 'weixin.qq.com',
+            destination: '101.91.42.10:443',
+            uplinkTotal: 500,
+            downlinkTotal: 1500,
+            rule: 'cn_direct',
+            outbound: 'direct',
+            outboundType: 'direct',
+            packageName: 'com.tencent.mm',
+            appName: '微信',
+          ),
+        ],
+        timestampMs: now,
+        enabled: true,
+        desensitize: true,
+        retentionDays: 7,
+      );
+      await store.save();
+
+      final snap = store.snapshot(enabled: true, retentionDays: 7);
+      expect(snap.totalDownloadBytes, greaterThanOrEqualTo(8000));
+      expect(snap.proxyDownloadBytes, 8000);
+      expect(snap.byApp.first.key, 'com.openai.chatgpt');
+      expect(snap.byDomain.any((e) => e.key == '*.openai.com'), isTrue);
+      expect(snap.byRule.any((e) => e.key == 'ai_proxy'), isTrue);
+
+      // Reload from disk and verify persistence.
+      final reloaded = MobileTrafficStatsStore(statsFile);
+      await reloaded.load();
+      expect(
+        reloaded.snapshot(enabled: true, retentionDays: 7).byApp.first.label,
+        'ChatGPT',
+      );
+
+      await reloaded.clear();
+      expect(
+        reloaded.snapshot(enabled: true, retentionDays: 7).totalBytes,
+        0,
+      );
+      expect(
+        reloaded.snapshot(enabled: true, retentionDays: 7).byApp,
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'MobileClientBackend live-switches routing mode, ingests full telemetry, watches connections, and detects pending mobile settings',
+    () async {
+      final storage = await Directory.systemTemp.createTemp('chengliu-live-');
+      addTearDown(() => storage.delete(recursive: true));
+      final bridge = _FakeAndroidVpnBridge();
+      final backend = MobileClientBackend(
+        platformLabel: 'Android',
+        vpnBridge: bridge,
+        storageDirectory: storage,
+      );
+      await backend.initApp();
+
+      final fixture = p.normalize(
+        p.join(
+          Directory.current.path,
+          '..',
+          '..',
+          'tests',
+          'fixtures',
+          'valid_minimal.json',
+        ),
+      );
+      final preview = await backend.previewImportFile(fixture);
+      final staged = await backend.stageRules(
+        preview.previewId,
+        consentRawSha256: preview.rawSha256,
+        consentHttpRules: true,
+      );
+      final saved = await backend.commitProfile(
+        staged.stagedId,
+        profileName: '实时增强测试',
+        activate: true,
+      );
+
+      await backend.connect(saved.id, saved.revision);
+
+      // Live routing mode switch via setClashMode without disconnecting.
+      final switched = await backend.setRoutingMode(
+        LocalProxyRoutingMode.global,
+      );
+      expect(bridge.lastClashMode, 'global');
+      expect(switched.phase, ConnectionPhase.connected);
+      expect(switched.activeRoutingMode, LocalProxyRoutingMode.global);
+
+      // Enriched native traffic telemetry updates snapshot totals/connections/memory.
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      bridge.emitNativeEvent({
+        'kind': 'traffic',
+        'downloadBps': 512000,
+        'uploadBps': 64000,
+        'downlinkTotal': 10485760,
+        'uplinkTotal': 2097152,
+        'connectionsIn': 18,
+        'connectionsOut': 15,
+        'memoryBytes': 24117248,
+        'goroutines': 72,
+        'trafficAvailable': true,
+        'timestampMs': nowMs,
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final telemetrySnap = await backend.getSnapshot();
+      expect(telemetrySnap.downlinkTotal, 10485760);
+      expect(telemetrySnap.connectionsIn, 18);
+      expect(telemetrySnap.memoryBytes, 24117248);
+      expect(telemetrySnap.goroutines, 72);
+
+      // Watching live connections toggles native watcher on subscribe/cancel.
+      final connUpdates = <List<LiveConnection>>[];
+      final connSub = backend.watchLiveConnections().listen(connUpdates.add);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(bridge.connectionsWatching, isTrue);
+      bridge.emitNativeEvent({
+        'kind': 'connections',
+        'items': [
+          {
+            'id': 'live-1',
+            'network': 'tcp',
+            'destination': '1.1.1.1:443',
+            'domain': 'cloudflare-dns.com',
+            'downlinkTotal': 4096,
+            'uplinkTotal': 1024,
+            'outbound': '香港 01',
+            'packageName': 'com.example.browser',
+            'appName': '浏览器',
+          },
+        ],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(connUpdates.any((l) => l.any((c) => c.id == 'live-1')), isTrue);
+      await connSub.cancel();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(bridge.connectionsWatching, isFalse);
+
+      // Reset network & foreground forwarding
+      expect(await backend.resetNetworkConnections(), isTrue);
+      expect(bridge.resetNetworkCount, 1);
+      await backend.setAppForeground(false);
+      expect(bridge.lastAppForeground, isFalse);
+
+      // Updating mobile settings that alter TUN/rules marks hasPendingConfig true.
+      final prefs = telemetrySnap.preferences;
+      await backend.updatePreferences(
+        prefs.copyWith(
+          mobile: prefs.mobile.copyWith(
+            localWhitelistDomains: const ['bypass.example.com'],
+          ),
+        ),
+      );
+      expect((await backend.getSnapshot()).hasPendingConfig, isTrue);
+
+      await backend.disconnect();
+    },
+  );
 }
 
 class _FakeAndroidVpnBridge extends AndroidVpnBridge {
@@ -640,10 +1174,15 @@ class _FakeAndroidVpnBridge extends AndroidVpnBridge {
   late AndroidVpnStatus _status;
 
   int requestCount = 0;
+  bool denyNextPermission = false;
   String? lastStartedConfigPath;
   String? lastSelectedGroup;
   String? lastSelectedNode;
   String? lastInstalledApk;
+  String? lastClashMode;
+  int resetNetworkCount = 0;
+  bool connectionsWatching = false;
+  bool? lastAppForeground;
 
   AndroidVpnStatus _buildStatus({
     required String state,
@@ -681,6 +1220,10 @@ class _FakeAndroidVpnBridge extends AndroidVpnBridge {
   @override
   Future<bool> requestPermission() async {
     requestCount++;
+    if (denyNextPermission) {
+      denyNextPermission = false;
+      return false;
+    }
     _status = _buildStatus(
       state: 'stopped',
       message: '已断开',
@@ -701,6 +1244,11 @@ class _FakeAndroidVpnBridge extends AndroidVpnBridge {
     String? configPath,
     String? profileName,
     String? activeNode,
+    bool allowBypass = false,
+    bool wakeLock = false,
+    bool showNotificationSpeed = true,
+    bool autoConnectAtBoot = false,
+    List<String> allowedAutomationPackages = const [],
   }) async {
     lastStartedConfigPath = configPath;
     _status = _buildStatus(
@@ -711,6 +1259,45 @@ class _FakeAndroidVpnBridge extends AndroidVpnBridge {
     );
     return _status;
   }
+
+  @override
+  Future<({bool ok, String? mode, String? message})> setClashMode(
+    String mode,
+  ) async {
+    lastClashMode = mode;
+    return (ok: true, mode: mode, message: null);
+  }
+
+  @override
+  Future<({bool ok, String? message})> resetNetwork() async {
+    resetNetworkCount++;
+    return (ok: true, message: null);
+  }
+
+  @override
+  Future<bool> closeConnection(String id) async => true;
+
+  @override
+  Future<bool> closeAllConnections() async => true;
+
+  @override
+  Future<void> setAppInForeground(bool foreground) async {
+    lastAppForeground = foreground;
+  }
+
+  @override
+  Future<void> setConnectionsWatching(bool watching) async {
+    connectionsWatching = watching;
+  }
+
+  @override
+  Future<List<LiveConnection>> getConnectionsSnapshot() async => const [];
+
+  @override
+  Future<void> updateAutomationConfig({
+    required bool autoConnectAtBoot,
+    required List<String> allowedAutomationPackages,
+  }) async {}
 
   @override
   Future<AndroidVpnStatus> stop() async {

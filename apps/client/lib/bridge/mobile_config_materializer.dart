@@ -8,6 +8,18 @@ import '../models/client_models.dart';
 
 const _defaultTunIpv6Address = 'fdfe:dcba:9876::1/126';
 
+const _lanExcludeCidrsV4 = <String>[
+  '10.0.0.0/8',
+  '172.16.0.0/12',
+  '192.168.0.0/16',
+  '169.254.0.0/16',
+];
+
+const _lanExcludeCidrsV6 = <String>['fc00::/7', 'fe80::/10'];
+
+const _multicastExcludeV4 = '224.0.0.0/4';
+const _multicastExcludeV6 = 'ff00::/8';
+
 const _linuxOnlyTunFields = <String>{
   'iproute2_table_index',
   'iproute2_rule_index',
@@ -38,6 +50,7 @@ class MobileMaterializedConfig {
     required this.strippedFields,
     required this.selectorTag,
     required this.effectiveDefaultNode,
+    this.localMixedPort,
   });
 
   final Map<String, dynamic> config;
@@ -45,6 +58,7 @@ class MobileMaterializedConfig {
   final List<String> strippedFields;
   final String? selectorTag;
   final String? effectiveDefaultNode;
+  final int? localMixedPort;
 }
 
 /// Allocates an ephemeral loopback TCP port on 127.0.0.1.
@@ -71,13 +85,15 @@ Map<String, dynamic> deepCopyJsonMap(Map<String, dynamic> source) =>
 
 /// Transforms a raw sing-box JSON config into a safe Android libbox runtime copy.
 ///
-/// Mirrors the guarantees of Windows `materialize_runtime_config`:
-/// - Strips desktop/Linux-only TUN fields that break non-root Android VpnService
-/// - Guarantees an Android-compatible TUN inbound with IPv4+IPv6 & excluded subnets
-/// - Ensures DNS hijacking and auto_detect_interface when applicable
-/// - Applies preferred node and custom IP routing rules
-/// - Rewrites staged remote rule_sets to controlled local files
-/// - Injects sandbox cache_file and authenticated loopback Clash API
+/// Supports:
+/// - TUN tuning (stack, MTU, strict_route, IPv4/IPv6 strategy, route exclusions)
+/// - Per-App Proxy (`include_package` / `exclude_package`)
+/// - Optional TUN attached HTTP proxy (`platform.http_proxy`) & LAN Share `mixed` inbound
+/// - Live Clash Mode (`rule` / `global` / `direct`) with `privateDirect` protection
+/// - Local direct whitelist (domains + IPs + split direct DNS)
+/// - Built-in offline diversion presets and multi-dimensional custom rules
+/// - Custom IP routing rules and staged local rule_sets
+/// - Sandbox `cache_file` and authenticated loopback Clash API
 MobileMaterializedConfig materializeAndroidRuntimeConfig(
   Map<String, dynamic> rawConfig, {
   required String cacheDbPath,
@@ -86,9 +102,13 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
   Map<String, String> ruleLocalPaths = const {},
   String? preferredNode,
   IpRouting ipRouting = const IpRouting(),
+  LocalProxyRoutingMode routingMode = LocalProxyRoutingMode.rule,
+  MobileProxySettings mobileSettings = const MobileProxySettings(),
 }) {
   final root = deepCopyJsonMap(rawConfig);
   final strippedFields = <String>[];
+  final tunSettings = mobileSettings.tun;
+  final perApp = mobileSettings.perApp;
 
   // 1. Log configuration: never write to arbitrary filesystem paths; stream to libbox.
   final logMap = _ensureMap(root, 'log');
@@ -103,7 +123,18 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
     logMap['level'] = 'info';
   }
 
-  // 2. TUN inbound sanitization / synthesis.
+  // Collect explicit proxy IP rules so LAN route exclusion never blocks them.
+  final proxyIpCidrs = <String>[
+    for (final rule in ipRouting.rules)
+      if (rule.target == IpTarget.proxy) rule.cidr,
+    for (final rule in mobileSettings.customRules)
+      if (rule.enabled &&
+          (rule.action == MobileRuleAction.proxy ||
+              rule.action == MobileRuleAction.node))
+        ...rule.ipCidrs,
+  ];
+
+  // 2. TUN inbound sanitization / synthesis + mobile tuning.
   final rawInbounds = _mapList(root['inbounds']);
   final tunInbounds = <Map<String, dynamic>>[];
   for (var i = 0; i < rawInbounds.length; i++) {
@@ -118,13 +149,14 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
         strippedFields.add('inbounds[$i].$field');
       }
     }
-    if (inbound['auto_route'] == true) {
-      _ensureTunIpv6(inbound, strippedFields, i);
-      _ensureTunRouteExcludeAddress(inbound);
-    }
-    if (inbound['stack'] is! String || (inbound['stack'] as String).isEmpty) {
-      inbound['stack'] = 'mixed';
-    }
+    _applyMobileTunOptions(
+      inbound,
+      index: i,
+      tunSettings: tunSettings,
+      perApp: perApp,
+      proxyIpCidrs: proxyIpCidrs,
+      strippedFields: strippedFields,
+    );
     tunInbounds.add(inbound);
   }
   if (tunInbounds.isEmpty) {
@@ -132,18 +164,63 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
       'type': 'tun',
       'tag': 'chengliu-tun',
       'interface_name': 'chengliu',
-      'address': ['172.19.0.1/30', _defaultTunIpv6Address],
+      'address': tunSettings.ipStrategy.enablesIpv6
+          ? ['172.19.0.1/30', _defaultTunIpv6Address]
+          : ['172.19.0.1/30'],
       'auto_route': true,
-      'strict_route': true,
-      'stack': 'mixed',
+      'strict_route': tunSettings.strictRoute && !tunSettings.enableLanShare,
+      'stack': tunSettings.stack.wire,
     };
-    _ensureTunRouteExcludeAddress(tun);
+    _applyMobileTunOptions(
+      tun,
+      index: 0,
+      tunSettings: tunSettings,
+      perApp: perApp,
+      proxyIpCidrs: proxyIpCidrs,
+      strippedFields: strippedFields,
+    );
     tunInbounds.add(tun);
   }
-  root['inbounds'] = tunInbounds;
 
-  // 3. Ensure hijack-dns route rule when DNS servers exist.
+  int? localMixedPort;
+  final inbounds = <Map<String, dynamic>>[...tunInbounds];
+  if (tunSettings.enableLanShare || tunSettings.appendHttpProxy) {
+    final port = tunSettings.lanSharePort;
+    localMixedPort = port;
+    final mixed = <String, dynamic>{
+      'type': 'mixed',
+      'tag': 'chengliu-mixed',
+      'listen': tunSettings.enableLanShare ? '0.0.0.0' : '127.0.0.1',
+      'listen_port': port,
+    };
+    if (tunSettings.enableLanShare &&
+        tunSettings.lanShareUsername.isNotEmpty &&
+        tunSettings.lanSharePassword.isNotEmpty) {
+      mixed['users'] = [
+        {
+          'username': tunSettings.lanShareUsername,
+          'password': tunSettings.lanSharePassword,
+        },
+      ];
+    }
+    inbounds.add(mixed);
+    if (tunSettings.appendHttpProxy) {
+      final primaryTun = tunInbounds.first;
+      final platform = _ensureMap(primaryTun, 'platform');
+      platform['http_proxy'] = <String, dynamic>{
+        'enabled': true,
+        'server': '127.0.0.1',
+        'server_port': port,
+        if (tunSettings.httpProxyBypassDomains.isNotEmpty)
+          'bypass_domain': tunSettings.httpProxyBypassDomains,
+      };
+    }
+  }
+  root['inbounds'] = inbounds;
+
+  // 3. Ensure hijack-dns route rule when DNS servers exist & apply IP strategy.
   _ensureDnsHijackRule(root);
+  _applyDnsIpStrategy(root, tunSettings.ipStrategy);
 
   // 4. Ensure route.auto_detect_interface when auto_route is enabled.
   if (tunInbounds.first['auto_route'] == true) {
@@ -161,6 +238,10 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
       .where((item) => item['type'] == 'selector' || item['type'] == 'urltest')
       .firstOrNull;
   final selectorTag = selector?['tag']?.toString();
+  final allOutboundTags = outbounds
+      .map((item) => item['tag']?.toString() ?? '')
+      .where((tag) => tag.isNotEmpty)
+      .toSet();
   final nodeTags = outbounds
       .where((item) {
         final type = item['type']?.toString() ?? '';
@@ -210,9 +291,20 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
     }
   }
 
-  // 7. Apply custom IP routing rules (parity with crates/domain/src/config/ip_routing.rs).
-  if (ipRouting.rules.isNotEmpty && selectorTag != null) {
-    _applyIpRouting(root, selectorTag, ipRouting);
+  // 7. Apply privateDirect toggle, custom IP routing, local whitelist, presets,
+  //    custom diversion rules, and live Clash Mode rules.
+  if (selectorTag != null) {
+    _applyPrivateDirectPreference(root, mobileSettings.privateDirect);
+    if (ipRouting.rules.isNotEmpty) {
+      _applyIpRouting(root, selectorTag, ipRouting);
+    }
+    _applyMobileDiversionAndWhitelist(
+      root,
+      selectorTag: selectorTag,
+      allOutboundTags: allOutboundTags,
+      mobileSettings: mobileSettings,
+    );
+    _injectMobileClashModeRules(root, selectorTag);
   }
 
   // 8. Inject isolated cache_file and authenticated loopback Clash API.
@@ -226,6 +318,7 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
   exp['clash_api'] = <String, dynamic>{
     'external_controller': '127.0.0.1:$clashApiPort',
     'secret': clashApiSecret,
+    'default_mode': routingMode.wire,
   };
 
   return MobileMaterializedConfig(
@@ -234,7 +327,111 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
     strippedFields: strippedFields,
     selectorTag: selectorTag,
     effectiveDefaultNode: effectiveDefault,
+    localMixedPort: localMixedPort,
   );
+}
+
+void _applyMobileTunOptions(
+  Map<String, dynamic> tun, {
+  required int index,
+  required MobileTunSettings tunSettings,
+  required PerAppSettings perApp,
+  required List<String> proxyIpCidrs,
+  required List<String> strippedFields,
+}) {
+  tun['stack'] = tunSettings.stack.wire;
+  if (tunSettings.mtu >= 1280 && tunSettings.mtu <= 9000) {
+    tun['mtu'] = tunSettings.mtu;
+  }
+  tun['strict_route'] = tunSettings.strictRoute && !tunSettings.enableLanShare;
+
+  if (tun['auto_route'] == true) {
+    if (tunSettings.ipStrategy.enablesIpv6) {
+      _ensureTunIpv6(tun, strippedFields, index);
+    } else {
+      _stripTunIpv6(tun, strippedFields, index);
+    }
+    _ensureTunRouteExcludeAddress(
+      tun,
+      tunSettings: tunSettings,
+      proxyIpCidrs: proxyIpCidrs,
+    );
+  }
+
+  // Apply Android Per-App Proxy (`include_package` vs `exclude_package`).
+  if (perApp.mode == PerAppMode.include && perApp.packages.isNotEmpty) {
+    final cleaned = perApp.packages
+        .where((pkg) => pkg.isNotEmpty && pkg != chengliuAndroidPackageId)
+        .toList(growable: false);
+    if (cleaned.isNotEmpty) {
+      tun['include_package'] = cleaned;
+      tun.remove('exclude_package');
+    }
+  } else if (perApp.mode == PerAppMode.exclude && perApp.packages.isNotEmpty) {
+    final cleaned = perApp.packages
+        .where((pkg) => pkg.isNotEmpty)
+        .toList(growable: false);
+    if (cleaned.isNotEmpty) {
+      tun['exclude_package'] = cleaned;
+      tun.remove('include_package');
+    }
+  }
+}
+
+bool _isIpv6Cidr(String cidr) {
+  final ip = InternetAddress.tryParse(cidr.split('/').first.trim());
+  return ip != null && ip.type == InternetAddressType.IPv6;
+}
+
+bool _isIpv4Cidr(String cidr) {
+  final ip = InternetAddress.tryParse(cidr.split('/').first.trim());
+  return ip != null && ip.type == InternetAddressType.IPv4;
+}
+
+void _stripTunIpv6(
+  Map<String, dynamic> tun,
+  List<String> strippedFields,
+  int index,
+) {
+  final addresses = _extractStrings(tun['address'])
+    ..addAll(_extractStrings(tun['inet4_address']))
+    ..addAll(_extractStrings(tun['inet6_address']));
+  if (!addresses.any(_isIpv4Cidr)) {
+    return; // Never strip IPv6 from an IPv6-only profile.
+  }
+  var changed = false;
+  for (final key in [
+    'address',
+    'route_address',
+    'route_exclude_address',
+    'dns_address',
+  ]) {
+    final val = tun[key];
+    if (val is List) {
+      final filtered = val.where((e) => !_isIpv6Cidr(e.toString())).toList();
+      if (filtered.length != val.length) {
+        changed = true;
+        if (filtered.isEmpty) {
+          tun.remove(key);
+        } else {
+          tun[key] = filtered;
+        }
+      }
+    } else if (val is String && _isIpv6Cidr(val)) {
+      changed = true;
+      tun.remove(key);
+    }
+  }
+  for (final key in [
+    'inet6_address',
+    'inet6_route_address',
+    'inet6_route_exclude_address',
+  ]) {
+    if (tun.remove(key) != null) changed = true;
+  }
+  if (changed) {
+    strippedFields.add('inbounds[$index].address(ipv4-only)');
+  }
 }
 
 void _ensureTunIpv6(
@@ -245,10 +442,7 @@ void _ensureTunIpv6(
   final addresses = _extractStrings(tun['address'])
     ..addAll(_extractStrings(tun['inet4_address']))
     ..addAll(_extractStrings(tun['inet6_address']));
-  final hasIpv6 = addresses.any((cidr) {
-    final ip = InternetAddress.tryParse(cidr.split('/').first);
-    return ip != null && ip.type == InternetAddressType.IPv6;
-  });
+  final hasIpv6 = addresses.any(_isIpv6Cidr);
   if (hasIpv6) return;
   if (tun.containsKey('address') || !tun.containsKey('inet4_address')) {
     final existing = tun['address'];
@@ -265,42 +459,111 @@ void _ensureTunIpv6(
   strippedFields.add('inbounds[$index].address(ipv6-default)');
 }
 
-void _ensureTunRouteExcludeAddress(Map<String, dynamic> tun) {
+void _ensureTunRouteExcludeAddress(
+  Map<String, dynamic> tun, {
+  required MobileTunSettings tunSettings,
+  required List<String> proxyIpCidrs,
+}) {
   final cidrs = _extractStrings(tun['address'])
     ..addAll(_extractStrings(tun['inet4_address']))
     ..addAll(_extractStrings(tun['inet6_address']));
-  if (cidrs.isEmpty) return;
+  final hasV4 = cidrs.any(_isIpv4Cidr);
+  final hasV6 = cidrs.any(_isIpv6Cidr);
 
   final excludes = tun['route_exclude_address'] is List
       ? List<dynamic>.from(tun['route_exclude_address'] as List)
       : <dynamic>[];
-  for (final cidr in cidrs) {
-    final network = _truncateNetworkCidr(cidr);
-    if (network != null && !excludes.contains(network)) {
+
+  void addExclude(String rawCidr, {bool respectProxyRules = false}) {
+    final network = _truncateNetworkCidr(rawCidr);
+    if (network == null) return;
+    if (_isIpv4Cidr(network) && !hasV4) return;
+    if (_isIpv6Cidr(network) && !hasV6) return;
+    if (respectProxyRules &&
+        proxyIpCidrs.any((proxy) => _cidrsOverlap(network, proxy))) {
+      return;
+    }
+    if (!excludes.contains(network)) {
       excludes.add(network);
     }
   }
+
+  for (final cidr in cidrs) {
+    addExclude(cidr);
+  }
+  if (tunSettings.excludeLanRoutes) {
+    for (final cidr in _lanExcludeCidrsV4) {
+      addExclude(cidr, respectProxyRules: true);
+    }
+    if (tunSettings.ipStrategy.enablesIpv6) {
+      for (final cidr in _lanExcludeCidrsV6) {
+        addExclude(cidr, respectProxyRules: true);
+      }
+    }
+  }
+  if (tunSettings.excludeMulticast) {
+    addExclude(_multicastExcludeV4, respectProxyRules: true);
+    if (tunSettings.ipStrategy.enablesIpv6) {
+      addExclude(_multicastExcludeV6, respectProxyRules: true);
+    }
+  }
+  for (final custom in tunSettings.customExcludeCidrs) {
+    final normalized = normalizeIpCidr(custom);
+    if (normalized != null) {
+      addExclude(normalized, respectProxyRules: true);
+    }
+  }
+
   if (excludes.isNotEmpty) {
     tun['route_exclude_address'] = excludes;
   }
 }
 
-String? _truncateNetworkCidr(String cidr) {
+bool _cidrsOverlap(String a, String b) {
+  final na = _parseCidrBytes(a);
+  final nb = _parseCidrBytes(b);
+  if (na == null || nb == null || na.bytes.length != nb.bytes.length) {
+    return false;
+  }
+  final minPrefix = min(na.prefix, nb.prefix);
+  return _prefixEquals(na.bytes, nb.bytes, minPrefix);
+}
+
+({List<int> bytes, int prefix})? _parseCidrBytes(String cidr) {
   final parts = cidr.trim().split('/');
-  if (parts.length != 2) return null;
+  if (parts.isEmpty || parts.length > 2) return null;
   final addr = InternetAddress.tryParse(parts[0]);
-  final prefix = int.tryParse(parts[1]);
-  if (addr == null || prefix == null) return null;
+  if (addr == null) return null;
   final bytes = List<int>.from(addr.rawAddress);
   final maxBits = bytes.length * 8;
-  if (prefix < 0 || prefix > maxBits) return null;
+  final prefix = parts.length == 2 ? int.tryParse(parts[1]) : maxBits;
+  if (prefix == null || prefix < 0 || prefix > maxBits) return null;
   for (var bit = prefix; bit < maxBits; bit++) {
     bytes[bit ~/ 8] &= ~(0x80 >> (bit % 8));
   }
+  return (bytes: bytes, prefix: prefix);
+}
+
+bool _prefixEquals(List<int> a, List<int> b, int prefixBits) {
+  final fullBytes = prefixBits ~/ 8;
+  for (var i = 0; i < fullBytes; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  final rem = prefixBits % 8;
+  if (rem > 0) {
+    final mask = (0xFF << (8 - rem)) & 0xFF;
+    if ((a[fullBytes] & mask) != (b[fullBytes] & mask)) return false;
+  }
+  return true;
+}
+
+String? _truncateNetworkCidr(String cidr) {
+  final parsed = _parseCidrBytes(cidr);
+  if (parsed == null) return null;
   final network = InternetAddress.fromRawAddress(
-    _toUint8List(bytes),
+    _toUint8List(parsed.bytes),
   ).address;
-  return '$network/$prefix';
+  return '$network/${parsed.prefix}';
 }
 
 Uint8List _toUint8List(List<int> bytes) =>
@@ -317,9 +580,7 @@ void _ensureDnsHijackRule(Map<String, dynamic> root) {
       ? List<dynamic>.from(route['rules'] as List)
       : <dynamic>[];
   final hasHijack = rules.any(
-    (r) =>
-        r is Map &&
-        r['action']?.toString().toLowerCase() == 'hijack-dns',
+    (r) => r is Map && r['action']?.toString().toLowerCase() == 'hijack-dns',
   );
   if (hasHijack) return;
 
@@ -336,6 +597,18 @@ void _ensureDnsHijackRule(Map<String, dynamic> root) {
   route['rules'] = rules;
 }
 
+void _applyDnsIpStrategy(
+  Map<String, dynamic> root,
+  MobileIpStrategy ipStrategy,
+) {
+  if (root['dns'] is! Map) return;
+  final dns = _ensureMap(root, 'dns');
+  if (ipStrategy != MobileIpStrategy.preferIpv4 ||
+      dns.containsKey('strategy')) {
+    dns['strategy'] = ipStrategy.wire;
+  }
+}
+
 bool _isLeadingInfraRouteRule(dynamic rule) {
   if (rule is! Map) return false;
   final action = rule['action']?.toString();
@@ -348,6 +621,13 @@ bool _isLeadingInfraRouteRule(dynamic rule) {
     return true;
   }
   return false;
+}
+
+bool _isLeadingInfraDnsRule(dynamic rule) {
+  if (rule is! Map) return false;
+  if (rule.containsKey('clash_mode')) return false;
+  final outbound = rule['outbound']?.toString();
+  return outbound != null && outbound.toLowerCase() == 'any';
 }
 
 String _ensureDirectOutbound(List<Map<String, dynamic>> outbounds) {
@@ -363,6 +643,98 @@ String _ensureDirectOutbound(List<Map<String, dynamic>> outbounds) {
   }
   outbounds.add(<String, dynamic>{'type': 'direct', 'tag': tag});
   return tag;
+}
+
+String? _findDirectDnsServer(Map<String, dynamic> root) {
+  final outbounds = _mapList(root['outbounds']);
+  final directOutbounds = outbounds
+      .where((o) => o['type'] == 'direct' && o['detour'] == null)
+      .map((o) => o['tag']?.toString() ?? '')
+      .where((t) => t.isNotEmpty)
+      .toSet();
+  final dns = root['dns'];
+  if (dns is! Map) return null;
+  final servers = _mapList(dns['servers']);
+  for (final server in servers) {
+    final tag = server['tag']?.toString();
+    final detour = server['detour']?.toString();
+    if (tag != null &&
+        tag.isNotEmpty &&
+        detour != null &&
+        directOutbounds.contains(detour)) {
+      return tag;
+    }
+  }
+  for (final server in servers) {
+    final tag = server['tag']?.toString();
+    final type = server['type']?.toString().toLowerCase() ?? '';
+    final lowerTag = tag?.toLowerCase() ?? '';
+    if (type == 'fakeip' || type == 'rcode') continue;
+    if (tag != null &&
+        tag.isNotEmpty &&
+        server['detour'] == null &&
+        (type == 'local' ||
+            lowerTag == 'local' ||
+            lowerTag.contains('direct') ||
+            lowerTag.contains('local') ||
+            lowerTag.endsWith('-cn') ||
+            lowerTag == 'cn')) {
+      return tag;
+    }
+  }
+  for (final server in servers) {
+    final tag = server['tag']?.toString();
+    final type = server['type']?.toString().toLowerCase() ?? '';
+    if (type == 'fakeip' || type == 'rcode') continue;
+    if (tag != null && tag.isNotEmpty && server['detour'] == null) {
+      return tag;
+    }
+  }
+  return null;
+}
+
+void _applyPrivateDirectPreference(
+  Map<String, dynamic> root,
+  bool privateDirect,
+) {
+  final outbounds = _mapList(root['outbounds']);
+  root['outbounds'] = outbounds;
+  final route = _ensureMap(root, 'route');
+  final rules = route['rules'] is List
+      ? List<dynamic>.from(route['rules'] as List)
+      : <dynamic>[];
+
+  if (!privateDirect) {
+    rules.removeWhere(
+      (r) =>
+          r is Map &&
+          r['ip_is_private'] == true &&
+          r['outbound'] is String &&
+          r['action'] != 'reject',
+    );
+    route['rules'] = rules;
+    return;
+  }
+
+  final hasPrivateDirect = rules.any(
+    (r) =>
+        r is Map &&
+        r['ip_is_private'] == true &&
+        r['outbound'] is String &&
+        r['action'] != 'reject',
+  );
+  if (hasPrivateDirect) return;
+
+  final directTag = _ensureDirectOutbound(outbounds);
+  var insertAt = 0;
+  while (insertAt < rules.length && _isLeadingInfraRouteRule(rules[insertAt])) {
+    insertAt++;
+  }
+  rules.insert(insertAt, <String, dynamic>{
+    'ip_is_private': true,
+    'outbound': directTag,
+  });
+  route['rules'] = rules;
 }
 
 void _applyIpRouting(
@@ -402,6 +774,505 @@ void _applyIpRouting(
   ];
   rules.insertAll(index, inserted);
   route['rules'] = rules;
+}
+
+void _applyMobileDiversionAndWhitelist(
+  Map<String, dynamic> root, {
+  required String selectorTag,
+  required Set<String> allOutboundTags,
+  required MobileProxySettings mobileSettings,
+}) {
+  final outbounds = _mapList(root['outbounds']);
+  root['outbounds'] = outbounds;
+  final directTag = _ensureDirectOutbound(outbounds);
+  final directDns = _findDirectDnsServer(root);
+
+  final injectedRules = <Map<String, dynamic>>[];
+  final directDnsDomains = <String>[];
+  final directDnsPackages = <String>[];
+
+  // 1. Local direct whitelist (domains + IPs, works offline for all profiles).
+  final validDomains = mobileSettings.localWhitelistDomains
+      .map(normalizeDomainEntry)
+      .whereType<String>()
+      .toSet()
+      .toList(growable: false);
+  if (validDomains.isNotEmpty) {
+    injectedRules.add(<String, dynamic>{
+      'domain_suffix': validDomains,
+      'outbound': directTag,
+    });
+    directDnsDomains.addAll(validDomains);
+  }
+  final validIps = mobileSettings.localWhitelistIps
+      .map(normalizeIpCidr)
+      .whereType<String>()
+      .toSet()
+      .toList(growable: false);
+  if (validIps.isNotEmpty) {
+    injectedRules.add(<String, dynamic>{
+      'ip_cidr': validIps,
+      'outbound': directTag,
+    });
+  }
+
+  Map<String, dynamic> targetFields(MobileRuleAction action, String? nodeTag) {
+    return switch (action) {
+      MobileRuleAction.direct => {'outbound': directTag},
+      MobileRuleAction.proxy => {'outbound': selectorTag},
+      MobileRuleAction.block => {'action': 'reject'},
+      MobileRuleAction.node => {
+        'outbound':
+            (nodeTag != null && allOutboundTags.contains(nodeTag))
+                ? nodeTag
+                : selectorTag,
+      },
+    };
+  }
+
+  // 2. User custom multi-dimensional diversion rules.
+  for (final rule in mobileSettings.customRules) {
+    if (!rule.enabled || !rule.hasMatcher) continue;
+    final target = targetFields(rule.action, rule.outboundTag);
+    final envConstraints = <String, dynamic>{
+      if (rule.wifiSsids.isNotEmpty) 'wifi_ssid': rule.wifiSsids,
+      if (rule.networkTypes.isNotEmpty) 'network_type': rule.networkTypes,
+    };
+
+    final targetMatchers = <Map<String, dynamic>>[
+      if (rule.domains.isNotEmpty) {'domain': rule.domains},
+      if (rule.domainSuffixes.isNotEmpty)
+        {'domain_suffix': rule.domainSuffixes},
+      if (rule.domainKeywords.isNotEmpty)
+        {'domain_keyword': rule.domainKeywords},
+      if (rule.ipCidrs.isNotEmpty) {'ip_cidr': rule.ipCidrs},
+      if (rule.packages.isNotEmpty) {'package_name': rule.packages},
+      if (rule.ports.isNotEmpty) {'port': rule.ports},
+    ];
+
+    if (targetMatchers.isEmpty && envConstraints.isNotEmpty) {
+      injectedRules.add({...envConstraints, ...target});
+    } else {
+      for (final matcher in targetMatchers) {
+        injectedRules.add({...envConstraints, ...matcher, ...target});
+      }
+    }
+
+    if (rule.action == MobileRuleAction.direct && envConstraints.isEmpty) {
+      directDnsDomains.addAll(rule.domains);
+      directDnsDomains.addAll(rule.domainSuffixes);
+      directDnsPackages.addAll(rule.packages);
+    }
+  }
+
+  // 3. Enabled built-in offline diversion presets (OR across domain/IP/package).
+  for (final presetId in mobileSettings.enabledPresets) {
+    final preset = findMobilePresetRule(presetId);
+    if (preset == null) continue;
+    final action = mobileSettings.actionForPreset(preset);
+    final target = targetFields(action, null);
+    if (preset.domainSuffixes.isNotEmpty) {
+      injectedRules.add({
+        'domain_suffix': preset.domainSuffixes,
+        ...target,
+      });
+      if (action == MobileRuleAction.direct) {
+        directDnsDomains.addAll(preset.domainSuffixes);
+      }
+    }
+    if (preset.ipCidrs.isNotEmpty) {
+      injectedRules.add({'ip_cidr': preset.ipCidrs, ...target});
+    }
+    if (preset.packages.isNotEmpty) {
+      injectedRules.add({'package_name': preset.packages, ...target});
+      if (action == MobileRuleAction.direct) {
+        directDnsPackages.addAll(preset.packages);
+      }
+    }
+  }
+
+  if (injectedRules.isNotEmpty) {
+    final route = _ensureMap(root, 'route');
+    final rules = route['rules'] is List
+        ? List<dynamic>.from(route['rules'] as List)
+        : <dynamic>[];
+    var insertAt = 0;
+    while (insertAt < rules.length &&
+        _isLeadingInfraRouteRule(rules[insertAt])) {
+      insertAt++;
+    }
+    rules.insertAll(insertAt, injectedRules);
+    route['rules'] = rules;
+  }
+
+  // Split DNS for local direct whitelist & direct custom/preset domains/packages.
+  if ((directDnsDomains.isNotEmpty || directDnsPackages.isNotEmpty) &&
+      directDns != null &&
+      root['dns'] is Map) {
+    final dns = _ensureMap(root, 'dns');
+    final dnsRules = dns['rules'] is List
+        ? List<dynamic>.from(dns['rules'] as List)
+        : <dynamic>[];
+    var insertAt = 0;
+    while (insertAt < dnsRules.length &&
+        _isLeadingInfraDnsRule(dnsRules[insertAt])) {
+      insertAt++;
+    }
+    if (directDnsPackages.isNotEmpty) {
+      dnsRules.insert(insertAt, <String, dynamic>{
+        'package_name': directDnsPackages.toSet().toList(growable: false),
+        'server': directDns,
+      });
+      insertAt++;
+    }
+    if (directDnsDomains.isNotEmpty) {
+      final unique = directDnsDomains.toSet().toList(growable: false);
+      dnsRules.insert(insertAt, <String, dynamic>{
+        'domain_suffix': unique,
+        'server': directDns,
+      });
+    }
+    dns['rules'] = dnsRules;
+  }
+}
+
+void _injectMobileClashModeRules(
+  Map<String, dynamic> root,
+  String selectorTag,
+) {
+  final outbounds = _mapList(root['outbounds']);
+  root['outbounds'] = outbounds;
+  final firstOutbound =
+      outbounds.firstOrNull?['tag']?.toString() ?? selectorTag;
+  final directTag = _ensureDirectOutbound(outbounds);
+  final directDns = _findDirectDnsServer(root);
+
+  final route = _ensureMap(root, 'route');
+  final rawFinal = route['final']?.toString();
+  final effectiveFinal =
+      (rawFinal != null && rawFinal.isNotEmpty) ? rawFinal : firstOutbound;
+  final rules = route['rules'] is List
+      ? List<dynamic>.from(route['rules'] as List)
+      : <dynamic>[];
+
+  bool hasCatchall(String mode, String outbound) => rules.any(
+    (r) =>
+        r is Map &&
+        r.length == 2 &&
+        r['clash_mode']?.toString().toLowerCase() == mode &&
+        r['outbound']?.toString() == outbound,
+  );
+
+  var insertAt = 0;
+  while (insertAt < rules.length && _isLeadingInfraRouteRule(rules[insertAt])) {
+    insertAt++;
+  }
+  if (!hasCatchall('global', selectorTag)) {
+    rules.insert(insertAt, <String, dynamic>{
+      'clash_mode': 'global',
+      'outbound': selectorTag,
+    });
+    insertAt++;
+  }
+  if (!hasCatchall('direct', directTag)) {
+    rules.insert(insertAt, <String, dynamic>{
+      'clash_mode': 'direct',
+      'outbound': directTag,
+    });
+  }
+  final hasRuleFallback = rules.any(
+    (r) => r is Map && r['clash_mode']?.toString().toLowerCase() == 'rule',
+  );
+  if (!hasRuleFallback) {
+    rules.add(<String, dynamic>{
+      'clash_mode': 'rule',
+      'outbound': effectiveFinal,
+    });
+  }
+  route['rules'] = rules;
+
+  if (root['dns'] is Map) {
+    final dns = _ensureMap(root, 'dns');
+    final finalDns = dns['final']?.toString();
+    if ((finalDns != null && finalDns.isNotEmpty) || directDns != null) {
+      final dnsRules = dns['rules'] is List
+          ? List<dynamic>.from(dns['rules'] as List)
+          : <dynamic>[];
+      var dnsInsertAt = 0;
+      while (dnsInsertAt < dnsRules.length &&
+          _isLeadingInfraDnsRule(dnsRules[dnsInsertAt])) {
+        dnsInsertAt++;
+      }
+      bool hasDnsCatchall(String mode, String server) => dnsRules.any(
+        (r) =>
+            r is Map &&
+            r.length == 2 &&
+            r['clash_mode']?.toString().toLowerCase() == mode &&
+            r['server']?.toString() == server,
+      );
+      if (finalDns != null &&
+          finalDns.isNotEmpty &&
+          !hasDnsCatchall('global', finalDns)) {
+        dnsRules.insert(dnsInsertAt, <String, dynamic>{
+          'clash_mode': 'global',
+          'server': finalDns,
+        });
+        dnsInsertAt++;
+      }
+      if (directDns != null && !hasDnsCatchall('direct', directDns)) {
+        dnsRules.insert(dnsInsertAt, <String, dynamic>{
+          'clash_mode': 'direct',
+          'server': directDns,
+        });
+      }
+      dns['rules'] = dnsRules;
+    }
+  }
+}
+
+/// Evaluates how a materialized sing-box config routes a given request.
+///
+/// Mirrors sing-box's top-down rule evaluation across `clash_mode`,
+/// `ip_is_private`, `domain`, `domain_suffix`, `domain_keyword`, `ip_cidr`,
+/// `package_name`, `wifi_ssid`, `network_type`, `port`, and `final`.
+RouteDiagnosisResult diagnoseMaterializedRoute(
+  Map<String, dynamic> materializedConfig, {
+  String? domain,
+  String? ip,
+  String? packageName,
+  String? wifiSsid,
+  String? networkType,
+  int? port,
+  String clashMode = 'rule',
+}) {
+  final cleanDomain = domain?.trim().toLowerCase() ?? '';
+  final cleanIp = ip?.trim() ?? '';
+  final cleanPkg = packageName?.trim() ?? '';
+  final cleanWifi = wifiSsid?.trim() ?? '';
+  final cleanNet = networkType?.trim().toLowerCase() ?? '';
+  final cleanMode = clashMode.trim().toLowerCase();
+
+  final parts = <String>[
+    if (cleanDomain.isNotEmpty) '域名 $cleanDomain',
+    if (cleanIp.isNotEmpty) 'IP $cleanIp',
+    if (cleanPkg.isNotEmpty) '应用 $cleanPkg',
+    if (cleanWifi.isNotEmpty) 'Wi-Fi $cleanWifi',
+    if (cleanNet.isNotEmpty) '网络 $cleanNet',
+    if (port != null) '端口 $port',
+  ];
+  final summary = parts.isEmpty ? '空检测输入' : parts.join(' · ');
+
+  final route = materializedConfig['route'];
+  final rules = route is Map && route['rules'] is List
+      ? (route['rules'] as List).whereType<Map>().toList()
+      : const <Map>[];
+  final notes = <String>[];
+
+  // Check TUN-level Per-App bypass first!
+  final inbounds = _mapList(materializedConfig['inbounds']);
+  final tun = inbounds.where((i) => i['type'] == 'tun').firstOrNull;
+  if (tun != null && cleanPkg.isNotEmpty) {
+    final includePkgs = _extractStrings(tun['include_package']);
+    final excludePkgs = _extractStrings(tun['exclude_package']);
+    if (includePkgs.isNotEmpty && !includePkgs.contains(cleanPkg)) {
+      return RouteDiagnosisResult(
+        inputSummary: summary,
+        clashMode: cleanMode,
+        matchedRule: 'TUN 应用白名单绕过',
+        matchedDetail: '$cleanPkg 不在仅代理应用列表中，流量不进入 VPN 隧道',
+        outbound: 'direct（绕过 TUN）',
+        isFinalFallback: false,
+      );
+    }
+    if (excludePkgs.contains(cleanPkg)) {
+      return RouteDiagnosisResult(
+        inputSummary: summary,
+        clashMode: cleanMode,
+        matchedRule: 'TUN 应用黑名单绕过',
+        matchedDetail: '$cleanPkg 已被设为绕过 VPN，流量直连系统网卡',
+        outbound: 'direct（绕过 TUN）',
+        isFinalFallback: false,
+      );
+    }
+  }
+
+  // Check TUN route_exclude_address for IP inputs!
+  if (tun != null && cleanIp.isNotEmpty) {
+    final excludes = _extractStrings(tun['route_exclude_address']);
+    for (final cidr in excludes) {
+      if (_cidrsOverlap(cleanIp, cidr)) {
+        return RouteDiagnosisResult(
+          inputSummary: summary,
+          clashMode: cleanMode,
+          matchedRule: 'TUN 路由排除（route_exclude_address）',
+          matchedDetail: '$cleanIp 命中排除网段 $cidr，不进入 TUN 虚拟网卡',
+          outbound: 'direct（绕过 TUN）',
+          isFinalFallback: false,
+        );
+      }
+    }
+  }
+
+  for (var i = 0; i < rules.length; i++) {
+    final rule = rules[i];
+    final action = rule['action']?.toString().toLowerCase();
+    if (action == 'sniff' || action == 'hijack-dns') continue;
+    if (rule['protocol'] == 'dns') continue;
+
+    final reasons = <String>[];
+    var matched = true;
+    var hasCondition = false;
+
+    if (rule.containsKey('clash_mode')) {
+      hasCondition = true;
+      final expected = rule['clash_mode']?.toString().toLowerCase() ?? '';
+      if (expected != cleanMode) {
+        matched = false;
+      } else {
+        reasons.add('clash_mode=$expected');
+      }
+    }
+
+    if (matched && rule['ip_is_private'] == true) {
+      hasCondition = true;
+      final parsedIp = cleanIp.isEmpty ? null : InternetAddress.tryParse(cleanIp);
+      if (parsedIp == null || !isForbiddenRemoteAddress(parsedIp)) {
+        matched = false;
+      } else {
+        reasons.add('ip_is_private=true');
+      }
+    }
+
+    if (matched && rule.containsKey('domain')) {
+      hasCondition = true;
+      final list = _extractStrings(rule['domain']).map((e) => e.toLowerCase());
+      if (cleanDomain.isEmpty || !list.contains(cleanDomain)) {
+        matched = false;
+      } else {
+        reasons.add('domain=$cleanDomain');
+      }
+    }
+
+    if (matched && rule.containsKey('domain_suffix')) {
+      hasCondition = true;
+      final list = _extractStrings(
+        rule['domain_suffix'],
+      ).map((e) => e.toLowerCase().replaceFirst(RegExp(r'^\.'), ''));
+      final hit = cleanDomain.isEmpty
+          ? null
+          : list.where((s) => cleanDomain == s || cleanDomain.endsWith('.$s')).firstOrNull;
+      if (hit == null) {
+        matched = false;
+      } else {
+        reasons.add('domain_suffix=$hit');
+      }
+    }
+
+    if (matched && rule.containsKey('domain_keyword')) {
+      hasCondition = true;
+      final list = _extractStrings(
+        rule['domain_keyword'],
+      ).map((e) => e.toLowerCase());
+      final hit = cleanDomain.isEmpty
+          ? null
+          : list.where((k) => k.isNotEmpty && cleanDomain.contains(k)).firstOrNull;
+      if (hit == null) {
+        matched = false;
+      } else {
+        reasons.add('domain_keyword=$hit');
+      }
+    }
+
+    if (matched && rule.containsKey('ip_cidr')) {
+      hasCondition = true;
+      final list = _extractStrings(rule['ip_cidr']);
+      final hit = cleanIp.isEmpty
+          ? null
+          : list.where((c) => _cidrsOverlap(cleanIp, c)).firstOrNull;
+      if (hit == null) {
+        matched = false;
+      } else {
+        reasons.add('ip_cidr=$hit');
+      }
+    }
+
+    if (matched && rule.containsKey('package_name')) {
+      hasCondition = true;
+      final list = _extractStrings(rule['package_name']);
+      if (cleanPkg.isEmpty || !list.contains(cleanPkg)) {
+        matched = false;
+      } else {
+        reasons.add('package_name=$cleanPkg');
+      }
+    }
+
+    if (matched && rule.containsKey('wifi_ssid')) {
+      hasCondition = true;
+      final list = _extractStrings(rule['wifi_ssid']);
+      if (cleanWifi.isEmpty || !list.contains(cleanWifi)) {
+        matched = false;
+      } else {
+        reasons.add('wifi_ssid=$cleanWifi');
+      }
+    }
+
+    if (matched && rule.containsKey('network_type')) {
+      hasCondition = true;
+      final list = _extractStrings(
+        rule['network_type'],
+      ).map((e) => e.toLowerCase());
+      if (cleanNet.isEmpty || !list.contains(cleanNet)) {
+        matched = false;
+      } else {
+        reasons.add('network_type=$cleanNet');
+      }
+    }
+
+    if (matched && rule.containsKey('port')) {
+      hasCondition = true;
+      final list = (rule['port'] is List ? rule['port'] as List : [rule['port']])
+          .map((e) => (e as num?)?.toInt())
+          .whereType<int>();
+      if (port == null || !list.contains(port)) {
+        matched = false;
+      } else {
+        reasons.add('port=$port');
+      }
+    }
+
+    if (matched && rule.containsKey('rule_set')) {
+      final sets = _extractStrings(rule['rule_set']);
+      notes.add('跳过二进制规则集 ${sets.join(", ")}（运行时由 sing-box 内核匹配）');
+      continue;
+    }
+
+    if (matched && hasCondition) {
+      final outbound = action == 'reject'
+          ? 'block（拦截）'
+          : (rule['outbound']?.toString() ?? 'unknown');
+      return RouteDiagnosisResult(
+        inputSummary: summary,
+        clashMode: cleanMode,
+        matchedRule: '规则 #${i + 1}',
+        matchedDetail: reasons.join(' & '),
+        outbound: outbound,
+        isFinalFallback: false,
+        notes: notes,
+      );
+    }
+  }
+
+  final finalOutbound =
+      (route is Map ? route['final']?.toString() : null) ?? 'default';
+  return RouteDiagnosisResult(
+    inputSummary: summary,
+    clashMode: cleanMode,
+    matchedRule: '兜底出站（route.final）',
+    matchedDetail: '未命中显式规则，按配置默认出站转发',
+    outbound: finalOutbound,
+    isFinalFallback: true,
+    notes: notes,
+  );
 }
 
 Map<String, dynamic> _ensureMap(Map<String, dynamic> parent, String key) {
@@ -538,7 +1409,8 @@ bool isForbiddenRemoteAddress(InternetAddress address) {
       isMulticast;
 }
 
-/// Loopback-only Clash API client for Android libbox latency probing and read-back.
+/// Loopback-only Clash API client for Android libbox latency probing, live
+/// Clash mode switching, connections inspection, and outlet IP checks.
 class MobileClashApiClient {
   MobileClashApiClient({required this.port, required this.secret});
 
@@ -631,6 +1503,167 @@ class MobileClashApiClient {
       return response.statusCode >= 200 && response.statusCode < 300;
     } catch (_) {
       return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<bool> setMode(String mode) async {
+    if (mode.isEmpty) return false;
+    final client = _newClient();
+    try {
+      final uri = Uri(
+        scheme: 'http',
+        host: '127.0.0.1',
+        port: port,
+        path: '/configs',
+      );
+      final request = await client
+          .patchUrl(uri)
+          .timeout(const Duration(seconds: 5));
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $secret');
+      request.headers.contentType = ContentType.json;
+      request.write(jsonEncode({'mode': mode}));
+      final response = await request.close().timeout(
+        const Duration(seconds: 6),
+      );
+      await response.drain<void>();
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<List<LiveConnection>> getConnections() async {
+    final client = _newClient();
+    try {
+      final uri = Uri(
+        scheme: 'http',
+        host: '127.0.0.1',
+        port: port,
+        path: '/connections',
+      );
+      final request = await client
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 4));
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $secret');
+      final response = await request.close().timeout(
+        const Duration(seconds: 4),
+      );
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        await response.drain<void>();
+        return const [];
+      }
+      final body = await utf8
+          .decodeStream(response)
+          .timeout(const Duration(seconds: 4));
+      final decoded = jsonDecode(body);
+      if (decoded is Map && decoded['connections'] is List) {
+        return (decoded['connections'] as List)
+            .whereType<Map>()
+            .map((e) => LiveConnection.fromClashApi(Map<String, dynamic>.from(e)))
+            .toList(growable: false);
+      }
+      return const [];
+    } catch (_) {
+      return const [];
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<bool> closeConnection(String id) async {
+    if (id.isEmpty) return false;
+    final client = _newClient();
+    try {
+      final uri = Uri(
+        scheme: 'http',
+        host: '127.0.0.1',
+        port: port,
+        path: '/connections/${Uri.encodeComponent(id)}',
+      );
+      final request = await client
+          .deleteUrl(uri)
+          .timeout(const Duration(seconds: 4));
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $secret');
+      final response = await request.close().timeout(
+        const Duration(seconds: 4),
+      );
+      await response.drain<void>();
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<bool> closeAllConnections() async {
+    final client = _newClient();
+    try {
+      final uri = Uri(
+        scheme: 'http',
+        host: '127.0.0.1',
+        port: port,
+        path: '/connections',
+      );
+      final request = await client
+          .deleteUrl(uri)
+          .timeout(const Duration(seconds: 4));
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $secret');
+      final response = await request.close().timeout(
+        const Duration(seconds: 4),
+      );
+      await response.drain<void>();
+      return response.statusCode >= 200 && response.statusCode < 300;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Queries external outlet IP & country (uses local mixed proxy if available
+  /// or default Android TUN routing).
+  Future<OutletIpInfo?> probeOutletIp({int? proxyPort}) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    if (proxyPort != null && proxyPort > 0) {
+      client.findProxy = (_) => 'PROXY 127.0.0.1:$proxyPort';
+    }
+    try {
+      final uri = Uri.parse('https://www.cloudflare.com/cdn-cgi/trace');
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 5));
+      req.followRedirects = false;
+      final resp = await req.close().timeout(const Duration(seconds: 5));
+      if (resp.statusCode >= 200 && resp.statusCode < 300) {
+        final text = await utf8
+            .decodeStream(resp)
+            .timeout(const Duration(seconds: 4));
+        String? ip;
+        String? loc;
+        for (final line in text.split('\n')) {
+          final eq = line.indexOf('=');
+          if (eq <= 0) continue;
+          final k = line.substring(0, eq).trim();
+          final v = line.substring(eq + 1).trim();
+          if (k == 'ip' && v.isNotEmpty) ip = v;
+          if (k == 'loc' && v.isNotEmpty) loc = v.toUpperCase();
+        }
+        if (ip != null && ip.isNotEmpty) {
+          return OutletIpInfo(ip: ip, countryCode: loc);
+        }
+      } else {
+        await resp.drain<void>();
+      }
+      return null;
+    } catch (_) {
+      return null;
     } finally {
       client.close(force: true);
     }

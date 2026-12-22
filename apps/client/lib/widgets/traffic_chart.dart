@@ -37,6 +37,16 @@ class TrafficPanel extends StatefulWidget {
     required this.uploadBps,
     required this.history,
     required this.narrow,
+    this.downlinkTotal,
+    this.uplinkTotal,
+    this.proxyDownlinkTotal,
+    this.proxyUplinkTotal,
+    this.connectionsIn,
+    this.connectionsOut,
+    this.memoryBytes,
+    this.goroutines,
+    this.onOpenConnections,
+    this.onOpenStats,
   });
 
   final bool connectedAndHealthy;
@@ -44,6 +54,16 @@ class TrafficPanel extends StatefulWidget {
   final int? uploadBps;
   final List<TrafficPoint> history;
   final bool narrow;
+  final int? downlinkTotal;
+  final int? uplinkTotal;
+  final int? proxyDownlinkTotal;
+  final int? proxyUplinkTotal;
+  final int? connectionsIn;
+  final int? connectionsOut;
+  final int? memoryBytes;
+  final int? goroutines;
+  final VoidCallback? onOpenConnections;
+  final VoidCallback? onOpenStats;
 
   @override
   State<TrafficPanel> createState() => _TrafficPanelState();
@@ -88,6 +108,16 @@ class _TrafficPanelState extends State<TrafficPanel> {
     _expiry?.cancel();
     super.dispose();
   }
+
+  bool get _hasTelemetry =>
+      widget.downlinkTotal != null ||
+      widget.uplinkTotal != null ||
+      widget.proxyDownlinkTotal != null ||
+      widget.proxyUplinkTotal != null ||
+      widget.connectionsIn != null ||
+      (widget.memoryBytes != null && widget.memoryBytes! > 0) ||
+      widget.onOpenConnections != null ||
+      widget.onOpenStats != null;
 
   @override
   Widget build(BuildContext context) {
@@ -154,24 +184,92 @@ class _TrafficPanelState extends State<TrafficPanel> {
               narrow ? 12 : 16,
               8,
             ),
-            child: Wrap(
-              spacing: narrow ? 20 : 36,
-              runSpacing: 8,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _RateMetric(
-                  label: '下载',
-                  icon: LucideIcons.arrowDown,
-                  color: t.accentSecondary,
-                  value: dlText,
-                  narrow: narrow,
+                Wrap(
+                  spacing: narrow ? 20 : 36,
+                  runSpacing: 8,
+                  children: [
+                    _RateMetric(
+                      label: '下载',
+                      icon: LucideIcons.arrowDown,
+                      color: t.accentSecondary,
+                      value: dlText,
+                      narrow: narrow,
+                    ),
+                    _RateMetric(
+                      label: '上传',
+                      icon: LucideIcons.arrowUp,
+                      color: t.accentPrimary,
+                      value: ulText,
+                      narrow: narrow,
+                    ),
+                  ],
                 ),
-                _RateMetric(
-                  label: '上传',
-                  icon: LucideIcons.arrowUp,
-                  color: t.accentPrimary,
-                  value: ulText,
-                  narrow: narrow,
-                ),
+                if (_hasTelemetry) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (widget.downlinkTotal != null ||
+                          widget.uplinkTotal != null)
+                        OrbitTag(
+                          icon: LucideIcons.hardDrive,
+                          label:
+                              '累计 ↓${formatByteSize(widget.downlinkTotal ?? 0)} ↑${formatByteSize(widget.uplinkTotal ?? 0)}',
+                          muted: true,
+                        ),
+                      if (widget.proxyDownlinkTotal != null ||
+                          widget.proxyUplinkTotal != null)
+                        OrbitTag(
+                          icon: LucideIcons.earth,
+                          label:
+                              '代理 ${formatByteSize((widget.proxyDownlinkTotal ?? 0) + (widget.proxyUplinkTotal ?? 0))}',
+                          muted: true,
+                        ),
+                      if (widget.connectionsIn != null)
+                        OrbitInkWell(
+                          onTap: widget.onOpenConnections,
+                          borderRadius: BorderRadius.circular(4),
+                          child: OrbitTag(
+                            icon: LucideIcons.activity,
+                            label: widget.connectionsOut != null
+                                ? '连接 ${widget.connectionsIn}/${widget.connectionsOut}'
+                                : '连接 ${widget.connectionsIn}',
+                            muted: !connectedAndHealthy,
+                          ),
+                        ),
+                      if (widget.memoryBytes != null && widget.memoryBytes! > 0)
+                        OrbitTag(
+                          icon: LucideIcons.cpu,
+                          label: widget.goroutines != null &&
+                                  widget.goroutines! > 0
+                              ? '内核 ${formatByteSize(widget.memoryBytes)} · ${widget.goroutines}G'
+                              : '内核 ${formatByteSize(widget.memoryBytes)}',
+                          muted: true,
+                        ),
+                      if (widget.onOpenConnections != null)
+                        OrbitButton(
+                          label: '实时连接',
+                          icon: LucideIcons.activity,
+                          compact: true,
+                          style: OrbitButtonStyle.link,
+                          onPressed: widget.onOpenConnections,
+                        ),
+                      if (widget.onOpenStats != null)
+                        OrbitButton(
+                          label: '流量统计',
+                          icon: LucideIcons.hardDrive,
+                          compact: true,
+                          style: OrbitButtonStyle.link,
+                          onPressed: widget.onOpenStats,
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),

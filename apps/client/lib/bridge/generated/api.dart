@@ -373,6 +373,9 @@ Future<String> portalDnsWhitelist({
   ipCidrs: ipCidrs,
 );
 
+Future<String> listWindowsApps() =>
+    ChengliuRustLib.instance.api.crateApiListWindowsApps();
+
 class BridgeInfo {
   final String appVersion;
   final String targetCoreVersion;

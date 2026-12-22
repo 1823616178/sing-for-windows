@@ -34,13 +34,16 @@ class ChengliuApp extends ConsumerStatefulWidget {
   ConsumerState<ChengliuApp> createState() => _ChengliuAppState();
 }
 
-class _ChengliuAppState extends ConsumerState<ChengliuApp> {
+class _ChengliuAppState extends ConsumerState<ChengliuApp>
+    with WidgetsBindingObserver {
   final _navigatorKey = GlobalKey<NavigatorState>();
   DesktopHost? _host;
+  bool _wasBackgrounded = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final ctrl = ref.read(clientControllerProvider.notifier);
       if (widget.enableDesktopHost && Platform.isWindows) {
@@ -52,7 +55,20 @@ class _ChengliuAppState extends ConsumerState<ChengliuApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _wasBackgrounded = true;
+      ref.read(clientControllerProvider.notifier).onAppBackgrounded();
+    } else if (state == AppLifecycleState.resumed && _wasBackgrounded) {
+      _wasBackgrounded = false;
+      ref.read(clientControllerProvider.notifier).onAppResumed();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _host?.dispose();
     super.dispose();
   }

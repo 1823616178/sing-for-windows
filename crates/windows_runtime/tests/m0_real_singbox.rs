@@ -95,6 +95,7 @@ async fn ip_routing_passes_real_kernel_check_without_starting_network() {
                             ],
                             fallback,
                         },
+                        app_routing: Default::default(),
                         local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                         enable_tun_ipv6,
                         tun_route_excludes: vec![
@@ -121,6 +122,92 @@ async fn ip_routing_passes_real_kernel_check_without_starting_network() {
                 std::fs::write(&file, runtime.json_text).unwrap();
                 run_kernel_check(&verified.exe_path, &file).unwrap();
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn app_routing_passes_real_kernel_check_without_starting_network() {
+    use chengliu_contract::{AppMatchKind, AppRouting, AppRule, AppRuleTarget, IpTarget};
+    let official_zip = ensure_cached_official_zip().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let verified = verify_and_extract_zip(
+        &CURRENT_WINDOWS_AMD64,
+        &official_zip,
+        &tmp.path().join("cores"),
+    )
+    .unwrap();
+    let config = analyze_config_bytes(VALID_MINIMAL.as_bytes(), false).unwrap();
+    for proxy_mode in [ProxyMode::Tun, ProxyMode::LocalProxy] {
+        for fallback in [None, Some(IpTarget::Direct), Some(IpTarget::Proxy)] {
+            let runtime = materialize_runtime_config(
+                &config,
+                &RuntimeMaterializePlan {
+                    rule_local_paths: Default::default(),
+                    cache_db_path: tmp
+                        .path()
+                        .join("app-check.db")
+                        .to_string_lossy()
+                        .into_owned(),
+                    clash_api_port: 19098,
+                    clash_api_secret: "check-only".into(),
+                    preferred_node: None,
+                    tun_interface_override: None,
+                    proxy_mode,
+                    routing_mode: LocalProxyRoutingMode::Rule,
+                    ip_routing: Default::default(),
+                    app_routing: AppRouting {
+                        rules: vec![
+                            AppRule {
+                                value: "WeChat.exe".into(),
+                                match_kind: AppMatchKind::ProcessName,
+                                target: AppRuleTarget::Direct,
+                                label: Some("微信".into()),
+                            },
+                            AppRule {
+                                value: "chrome.exe".into(),
+                                match_kind: AppMatchKind::ProcessName,
+                                target: AppRuleTarget::Proxy,
+                                label: Some("Chrome".into()),
+                            },
+                            AppRule {
+                                value: r"C:\Program Files\Tracker\telemetry.exe".into(),
+                                match_kind: AppMatchKind::ProcessPath,
+                                target: AppRuleTarget::Block,
+                                label: None,
+                            },
+                        ],
+                        fallback,
+                    },
+                    local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
+                    enable_tun_ipv6: false,
+                    tun_route_excludes: Vec::new(),
+                    test_no_tun: false,
+                },
+            )
+            .unwrap();
+            let doc: serde_json::Value = serde_json::from_str(&runtime.json_text).unwrap();
+            let rules = doc["route"]["rules"].as_array().unwrap();
+            assert!(rules.iter().any(|r| {
+                r["process_name"] == serde_json::json!(["WeChat.exe"])
+                    && r["outbound"] == "direct"
+            }));
+            assert!(rules.iter().any(|r| {
+                r["process_name"] == serde_json::json!(["chrome.exe"])
+                    && r["outbound"] == "节点 选择"
+            }));
+            assert!(rules.iter().any(|r| {
+                r["process_path"] == serde_json::json!([r"C:\Program Files\Tracker\telemetry.exe"])
+                    && r["action"] == "reject"
+            }));
+            if fallback == Some(IpTarget::Direct) {
+                assert_eq!(doc["route"]["final"], "direct");
+            } else if fallback == Some(IpTarget::Proxy) {
+                assert_eq!(doc["route"]["final"], "节点 选择");
+            }
+            let file = tmp.path().join("app-check.json");
+            std::fs::write(&file, runtime.json_text).unwrap();
+            run_kernel_check(&verified.exe_path, &file).unwrap();
         }
     }
 }
@@ -168,6 +255,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
                 proxy_mode,
                 routing_mode: LocalProxyRoutingMode::Rule,
                 ip_routing: Default::default(),
+            app_routing: Default::default(),
                 local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
                 enable_tun_ipv6: false,
                 tun_route_excludes: vec!["192.168.1.0/24".into()],
@@ -251,6 +339,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             proxy_mode: ProxyMode::Tun,
             routing_mode: LocalProxyRoutingMode::Rule,
             ip_routing: Default::default(),
+            app_routing: Default::default(),
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: false,
             bypass_local_addresses: true,
@@ -281,6 +370,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             proxy_mode: ProxyMode::Tun,
             routing_mode: LocalProxyRoutingMode::Rule,
             ip_routing: Default::default(),
+            app_routing: Default::default(),
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: false,
             bypass_local_addresses: true,
@@ -403,6 +493,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             proxy_mode: ProxyMode::Tun,
             routing_mode: LocalProxyRoutingMode::Rule,
             ip_routing: Default::default(),
+            app_routing: Default::default(),
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: false,
             bypass_local_addresses: true,
@@ -454,6 +545,7 @@ async fn m0_real_singbox_helper_ipc_job_clash_api_switch_and_crash_cleanup() {
             proxy_mode: ProxyMode::LocalProxy,
             routing_mode: LocalProxyRoutingMode::Rule,
             ip_routing: Default::default(),
+            app_routing: Default::default(),
             local_proxy_port: proxy_port,
             auto_set_system_proxy: true,
             bypass_local_addresses: true,
@@ -655,6 +747,7 @@ async fn real_wintun_crash_cleans_adapter_routes_dns_and_process() {
             proxy_mode: ProxyMode::Tun,
             routing_mode: LocalProxyRoutingMode::Rule,
             ip_routing: Default::default(),
+            app_routing: Default::default(),
             local_proxy_port: DEFAULT_LOCAL_PROXY_PORT,
             auto_set_system_proxy: false,
             bypass_local_addresses: true,

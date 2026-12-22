@@ -3,6 +3,7 @@ pub mod elevation;
 pub mod pipe_client;
 pub mod service_client;
 pub mod storage;
+pub mod win_apps;
 
 pub use dpapi::{protect_current_user, unprotect_current_user};
 pub use elevation::{
@@ -15,6 +16,7 @@ pub use chengliu_windows_helper::win_sec::ensure_supported_windows10;
 pub use storage::{
     EphemeralHandoffFile, ProfileRevisionRecord, ProfileStore, StoredIndex, StoredProfileRecord,
 };
+pub use win_apps::discover_windows_apps;
 
 // The marker lives beside the executable, independent of the working directory.
 fn portable_data_dir(directory: &std::path::Path) -> Option<std::path::PathBuf> {

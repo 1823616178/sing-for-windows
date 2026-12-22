@@ -9,11 +9,16 @@ import '../bridge/android_vpn_bridge.dart';
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
+import '../widgets/app_routing_dialog.dart';
 import '../widgets/dns_whitelist_dialog.dart';
 import '../widgets/import_dialogs.dart';
 import '../widgets/ip_routing_dialog.dart';
 import '../widgets/orbit_ui.dart';
 import '../widgets/update_dialog.dart';
+import 'connections_page.dart';
+import 'mobile_diversion_page.dart';
+import 'per_app_proxy_page.dart';
+import 'traffic_stats_page.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
@@ -187,6 +192,25 @@ class SettingsPage extends StatelessWidget {
                       ),
                     ),
                     OrbitRowLine(
+                      title: '区分软件代理（按进程分流）',
+                      subtitle: prefs.appRouting.rules.isEmpty
+                          ? '按软件进程名或完整路径选择直连、代理或拦截（TUN 模式可覆盖游戏与命令行）'
+                          : '${prefs.appRouting.summary} · 本机全部配置',
+                      showTopBorder: true,
+                      trailing: OrbitButton(
+                        label: '管理软件',
+                        icon: LucideIcons.layers,
+                        compact: true,
+                        onPressed: () => showAppRoutingDialog(
+                          context,
+                          initial: prefs.appRouting,
+                          currentProxyMode: snap.effectiveProxyMode,
+                          loadApps: controller.listWindowsApps,
+                          onSave: controller.setAppRouting,
+                        ),
+                      ),
+                    ),
+                    OrbitRowLine(
                       title: '本地代理端口',
                       subtitle:
                           '仅本机 127.0.0.1 可用，一般保持默认 $defaultLocalProxyPort 即可；如提示端口被占用可改用 $minLocalProxyPort–$maxLocalProxyPort',
@@ -244,10 +268,117 @@ class SettingsPage extends StatelessWidget {
                 child: Column(
                   children: [
                     OrbitRowLine(
+                      title: '代理分流模式',
+                      subtitle: switch (snap.effectiveRoutingMode) {
+                        LocalProxyRoutingMode.global =>
+                          '全局模式：除私有网络与白名单外，全部流量走当前节点（实时切换不断连）',
+                        LocalProxyRoutingMode.direct =>
+                          '直连模式：全部流量直接连接目标，保留 VPN 隧道以便随时切回',
+                        LocalProxyRoutingMode.rule =>
+                          '规则模式：按本地白名单、自定义规则、分流预设和配置规则智能分流',
+                      },
+                      trailing: OrbitSegmentedControl<LocalProxyRoutingMode>(
+                        value: snap.effectiveRoutingMode,
+                        enabled:
+                            !snap.phase.isBusyStarting &&
+                            snap.phase != ConnectionPhase.disconnecting &&
+                            snap.phase != ConnectionPhase.controlApiLost,
+                        onChanged: (mode) {
+                          if (mode != snap.effectiveRoutingMode) {
+                            return controller.setRoutingMode(mode);
+                          }
+                        },
+                        options: const [
+                          OrbitSegmentOption(
+                            value: LocalProxyRoutingMode.rule,
+                            label: '规则',
+                            icon: LucideIcons.gitFork,
+                          ),
+                          OrbitSegmentOption(
+                            value: LocalProxyRoutingMode.global,
+                            label: '全局',
+                            icon: LucideIcons.earth,
+                          ),
+                          OrbitSegmentOption(
+                            value: LocalProxyRoutingMode.direct,
+                            label: '直连',
+                            icon: LucideIcons.arrowRight,
+                          ),
+                        ],
+                      ),
+                    ),
+                    OrbitRowLine(
+                      title: '区分软件代理（分应用）',
+                      subtitle: prefs.mobile.perApp.mode == PerAppMode.off
+                          ? '当前：全部应用经隧道，可切换黑名单绕过或白名单仅代理'
+                          : '当前：${prefs.mobile.perApp.mode.label} · 已选 ${prefs.mobile.perApp.packages.length} 个应用',
+                      showTopBorder: true,
+                      trailing: OrbitButton(
+                        label: '选择应用',
+                        icon: LucideIcons.smartphone,
+                        compact: true,
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                PerAppProxyPage(controller: controller),
+                          ),
+                        ),
+                      ),
+                    ),
+                    OrbitRowLine(
+                      title: '本地白名单、分流预设与规则诊断',
+                      subtitle:
+                          '本地白名单 ${prefs.mobile.totalWhitelistCount} 项 · 预设 ${prefs.mobile.enabledPresets.length} 项 · 自定义规则 ${prefs.mobile.customRules.length} 条',
+                      showTopBorder: true,
+                      trailing: OrbitButton(
+                        label: '进入分流中心',
+                        icon: LucideIcons.gitFork,
+                        compact: true,
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                MobileDiversionPage(controller: controller),
+                          ),
+                        ),
+                      ),
+                    ),
+                    OrbitRowLine(
+                      title: '实时连接与本地流量统计',
+                      subtitle:
+                          '查看活跃连接、按应用/规则/域名统计流量，并支持一键拉白与重置网络',
+                      showTopBorder: true,
+                      trailing: Wrap(
+                        spacing: 6,
+                        children: [
+                          OrbitButton(
+                            label: '实时连接',
+                            compact: true,
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    ConnectionsPage(controller: controller),
+                              ),
+                            ),
+                          ),
+                          OrbitButton(
+                            label: '流量统计',
+                            compact: true,
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    TrafficStatsPage(controller: controller),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    OrbitRowLine(
                       title: '个人直连白名单',
                       subtitle: snap.portalProfileId == null
                           ? '登录账号后可同步直连域名和 IP 网段'
                           : '域名使用直连 DNS，域名和 IP 规则随当前账号同步',
+                      showTopBorder: true,
                       trailing: OrbitButton(
                         label: '管理白名单',
                         compact: true,
@@ -279,6 +410,20 @@ class SettingsPage extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
+              const SizedBox(height: 16),
+
+              _section(context, 'TUN 与高级网络'),
+              _MobileTunAdvancedCard(
+                mobile: prefs.mobile,
+                controller: controller,
+              ),
+              const SizedBox(height: 16),
+
+              _section(context, '系统集成与保活'),
+              _MobileSystemIntegrationCard(
+                mobile: prefs.mobile,
+                controller: controller,
               ),
               const SizedBox(height: 16),
             ],
@@ -995,6 +1140,514 @@ class _LocalProxyPortEditorState extends State<_LocalProxyPortEditor> {
   }
 }
 
+class _MobileTunAdvancedCard extends StatelessWidget {
+  const _MobileTunAdvancedCard({
+    required this.mobile,
+    required this.controller,
+  });
+
+  final MobileProxySettings mobile;
+  final ClientController controller;
+
+  Future<void> _editNumberModal(
+    BuildContext context, {
+    required String title,
+    required String hint,
+    required int currentValue,
+    required int min,
+    required int max,
+    required bool allowZero,
+    required Future<void> Function(int value) onApply,
+  }) async {
+    final ctrl = TextEditingController(
+      text: currentValue == 0 ? '' : currentValue.toString(),
+    );
+    final result = await showOrbitModal<int>(
+      context: context,
+      title: title,
+      icon: LucideIcons.slidersHorizontal,
+      body: OrbitTextField(
+        controller: ctrl,
+        hintText: hint,
+        keyboardType: TextInputType.number,
+        autofocus: true,
+      ),
+      actions: [
+        OrbitButton(
+          label: '取消',
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        OrbitButton(
+          label: '保存',
+          style: OrbitButtonStyle.primary,
+          onPressed: () {
+            final raw = ctrl.text.trim();
+            if (raw.isEmpty && allowZero) {
+              Navigator.of(context).pop(0);
+              return;
+            }
+            final parsed = int.tryParse(raw);
+            if (parsed == null || parsed < min || parsed > max) {
+              controller.showToast(
+                allowZero
+                    ? '请输入 $min–$max 之间的整数，或留空使用默认值'
+                    : '请输入 $min–$max 之间的整数',
+              );
+              return;
+            }
+            Navigator.of(context).pop(parsed);
+          },
+        ),
+      ],
+    );
+    ctrl.dispose();
+    if (result != null) {
+      await onApply(result);
+    }
+  }
+
+  Future<void> _editLanShareAuth(BuildContext context) async {
+    final portCtrl = TextEditingController(
+      text: mobile.tun.lanSharePort.toString(),
+    );
+    final userCtrl = TextEditingController(text: mobile.tun.lanShareUsername);
+    final passCtrl = TextEditingController(text: mobile.tun.lanSharePassword);
+
+    final updated = await showOrbitModal<MobileTunSettings>(
+      context: context,
+      title: '局域网代理共享设置',
+      icon: LucideIcons.wifi,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          OrbitTextField(
+            controller: portCtrl,
+            label: '共享端口（1024–65535）',
+            hintText: '$defaultMobileLanSharePort',
+            keyboardType: TextInputType.number,
+          ),
+          const SizedBox(height: 10),
+          OrbitTextField(
+            controller: userCtrl,
+            label: '认证用户名（可选，留空免密）',
+            hintText: '可选',
+          ),
+          const SizedBox(height: 10),
+          OrbitTextField(
+            controller: passCtrl,
+            label: '认证密码（可选）',
+            hintText: '可选',
+            obscureText: true,
+            showPasswordToggle: true,
+          ),
+        ],
+      ),
+      actions: [
+        OrbitButton(
+          label: '取消',
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        OrbitButton(
+          label: '保存',
+          style: OrbitButtonStyle.primary,
+          onPressed: () {
+            final port = int.tryParse(portCtrl.text.trim());
+            if (port == null || port < 1024 || port > 65535) {
+              controller.showToast('共享端口需在 1024–65535 之间');
+              return;
+            }
+            Navigator.of(context).pop(
+              mobile.tun.copyWith(
+                lanSharePort: port,
+                lanShareUsername: userCtrl.text.trim(),
+                lanSharePassword: passCtrl.text.trim(),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+    portCtrl.dispose();
+    userCtrl.dispose();
+    passCtrl.dispose();
+    if (updated != null) {
+      await controller.updateMobileSettings(
+        mobile.copyWith(tun: updated),
+        toastLabel: '局域网代理共享参数',
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tun = mobile.tun;
+    return OrbitBox(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Column(
+        children: [
+          OrbitRowLine(
+            title: 'TUN 协议栈',
+            subtitle: 'Mixed 兼顾兼容性与吞吐；部分旧系统或弱网可切换 gVisor / System',
+            trailing: OrbitSegmentedControl<MobileTunStack>(
+              value: tun.stack,
+              onChanged: (stack) => controller.updateMobileSettings(
+                mobile.copyWith(tun: tun.copyWith(stack: stack)),
+                toastLabel: 'TUN 协议栈',
+              ),
+              options: const [
+                OrbitSegmentOption(value: MobileTunStack.mixed, label: 'Mixed'),
+                OrbitSegmentOption(
+                  value: MobileTunStack.gvisor,
+                  label: 'gVisor',
+                ),
+                OrbitSegmentOption(
+                  value: MobileTunStack.system,
+                  label: 'System',
+                ),
+              ],
+            ),
+          ),
+          OrbitRowLine(
+            title: 'IPv4 / IPv6 策略',
+            subtitle: '仅 IPv4 可避免部分弱 IPv6 环境断流，优先 IPv4 为默认平衡方案',
+            showTopBorder: true,
+            trailing: OrbitSegmentedControl<MobileIpStrategy>(
+              value: tun.ipStrategy,
+              onChanged: (strategy) => controller.updateMobileSettings(
+                mobile.copyWith(tun: tun.copyWith(ipStrategy: strategy)),
+                toastLabel: 'IP 协议策略',
+              ),
+              options: const [
+                OrbitSegmentOption(
+                  value: MobileIpStrategy.ipv4Only,
+                  label: '仅v4',
+                ),
+                OrbitSegmentOption(
+                  value: MobileIpStrategy.preferIpv4,
+                  label: '优v4',
+                ),
+                OrbitSegmentOption(
+                  value: MobileIpStrategy.preferIpv6,
+                  label: '优v6',
+                ),
+                OrbitSegmentOption(
+                  value: MobileIpStrategy.ipv6Only,
+                  label: '仅v6',
+                ),
+              ],
+            ),
+          ),
+          OrbitRowLine(
+            title: '严格路由（Strict Route）',
+            subtitle: tun.enableLanShare
+                ? '已开启局域网代理共享时会自动放宽严格路由，以便局域网设备接入'
+                : '防止 DNS 与直连探测泄漏，若热点共享或投屏异常可关闭',
+            showTopBorder: true,
+            trailing: OrbitSwitch(
+              value: tun.strictRoute,
+              semanticLabel: '严格路由',
+              onChanged: (v) => controller.updateMobileSettings(
+                mobile.copyWith(tun: tun.copyWith(strictRoute: v)),
+                toastLabel: '严格路由设置',
+              ),
+            ),
+          ),
+          OrbitRowLine(
+            title: '允许应用绕过 VPN（Allow Bypass）',
+            subtitle: '允许需要直连底层网卡的系统服务（如 VoWiFi / 车机互联）主动绕过 VPN',
+            showTopBorder: true,
+            trailing: OrbitSwitch(
+              value: tun.allowBypass,
+              semanticLabel: '允许应用绕过 VPN',
+              onChanged: (v) => controller.updateMobileSettings(
+                mobile.copyWith(tun: tun.copyWith(allowBypass: v)),
+                toastLabel: 'Allow Bypass 设置',
+              ),
+            ),
+          ),
+          OrbitRowLine(
+            title: '自定义 MTU',
+            subtitle: tun.mtu == 0
+                ? '当前使用配置默认 MTU（通常 9000 / 1500）'
+                : '当前强制指定 MTU = ${tun.mtu}（蜂窝弱网可尝试 1400 / 1280）',
+            showTopBorder: true,
+            trailing: OrbitButton(
+              label: tun.mtu == 0 ? '自动' : '${tun.mtu}',
+              compact: true,
+              onPressed: () => _editNumberModal(
+                context,
+                title: '自定义 TUN MTU',
+                hint: '1280–9000（留空恢复自动）',
+                currentValue: tun.mtu,
+                min: 1280,
+                max: 9000,
+                allowZero: true,
+                onApply: (v) => controller.updateMobileSettings(
+                  mobile.copyWith(tun: tun.copyWith(mtu: v)),
+                  toastLabel: 'TUN MTU',
+                ),
+              ),
+            ),
+          ),
+          OrbitRowLine(
+            title: '附加系统 HTTP 代理（Android 10+）',
+            subtitle: '向系统暴露本地混合代理并配置绕过列表，提升部分应用的代理兼容性',
+            showTopBorder: true,
+            trailing: OrbitSwitch(
+              value: tun.appendHttpProxy,
+              semanticLabel: '附加系统 HTTP 代理',
+              onChanged: (v) => controller.updateMobileSettings(
+                mobile.copyWith(tun: tun.copyWith(appendHttpProxy: v)),
+                toastLabel: '附加 HTTP 代理设置',
+              ),
+            ),
+          ),
+          OrbitRowLine(
+            title: '局域网代理共享',
+            subtitle: tun.enableLanShare
+                ? '监听 0.0.0.0:${tun.lanSharePort}（HTTP/SOCKS5${tun.lanShareUsername.isNotEmpty ? ' · 已启用认证' : ''}），供同一 Wi-Fi 下其他设备连接'
+                : '开启后允许同局域网电脑、游戏机等设备通过本机代理上网',
+            showTopBorder: true,
+            trailing: Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OrbitButton(
+                  label: '端口与认证',
+                  compact: true,
+                  onPressed: () => _editLanShareAuth(context),
+                ),
+                OrbitSwitch(
+                  value: tun.enableLanShare,
+                  semanticLabel: '局域网代理共享',
+                  onChanged: (v) => controller.updateMobileSettings(
+                    mobile.copyWith(tun: tun.copyWith(enableLanShare: v)),
+                    toastLabel: '局域网代理共享',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MobileSystemIntegrationCard extends StatefulWidget {
+  const _MobileSystemIntegrationCard({
+    required this.mobile,
+    required this.controller,
+  });
+
+  final MobileProxySettings mobile;
+  final ClientController controller;
+
+  @override
+  State<_MobileSystemIntegrationCard> createState() =>
+      _MobileSystemIntegrationCardState();
+}
+
+class _MobileSystemIntegrationCardState
+    extends State<_MobileSystemIntegrationCard> {
+  MobileSystemStatus? _sysStatus;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStatus();
+  }
+
+  Future<void> _loadStatus() async {
+    try {
+      final status = await widget.controller.getMobileSystemStatus();
+      if (mounted) setState(() => _sysStatus = status);
+    } catch (_) {}
+  }
+
+  Future<void> _editAutomationPackages(BuildContext context) async {
+    final sys = widget.mobile.system;
+    final ctrl = TextEditingController(
+      text: sys.allowedAutomationPackages.join('\n'),
+    );
+    final saved = await showOrbitModal<List<String>>(
+      context: context,
+      title: '自动化广播白名单（Tasker / MacroDroid）',
+      icon: LucideIcons.zap,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '允许指定自动化应用通过广播控制连接：\n'
+            '• dev.chengliu.chengliu.action.CONNECT\n'
+            '• dev.chengliu.chengliu.action.DISCONNECT\n'
+            '• dev.chengliu.chengliu.action.RECONNECT',
+            style: OrbitFonts.mono(
+              context,
+              size: 11,
+              color: context.orbit.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          OrbitTextField(
+            controller: ctrl,
+            label: '允许调用的包名（逗号或换行分隔，留空为关闭）',
+            hintText: '例如：net.dinglisch.android.taskerm, com.arlosoft.macrodroid',
+          ),
+        ],
+      ),
+      actions: [
+        OrbitButton(
+          label: '取消',
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        OrbitButton(
+          label: '保存白名单',
+          style: OrbitButtonStyle.primary,
+          onPressed: () {
+            final pkgs = ctrl.text
+                .split(RegExp(r'[\s,;\n]+'))
+                .map((e) => e.trim())
+                .where((e) => e.isNotEmpty)
+                .toSet()
+                .toList(growable: false);
+            Navigator.of(context).pop(pkgs);
+          },
+        ),
+      ],
+    );
+    ctrl.dispose();
+    if (saved != null) {
+      await widget.controller.updateMobileSettings(
+        widget.mobile.copyWith(
+          system: sys.copyWith(allowedAutomationPackages: saved),
+        ),
+        toastLabel: '自动化广播白名单',
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mobile = widget.mobile;
+    final sys = mobile.system;
+    final batteryOk = _sysStatus?.ignoringBatteryOptimizations ?? true;
+
+    return OrbitBox(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Column(
+        children: [
+          OrbitRowLine(
+            title: '通知栏显示实时速率',
+            subtitle: '常驻通知动态显示上下行速率与活跃连接数（锁屏与后台自动降频省电）',
+            trailing: OrbitSwitch(
+              value: sys.showNotificationSpeed,
+              semanticLabel: '通知栏显示实时速率',
+              onChanged: (v) => widget.controller.updateMobileSettings(
+                mobile.copyWith(
+                  system: sys.copyWith(showNotificationSpeed: v),
+                ),
+                toastLabel: '通知栏速率设置',
+              ),
+            ),
+          ),
+          OrbitRowLine(
+            title: '从最近任务列表隐藏',
+            subtitle: '开启后在系统多任务卡片中隐藏澄流，避免误划关闭后台服务',
+            showTopBorder: true,
+            trailing: OrbitSwitch(
+              value: sys.excludeFromRecents,
+              semanticLabel: '从最近任务列表隐藏',
+              onChanged: (v) => widget.controller.updateMobileSettings(
+                mobile.copyWith(system: sys.copyWith(excludeFromRecents: v)),
+                toastLabel: '隐藏最近任务设置',
+              ),
+            ),
+          ),
+          OrbitRowLine(
+            title: '保持 CPU 唤醒锁（WakeLock）',
+            subtitle: '在熄屏时防止部分系统休眠掐断长连接（略微增加耗电）',
+            showTopBorder: true,
+            trailing: OrbitSwitch(
+              value: sys.wakeLock,
+              semanticLabel: '保持 CPU 唤醒锁',
+              onChanged: (v) => widget.controller.updateMobileSettings(
+                mobile.copyWith(system: sys.copyWith(wakeLock: v)),
+                toastLabel: '唤醒锁设置',
+              ),
+            ),
+          ),
+          OrbitRowLine(
+            title: '开机自动连接',
+            subtitle: '设备重启完成后若已授予 VPN 权限且存在已保存配置，自动恢复连接',
+            showTopBorder: true,
+            trailing: OrbitSwitch(
+              value: sys.autoConnectAtBoot,
+              semanticLabel: '开机自动连接',
+              onChanged: (v) => widget.controller.updateMobileSettings(
+                mobile.copyWith(system: sys.copyWith(autoConnectAtBoot: v)),
+                toastLabel: '开机自动连接设置',
+              ),
+            ),
+          ),
+          OrbitRowLine(
+            title: '忽略电池优化（后台保活）',
+            subtitle: batteryOk
+                ? '系统已允许澄流后台运行，降低熄屏断连概率'
+                : '当前受系统电池优化限制，建议允许不受限制以防后台断流',
+            showTopBorder: true,
+            trailing: Wrap(
+              spacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OrbitTag(
+                  icon: batteryOk
+                      ? LucideIcons.circleCheck
+                      : LucideIcons.circleAlert,
+                  label: batteryOk ? '已忽略优化' : '受限',
+                  warning: !batteryOk,
+                ),
+                if (!batteryOk)
+                  OrbitButton(
+                    label: '申请白名单',
+                    compact: true,
+                    style: OrbitButtonStyle.primary,
+                    onPressed: () async {
+                      await widget.controller
+                          .requestIgnoreBatteryOptimizations();
+                      await _loadStatus();
+                    },
+                  ),
+              ],
+            ),
+          ),
+          OrbitRowLine(
+            title: '自动化广播控制（Tasker / MacroDroid）',
+            subtitle: sys.allowedAutomationPackages.isEmpty
+                ? '默认关闭；添加信任包名后可通过广播一键连接、断开或重连'
+                : '已授权 ${sys.allowedAutomationPackages.length} 个应用：${sys.allowedAutomationPackages.join(', ')}',
+            showTopBorder: true,
+            trailing: OrbitButton(
+              label: '配置白名单',
+              compact: true,
+              onPressed: () => _editAutomationPackages(context),
+            ),
+          ),
+          const OrbitRowLine(
+            title: '下拉快捷设置磁贴（Quick Settings Tile）',
+            subtitle: '可在系统下拉控制中心点击「编辑」将「澄流 VPN」磁贴添加到快捷开关，无需打开 App 一键启停',
+            showTopBorder: true,
+            trailing: OrbitTag(
+              icon: LucideIcons.shieldCheck,
+              label: '已支持',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _MobileRuntimeSettingsCard extends StatefulWidget {
   const _MobileRuntimeSettingsCard({
     required this.core,
@@ -1089,10 +1742,9 @@ class _MobileRuntimeSettingsCardState
                   OrbitTag(
                     icon: vpnGranted
                         ? LucideIcons.circleCheck
-                        : LucideIcons.shieldAlert,
-                    label: vpnGranted ? 'VPN 权限已授权' : '待授权 VPN',
-                    warning: !vpnGranted,
-                    muted: vpnGranted,
+                        : LucideIcons.shield,
+                    label: vpnGranted ? 'VPN 权限已授权' : '连接时自动授权 VPN',
+                    muted: true,
                   ),
                   if (status?.supportedAbis.isNotEmpty == true)
                     OrbitTag(

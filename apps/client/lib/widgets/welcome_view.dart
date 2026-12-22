@@ -3,7 +3,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../bridge/android_vpn_bridge.dart';
 import '../models/client_models.dart';
 import '../state/client_controller.dart';
 import '../theme/orbit_theme.dart';
@@ -12,6 +11,7 @@ import 'cap_cat.dart';
 import 'import_dialogs.dart';
 import 'orbit_ui.dart';
 import 'portal_login.dart';
+import 'update_dialog.dart';
 
 /// Standalone sign-in page for first launch and explicit logout.
 class UnauthenticatedWelcomeView extends StatefulWidget {
@@ -19,10 +19,12 @@ class UnauthenticatedWelcomeView extends StatefulWidget {
     super.key,
     required this.uiState,
     required this.controller,
+    this.onExitForUpdate,
   });
 
   final ClientUiState uiState;
   final ClientController controller;
+  final Future<void> Function()? onExitForUpdate;
 
   @override
   State<UnauthenticatedWelcomeView> createState() =>
@@ -43,6 +45,47 @@ class _UnauthenticatedWelcomeViewState
   void dispose() {
     _scrollController.dispose();
     super.dispose();
+  }
+
+  Widget _welcomeUpdateBanner(
+    BuildContext context,
+    ClientController ctrl,
+    AppUpdateInfo update,
+    bool wide,
+  ) {
+    final actions = Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        OrbitButton(
+          label: '稍后',
+          compact: true,
+          onPressed: ctrl.dismissUpdateBanner,
+        ),
+        OrbitButton(
+          label: update.isDownloaded ? '立即安装更新' : '查看更新',
+          compact: true,
+          style: OrbitButtonStyle.primary,
+          onPressed: () => showAppUpdateDialog(
+            context,
+            onExitForUpdate: widget.onExitForUpdate,
+          ),
+        ),
+      ],
+    );
+    final label = update.isDownloaded
+        ? '澄流 v${update.latestVersion ?? ''} 安装包已就绪，可立即升级。'
+        : '发现澄流新版本 v${update.latestVersion ?? ''}（当前 v${update.currentVersion}）。';
+    final banner = OrbitBanner(
+      tone: OrbitBannerTone.notice,
+      message: label,
+      trailing: wide ? actions : null,
+    );
+    if (wide) return banner;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [banner, const SizedBox(height: 8), actions],
+    );
   }
 
   @override
@@ -109,6 +152,23 @@ class _UnauthenticatedWelcomeViewState
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          if (snap.appUpdate.hasUpdate &&
+                              !uiState.updateBannerDismissed) ...[
+                            _welcomeUpdateBanner(
+                              context,
+                              controller,
+                              snap.appUpdate,
+                              wide,
+                            ),
+                            const SizedBox(height: 14),
+                          ],
+                          if (uiState.updateProgress != null) ...[
+                            OrbitBanner(
+                              tone: OrbitBannerTone.notice,
+                              message: uiState.updateProgress!.label,
+                            ),
+                            const SizedBox(height: 14),
+                          ],
                           PublicAnnouncementsBanner(
                             controller: controller,
                             portalBaseUrl: snap.preferences.portalBaseUrl,
@@ -323,10 +383,6 @@ class _BrandColumn extends StatelessWidget {
           const SizedBox(height: 24),
           _CoreStatusPill(snap: snap, controller: controller),
         ],
-        if (Platform.isAndroid) ...[
-          const SizedBox(height: 24),
-          const _AndroidRuntimeCard(),
-        ],
       ],
     );
   }
@@ -394,138 +450,7 @@ class _CompactBrandHeader extends StatelessWidget {
           const SizedBox(height: 12),
           _CoreStatusPill(snap: snap, controller: controller),
         ],
-        if (Platform.isAndroid) ...[
-          const SizedBox(height: 12),
-          const _AndroidRuntimeCard(),
-        ],
       ],
-    );
-  }
-}
-
-class _AndroidRuntimeCard extends StatefulWidget {
-  const _AndroidRuntimeCard();
-
-  @override
-  State<_AndroidRuntimeCard> createState() => _AndroidRuntimeCardState();
-}
-
-class _AndroidRuntimeCardState extends State<_AndroidRuntimeCard> {
-  final AndroidVpnBridge _bridge = AndroidVpnBridge();
-  AndroidVpnStatus? _status;
-  bool _busy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _refresh();
-  }
-
-  Future<void> _refresh() async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      final status = await _bridge.status();
-      if (mounted) setState(() => _status = status);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _requestPermission() async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      await _bridge.requestPermission();
-      final status = await _bridge.status();
-      if (mounted) setState(() => _status = status);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.orbit;
-    final status = _status;
-    final runtimeReady = status?.runtimeAvailable == true;
-    final permissionReady = status?.vpnPermission == true;
-    final title = runtimeReady ? 'Android 运行时已加载' : 'Android 运行时待检查';
-    final message = status == null
-        ? '正在读取 libbox 和 VPN 权限状态…'
-        : runtimeReady
-        ? '官方 sing-box libbox ${status.runtimeVersion.isEmpty ? '' : 'v${status.runtimeVersion}'} 已随 APK 加载。${permissionReady ? 'VPN 权限已授权。' : '还需要授权 VPN。'}'
-        : '未能加载 Android libbox。请重新检查 APK 架构和运行时文件。';
-    final color = runtimeReady ? t.accentSecondary : t.warning;
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: runtimeReady ? t.accentSecondarySoft : t.accentPrimarySoft,
-        borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: color.withValues(alpha: 0.32)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                runtimeReady ? LucideIcons.circleCheck : LucideIcons.smartphone,
-                size: 16,
-                color: color,
-              ),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: color,
-                  ),
-                ),
-              ),
-              if (_busy)
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.8,
-                    color: color,
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 5),
-          Text(
-            message,
-            style: TextStyle(
-              fontSize: 11.5,
-              height: 1.45,
-              color: t.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 9),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OrbitButton(
-                label: '检查运行时',
-                compact: true,
-                onPressed: _busy ? null : _refresh,
-              ),
-              OrbitButton(
-                label: permissionReady ? 'VPN 已授权' : '授权 VPN',
-                compact: true,
-                style: OrbitButtonStyle.secondary,
-                onPressed: _busy || permissionReady ? null : _requestPermission,
-              ),
-            ],
-          ),
-        ],
-      ),
     );
   }
 }

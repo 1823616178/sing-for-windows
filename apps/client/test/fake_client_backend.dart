@@ -185,6 +185,7 @@ class FakeClientBackend implements ClientBackend {
       operationId: phase.isBusyStarting ? 'op-starting' : null,
       sessionId: phase == ConnectionPhase.connected ? 'ses-demo' : null,
       activeIpRouting: isConnected ? preferences.ipRouting : null,
+      activeAppRouting: isConnected ? preferences.appRouting : null,
       phase: phase,
       reachability: ReachabilityState.unchecked,
       core: const CoreInfo(
@@ -210,11 +211,17 @@ class FakeClientBackend implements ClientBackend {
       activeNode: isConnected ? '香港 01' : null,
       preferredNode: '香港 01',
       activeProxyMode: isConnected ? effectiveMode : null,
-      activeRoutingMode: isConnected && effectiveMode == ProxyMode.localProxy
+      activeRoutingMode:
+          isConnected &&
+              (effectiveMode == ProxyMode.localProxy ||
+                  !capabilities.supportsLocalProxy)
           ? preferences.localProxyRoutingMode
           : null,
       activeLocalProxyPort: isConnected && effectiveMode == ProxyMode.localProxy
           ? preferences.localProxyPort
+          : null,
+      activeMobileSettings: isConnected && !capabilities.supportsLocalProxy
+          ? preferences.mobile
           : null,
       systemProxyActive:
           isConnected &&
@@ -227,6 +234,20 @@ class FakeClientBackend implements ClientBackend {
       elapsedSecs: phase == ConnectionPhase.connected ? 3742 : 0,
       downloadBps: phase == ConnectionPhase.connected ? 3879731 : null,
       uploadBps: phase == ConnectionPhase.connected ? 367001 : null,
+      downlinkTotal:
+          isConnected && !capabilities.supportsLocalProxy ? 52428800 : null,
+      uplinkTotal:
+          isConnected && !capabilities.supportsLocalProxy ? 8388608 : null,
+      proxyDownlinkTotal:
+          isConnected && !capabilities.supportsLocalProxy ? 36700160 : null,
+      proxyUplinkTotal:
+          isConnected && !capabilities.supportsLocalProxy ? 5242880 : null,
+      connectionsIn: isConnected && !capabilities.supportsLocalProxy ? 14 : null,
+      connectionsOut:
+          isConnected && !capabilities.supportsLocalProxy ? 12 : null,
+      memoryBytes:
+          isConnected && !capabilities.supportsLocalProxy ? 28311552 : null,
+      goroutines: isConnected && !capabilities.supportsLocalProxy ? 64 : null,
       trafficHistory: phase == ConnectionPhase.connected
           ? List.generate(
               30,
@@ -805,12 +826,26 @@ class FakeClientBackend implements ClientBackend {
       activeProxyMode: _snapshot.activeProxyMode,
       activeRoutingMode: _snapshot.activeRoutingMode,
       activeLocalProxyPort: _snapshot.activeLocalProxyPort,
+      activeBypassLocalAddresses: _snapshot.activeBypassLocalAddresses,
+      activeIpRouting: _snapshot.activeIpRouting,
+      activeAppRouting: _snapshot.activeAppRouting,
+      activeMobileSettings: _snapshot.activeMobileSettings,
       systemProxyActive: _snapshot.systemProxyActive,
       controlApiHealthy: _snapshot.controlApiHealthy,
       connectedSinceMs: _snapshot.connectedSinceMs,
       elapsedSecs: _snapshot.elapsedSecs,
       downloadBps: _snapshot.downloadBps,
       uploadBps: _snapshot.uploadBps,
+      downlinkTotal: _snapshot.downlinkTotal,
+      uplinkTotal: _snapshot.uplinkTotal,
+      proxyDownlinkTotal: _snapshot.proxyDownlinkTotal,
+      proxyUplinkTotal: _snapshot.proxyUplinkTotal,
+      connectionsIn: _snapshot.connectionsIn,
+      connectionsOut: _snapshot.connectionsOut,
+      memoryBytes: _snapshot.memoryBytes,
+      goroutines: _snapshot.goroutines,
+      outletIp: _snapshot.outletIp,
+      outletCountryCode: _snapshot.outletCountryCode,
       trafficHistory: _snapshot.trafficHistory,
       logs: _snapshot.logs,
       recoveryItems: _snapshot.recoveryItems,
@@ -865,12 +900,26 @@ class FakeClientBackend implements ClientBackend {
       activeProxyMode: _snapshot.activeProxyMode,
       activeRoutingMode: _snapshot.activeRoutingMode,
       activeLocalProxyPort: _snapshot.activeLocalProxyPort,
+      activeBypassLocalAddresses: _snapshot.activeBypassLocalAddresses,
+      activeIpRouting: _snapshot.activeIpRouting,
+      activeAppRouting: _snapshot.activeAppRouting,
+      activeMobileSettings: _snapshot.activeMobileSettings,
       systemProxyActive: _snapshot.systemProxyActive,
       controlApiHealthy: _snapshot.controlApiHealthy,
       connectedSinceMs: _snapshot.connectedSinceMs,
       elapsedSecs: _snapshot.elapsedSecs,
       downloadBps: _snapshot.downloadBps,
       uploadBps: _snapshot.uploadBps,
+      downlinkTotal: _snapshot.downlinkTotal,
+      uplinkTotal: _snapshot.uplinkTotal,
+      proxyDownlinkTotal: _snapshot.proxyDownlinkTotal,
+      proxyUplinkTotal: _snapshot.proxyUplinkTotal,
+      connectionsIn: _snapshot.connectionsIn,
+      connectionsOut: _snapshot.connectionsOut,
+      memoryBytes: _snapshot.memoryBytes,
+      goroutines: _snapshot.goroutines,
+      outletIp: _snapshot.outletIp,
+      outletCountryCode: _snapshot.outletCountryCode,
       trafficHistory: _snapshot.trafficHistory,
       logs: _snapshot.logs,
       recoveryItems: _snapshot.recoveryItems,
@@ -893,7 +942,11 @@ class FakeClientBackend implements ClientBackend {
 
   @override
   Future<AppSnapshot> setRoutingMode(LocalProxyRoutingMode mode) async {
-    if (_snapshot.phase == ConnectionPhase.connected &&
+    final isMobileTun =
+        !_snapshot.capabilities.supportsLocalProxy &&
+        _snapshot.capabilities.supportsTun;
+    if (!isMobileTun &&
+        _snapshot.phase == ConnectionPhase.connected &&
         _snapshot.activeProxyMode != ProxyMode.localProxy) {
       throw const ClientError(
         code: 'validation_failed',
@@ -924,12 +977,26 @@ class FakeClientBackend implements ClientBackend {
           ? mode
           : _snapshot.activeRoutingMode,
       activeLocalProxyPort: _snapshot.activeLocalProxyPort,
+      activeBypassLocalAddresses: _snapshot.activeBypassLocalAddresses,
+      activeIpRouting: _snapshot.activeIpRouting,
+      activeAppRouting: _snapshot.activeAppRouting,
+      activeMobileSettings: _snapshot.activeMobileSettings,
       systemProxyActive: _snapshot.systemProxyActive,
       controlApiHealthy: _snapshot.controlApiHealthy,
       connectedSinceMs: _snapshot.connectedSinceMs,
       elapsedSecs: _snapshot.elapsedSecs,
       downloadBps: _snapshot.downloadBps,
       uploadBps: _snapshot.uploadBps,
+      downlinkTotal: _snapshot.downlinkTotal,
+      uplinkTotal: _snapshot.uplinkTotal,
+      proxyDownlinkTotal: _snapshot.proxyDownlinkTotal,
+      proxyUplinkTotal: _snapshot.proxyUplinkTotal,
+      connectionsIn: _snapshot.connectionsIn,
+      connectionsOut: _snapshot.connectionsOut,
+      memoryBytes: _snapshot.memoryBytes,
+      goroutines: _snapshot.goroutines,
+      outletIp: _snapshot.outletIp,
+      outletCountryCode: _snapshot.outletCountryCode,
       trafficHistory: _snapshot.trafficHistory,
       logs: [
         LogEntry(
@@ -1084,12 +1151,26 @@ class FakeClientBackend implements ClientBackend {
       activeProxyMode: _snapshot.activeProxyMode,
       activeRoutingMode: _snapshot.activeRoutingMode,
       activeLocalProxyPort: _snapshot.activeLocalProxyPort,
+      activeBypassLocalAddresses: _snapshot.activeBypassLocalAddresses,
+      activeIpRouting: _snapshot.activeIpRouting,
+      activeAppRouting: _snapshot.activeAppRouting,
+      activeMobileSettings: _snapshot.activeMobileSettings,
       systemProxyActive: _snapshot.systemProxyActive,
       controlApiHealthy: _snapshot.controlApiHealthy,
       connectedSinceMs: _snapshot.connectedSinceMs,
       elapsedSecs: _snapshot.elapsedSecs,
       downloadBps: _snapshot.downloadBps,
       uploadBps: _snapshot.uploadBps,
+      downlinkTotal: _snapshot.downlinkTotal,
+      uplinkTotal: _snapshot.uplinkTotal,
+      proxyDownlinkTotal: _snapshot.proxyDownlinkTotal,
+      proxyUplinkTotal: _snapshot.proxyUplinkTotal,
+      connectionsIn: _snapshot.connectionsIn,
+      connectionsOut: _snapshot.connectionsOut,
+      memoryBytes: _snapshot.memoryBytes,
+      goroutines: _snapshot.goroutines,
+      outletIp: _snapshot.outletIp,
+      outletCountryCode: _snapshot.outletCountryCode,
       trafficHistory: _snapshot.trafficHistory,
       logs: [
         LogEntry(
@@ -1255,5 +1336,303 @@ class FakeClientBackend implements ClientBackend {
   Future<String> openReleasePage() async {
     openReleasePageCount++;
     return _snapshot.appUpdate.releasePageUrl;
+  }
+
+  // Mobile-oriented fake telemetry, per-app, diagnostics, and system controls.
+  bool? lastForeground;
+  int resetNetworkCount = 0;
+  final List<String> closedConnectionIds = [];
+  int closedAllConnectionsCount = 0;
+  int clearTrafficStatsCount = 0;
+  int batteryOptimizeRequestCount = 0;
+  int openAppSettingsCount = 0;
+  bool? lastExcludeFromRecents;
+
+  InstalledAppsResult installedAppsResult = const InstalledAppsResult(
+    apps: [
+      InstalledAppInfo(
+        packageName: 'com.tencent.mm',
+        appName: '微信',
+        isSystem: false,
+      ),
+      InstalledAppInfo(
+        packageName: 'com.openai.chatgpt',
+        appName: 'ChatGPT',
+        isSystem: false,
+      ),
+      InstalledAppInfo(
+        packageName: 'com.android.settings',
+        appName: '系统设置',
+        isSystem: true,
+      ),
+    ],
+    permissionRestricted: false,
+  );
+
+  List<LiveConnection> liveConnections = const [
+    LiveConnection(
+      id: 'conn-1',
+      inbound: 'tun-in',
+      network: 'tcp',
+      source: '172.19.0.1:50000',
+      destination: '104.18.32.7:443',
+      domain: 'api.openai.com',
+      protocol: 'tls',
+      createdAtMs: 1700000010000,
+      downlinkBps: 128000,
+      uplinkBps: 16000,
+      downlinkTotal: 2097152,
+      uplinkTotal: 131072,
+      rule: 'domain_suffix=openai.com',
+      outbound: '香港 01',
+      outboundType: 'tuic',
+      chains: ['香港 01', 'pick'],
+      packageName: 'com.openai.chatgpt',
+      appName: 'ChatGPT',
+    ),
+    LiveConnection(
+      id: 'conn-2',
+      inbound: 'tun-in',
+      network: 'tcp',
+      source: '172.19.0.1:50001',
+      destination: '101.91.42.10:443',
+      domain: 'weixin.qq.com',
+      protocol: 'tls',
+      createdAtMs: 1700000005000,
+      downlinkTotal: 524288,
+      uplinkTotal: 65536,
+      rule: 'rule_set=geosite-cn',
+      outbound: 'direct',
+      outboundType: 'direct',
+      chains: ['direct'],
+      packageName: 'com.tencent.mm',
+      appName: '微信',
+    ),
+  ];
+
+  TrafficStatsSnapshot trafficStatsSnapshot = const TrafficStatsSnapshot(
+    enabled: true,
+    retentionDays: 7,
+    totalUploadBytes: 10485760,
+    totalDownloadBytes: 52428800,
+    proxyUploadBytes: 6291456,
+    proxyDownloadBytes: 36700160,
+    hourlyBuckets: [
+      TrafficBucket(
+        bucketKey: '2026-12-22T08',
+        timestampMs: 1797926400000,
+        uploadBytes: 4194304,
+        downloadBytes: 20971520,
+        proxyUploadBytes: 3145728,
+        proxyDownloadBytes: 15728640,
+      ),
+      TrafficBucket(
+        bucketKey: '2026-12-22T09',
+        timestampMs: 1797930000000,
+        uploadBytes: 6291456,
+        downloadBytes: 31457280,
+        proxyUploadBytes: 3145728,
+        proxyDownloadBytes: 20971520,
+      ),
+    ],
+    byApp: [
+      TrafficEntityStat(
+        key: 'com.openai.chatgpt',
+        label: 'ChatGPT',
+        uploadBytes: 6291456,
+        downloadBytes: 36700160,
+        hits: 18,
+        proxyBytes: 42991616,
+      ),
+      TrafficEntityStat(
+        key: 'com.tencent.mm',
+        label: '微信',
+        uploadBytes: 4194304,
+        downloadBytes: 15728640,
+        hits: 32,
+        directBytes: 19922944,
+      ),
+    ],
+    byRule: [
+      TrafficEntityStat(
+        key: 'domain_suffix=openai.com',
+        label: 'domain_suffix=openai.com',
+        uploadBytes: 6291456,
+        downloadBytes: 36700160,
+        hits: 18,
+        proxyBytes: 42991616,
+      ),
+    ],
+    byDomain: [
+      TrafficEntityStat(
+        key: 'openai.com',
+        label: 'openai.com',
+        uploadBytes: 6291456,
+        downloadBytes: 36700160,
+        hits: 18,
+        proxyBytes: 42991616,
+      ),
+    ],
+  );
+
+  RouteDiagnosisResult? nextDiagnosisResult;
+  OutletIpInfo? nextOutletIp = const OutletIpInfo(
+    ip: '198.51.100.42',
+    countryCode: 'HK',
+  );
+  MobileSystemStatus mobileSystemStatus = const MobileSystemStatus(
+    ignoringBatteryOptimizations: false,
+    activeWifiSsid: 'Office-5G',
+    excludeFromRecents: false,
+    androidSdkInt: 34,
+    supported: true,
+  );
+
+  @override
+  Future<void> setAppForeground(bool foreground) async {
+    lastForeground = foreground;
+  }
+
+  @override
+  Future<bool> resetNetworkConnections() async {
+    resetNetworkCount++;
+    return true;
+  }
+
+  @override
+  Stream<List<LiveConnection>> watchLiveConnections() =>
+      Stream.value(liveConnections);
+
+  @override
+  Future<List<LiveConnection>> getLiveConnections() async => liveConnections;
+
+  @override
+  Future<bool> closeLiveConnection(String id) async {
+    closedConnectionIds.add(id);
+    liveConnections = liveConnections
+        .where((c) => c.id != id)
+        .toList(growable: false);
+    return true;
+  }
+
+  @override
+  Future<bool> closeAllLiveConnections() async {
+    closedAllConnectionsCount++;
+    liveConnections = const [];
+    return true;
+  }
+
+  List<WindowsAppEntry> windowsApps = const [
+    WindowsAppEntry(
+      processName: 'chrome.exe',
+      processPath: r'C:\Program Files\Google\Chrome\Application\chrome.exe',
+      displayName: 'Google Chrome',
+      running: true,
+      isSystem: false,
+    ),
+    WindowsAppEntry(
+      processName: 'WeChat.exe',
+      processPath: r'C:\Program Files\Tencent\WeChat\WeChat.exe',
+      displayName: '微信',
+      running: true,
+      isSystem: false,
+    ),
+    WindowsAppEntry(
+      processName: 'steam.exe',
+      processPath: r'C:\Program Files (x86)\Steam\steam.exe',
+      displayName: 'Steam',
+      running: false,
+      isSystem: false,
+    ),
+    WindowsAppEntry(
+      processName: 'svchost.exe',
+      processPath: r'C:\Windows\System32\svchost.exe',
+      displayName: 'svchost',
+      running: true,
+      isSystem: true,
+    ),
+  ];
+
+  @override
+  Future<InstalledAppsResult> listInstalledApps() async => installedAppsResult;
+
+  @override
+  Future<List<WindowsAppEntry>> listWindowsApps() async => windowsApps;
+
+  @override
+  Future<AppIconBytes?> getAppIcon(String packageName) async => null;
+
+  @override
+  Future<RouteDiagnosisResult> diagnoseRoute({
+    String? domain,
+    String? ip,
+    String? packageName,
+    String? wifiSsid,
+    String? networkType,
+    int? port,
+  }) async {
+    if (nextDiagnosisResult != null) return nextDiagnosisResult!;
+    final host = domain?.trim() ?? '';
+    return RouteDiagnosisResult(
+      inputSummary: host.isNotEmpty ? host : (ip ?? '测试请求'),
+      clashMode: _snapshot.effectiveRoutingMode.wire,
+      matchedRule: host.endsWith('openai.com')
+          ? '内置预设规则（AI 服务代理）'
+          : '默认出站（final）',
+      matchedDetail: host.isNotEmpty ? 'domain_suffix=$host' : 'final',
+      outbound: host.endsWith('openai.com') ? 'pick' : 'direct',
+      isFinalFallback: !host.endsWith('openai.com'),
+    );
+  }
+
+  @override
+  Future<OutletIpInfo?> refreshOutletIp() async {
+    if (nextOutletIp != null) {
+      _snapshot = _snapshot.copyWith(
+        seq: ++_seq,
+        outletIp: nextOutletIp!.ip,
+        outletCountryCode: nextOutletIp!.countryCode,
+        reachability: ReachabilityState.available,
+      );
+    }
+    return nextOutletIp;
+  }
+
+  @override
+  Future<TrafficStatsSnapshot> getTrafficStats() async => trafficStatsSnapshot;
+
+  @override
+  Future<void> clearTrafficStats() async {
+    clearTrafficStatsCount++;
+    trafficStatsSnapshot = const TrafficStatsSnapshot();
+  }
+
+  @override
+  Future<MobileSystemStatus> getMobileSystemStatus() async =>
+      mobileSystemStatus;
+
+  @override
+  Future<bool> setExcludeFromRecents(bool exclude) async {
+    lastExcludeFromRecents = exclude;
+    return true;
+  }
+
+  @override
+  Future<bool> requestIgnoreBatteryOptimizations() async {
+    batteryOptimizeRequestCount++;
+    mobileSystemStatus = MobileSystemStatus(
+      ignoringBatteryOptimizations: true,
+      activeWifiSsid: mobileSystemStatus.activeWifiSsid,
+      excludeFromRecents: mobileSystemStatus.excludeFromRecents,
+      androidSdkInt: mobileSystemStatus.androidSdkInt,
+      supported: mobileSystemStatus.supported,
+    );
+    return true;
+  }
+
+  @override
+  Future<bool> openAppSettings() async {
+    openAppSettingsCount++;
+    return true;
   }
 }

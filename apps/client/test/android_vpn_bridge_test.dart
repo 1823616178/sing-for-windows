@@ -44,8 +44,15 @@ void main() {
       'vpnPermission': true,
       'activeGroup': 'proxy',
       'activeNode': '香港 01',
+      'clashMode': 'global',
       'downloadBps': 102400,
       'uploadBps': 4096,
+      'downlinkTotal': 1048576,
+      'uplinkTotal': 262144,
+      'connectionsIn': 12,
+      'connectionsOut': 9,
+      'memoryBytes': 25165824,
+      'goroutines': 58,
       'trafficAvailable': true,
       'logs': [
         {
@@ -61,8 +68,15 @@ void main() {
     expect(status.canStart, isTrue);
     expect(status.activeGroup, 'proxy');
     expect(status.activeNode, '香港 01');
+    expect(status.clashMode, 'global');
     expect(status.downloadBps, 102400);
     expect(status.uploadBps, 4096);
+    expect(status.downlinkTotal, 1048576);
+    expect(status.uplinkTotal, 262144);
+    expect(status.connectionsIn, 12);
+    expect(status.connectionsOut, 9);
+    expect(status.memoryBytes, 25165824);
+    expect(status.goroutines, 58);
     expect(status.trafficAvailable, isTrue);
     expect(status.logs.single.message, 'started');
   });

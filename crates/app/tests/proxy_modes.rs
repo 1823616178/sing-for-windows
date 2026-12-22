@@ -83,6 +83,48 @@ async fn ip_routing_snapshot_tracks_the_session_independently_of_saved_edits() {
 }
 
 #[tokio::test]
+async fn app_routing_snapshot_tracks_the_session_independently_of_saved_edits() {
+    use chengliu_contract::{AppMatchKind, AppRule, AppRuleTarget, IpTarget};
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, _, id) = setup_service(&dir).await;
+    let mut prefs = svc.get_snapshot().preferences;
+    prefs.proxy_mode = ProxyMode::Tun;
+    prefs.app_routing.rules.push(AppRule {
+        value: "chrome".into(),
+        match_kind: AppMatchKind::ProcessName,
+        target: AppRuleTarget::Proxy,
+        label: Some("Google Chrome".into()),
+    });
+    prefs.app_routing.fallback = Some(IpTarget::Direct);
+    let saved = svc.update_preferences(prefs).unwrap();
+    assert_eq!(saved.app_routing.rules[0].value, "chrome.exe");
+
+    svc.connect(id, 1).await.unwrap();
+    wait_connected(&svc).await;
+
+    let mut bad = saved.clone();
+    bad.app_routing.rules[0].value = "sing-box.exe".into();
+    assert!(svc.update_preferences(bad).is_err());
+
+    let mut cleared = saved.clone();
+    cleared.app_routing = Default::default();
+    svc.update_preferences(cleared).unwrap();
+    let snap = svc.get_snapshot();
+    assert_eq!(snap.active_app_routing, Some(saved.app_routing));
+    assert!(snap.preferences.app_routing.rules.is_empty());
+
+    assert!(svc
+        .disconnect(None)
+        .await
+        .unwrap()
+        .active_app_routing
+        .is_none());
+
+    let discovered = svc.list_windows_apps().await.unwrap();
+    assert!(!discovered.is_empty());
+}
+
+#[tokio::test]
 async fn local_proxy_connect_live_routing_and_system_proxy_lifecycle() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, rt, id) = setup_service(&dir).await;

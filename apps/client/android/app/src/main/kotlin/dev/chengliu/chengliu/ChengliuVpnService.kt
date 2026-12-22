@@ -5,13 +5,16 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -20,7 +23,9 @@ import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.Connection
 import io.nekohasekai.libbox.ConnectionEvents
+import io.nekohasekai.libbox.Connections
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.LogIterator
 import io.nekohasekai.libbox.OutboundGroupIterator
@@ -34,35 +39,82 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class SavedVpnLaunch(
+    val configPath: String,
+    val profileName: String,
+    val activeNode: String,
+    val allowBypass: Boolean,
+    val wakeLock: Boolean,
+    val showNotificationSpeed: Boolean,
+    val autoConnectAtBoot: Boolean,
+    val allowedAutomationPackages: List<String>,
+)
 
 /**
- * Foreground Android service that owns the complete libbox/TUN lifecycle.
- *
- * All blocking libbox operations execute on a dedicated single-thread executor
- * so the Android main thread never stalls or triggers ANRs, while
- * startForeground() runs synchronously in onStartCommand() to satisfy Android's
- * foreground service startup contract.
+ * Foreground Android service that owns the complete libbox/TUN lifecycle,
+ * live status/connections telemetry, wake-lock/screen-state power handling,
+ * Quick Settings tile broadcasts, and live Clash mode switching.
  */
 class ChengliuVpnService : VpnService(), CommandServerHandler {
     private val lock = Any()
+    private val connectionsLock = Any()
     private var commandServer: CommandServer? = null
     private var commandClient: CommandClient? = null
+    private var connectionsClient: CommandClient? = null
+    private var liveConnections: Connections? = null
     private var platform: AndroidLibboxPlatform? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var screenReceiverRegistered = false
     private var stopping = false
     private var lastNotificationUpdateMs = 0L
+    private var lastConfigPath: String? = null
+    private var allowBypassEnabled = false
+    private var wakeLockEnabled = false
+    private var showNotificationSpeedEnabled = true
+
+    @Volatile
+    private var screenOn = true
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val isOn = when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> false
+                Intent.ACTION_SCREEN_ON -> true
+                else -> return
+            }
+            screenOn = isOn
+            executor.execute {
+                val server = synchronized(lock) { commandServer }
+                runCatching { server?.recordScreenState(isOn) }
+            }
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                val expectedGen = launchGeneration.get()
                 executor.execute {
-                    stopTunnelInternal(stopSelfAfter = true, userMessage = "已断开")
+                    stopTunnelInternal(
+                        stopSelfAfter = true,
+                        userMessage = "已断开",
+                        expectedGeneration = expectedGen,
+                    )
                 }
             }
             ACTION_START -> {
                 val configPath = intent.getStringExtra(EXTRA_CONFIG_PATH)
                 val profileName = intent.getStringExtra(EXTRA_PROFILE_NAME).orEmpty()
                 val initialNode = intent.getStringExtra(EXTRA_ACTIVE_NODE).orEmpty()
-                // Satisfy Android's foreground service deadline immediately on the main thread.
+                val allowBypass = intent.getBooleanExtra(EXTRA_ALLOW_BYPASS, false)
+                val useWakeLock = intent.getBooleanExtra(EXTRA_WAKE_LOCK, false)
+                val showSpeed = intent.getBooleanExtra(EXTRA_SHOW_NOTIFICATION_SPEED, true)
+                val gen = intent.getLongExtra(EXTRA_LAUNCH_GENERATION, 0L)
+                    .takeIf { it > 0L } ?: launchGeneration.incrementAndGet()
                 startForeground(
                     NOTIFICATION_ID,
                     buildNotification(
@@ -72,7 +124,15 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                     ),
                 )
                 executor.execute {
-                    startTunnelInternal(configPath, profileName, initialNode)
+                    startTunnelInternal(
+                        configPath = configPath,
+                        profileName = profileName,
+                        initialNode = initialNode,
+                        allowBypass = allowBypass,
+                        useWakeLock = useWakeLock,
+                        showSpeed = showSpeed,
+                        generation = gen,
+                    )
                 }
             }
         }
@@ -94,21 +154,47 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         super.onDestroy()
     }
 
-    private fun startTunnelInternal(configPath: String?, profileName: String, initialNode: String) {
+    private fun startTunnelInternal(
+        configPath: String?,
+        profileName: String,
+        initialNode: String,
+        allowBypass: Boolean,
+        useWakeLock: Boolean,
+        showSpeed: Boolean,
+        generation: Long,
+    ) {
+        if (generation < launchGeneration.get()) return
+        val needsRestart = synchronized(lock) {
+            currentState == STATE_RUNNING || currentState == STATE_STARTING
+        }
+        if (needsRestart) {
+            stopTunnelInternal(stopSelfAfter = false)
+        }
         synchronized(lock) {
-            if (currentState == STATE_RUNNING || currentState == STATE_STARTING) return
+            if (generation < launchGeneration.get()) return
             currentState = STATE_STARTING
             currentMessage = "正在校验代理配置"
             currentProfileName = profileName
             if (initialNode.isNotBlank()) {
                 currentActiveNode = initialNode
             }
+            lastConfigPath = configPath
+            allowBypassEnabled = allowBypass
+            wakeLockEnabled = useWakeLock
+            showNotificationSpeedEnabled = showSpeed
             lastDownloadBps = 0L
             lastUploadBps = 0L
+            lastDownlinkTotal = 0L
+            lastUplinkTotal = 0L
+            lastConnectionsIn = 0
+            lastConnectionsOut = 0
+            lastMemoryBytes = 0L
+            lastGoroutines = 0
             trafficAvailable = false
             stopping = false
         }
         emitStateEvent()
+        broadcastStateChanged(this)
 
         val configFile = configPath?.let(::File)
         val content = try {
@@ -138,7 +224,16 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             return
         }
 
-        val runtime = AndroidLibboxPlatform(this)
+        val runtime = AndroidLibboxPlatform(
+            service = this,
+            allowBypass = allowBypassEnabled,
+            onUnderlyingNetworkChanged = {
+                executor.execute {
+                    val server = synchronized(lock) { commandServer }
+                    runCatching { server?.updateWIFIState() }
+                }
+            },
+        )
         try {
             updateNotification(
                 title = "澄流 · 正在连接",
@@ -153,6 +248,10 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             server.start()
             val options = OverrideOptions()
             server.startOrReloadService(content, options)
+            if (wakeLockEnabled) {
+                acquireWakeLock()
+            }
+            registerScreenReceiver()
             synchronized(lock) {
                 currentState = STATE_RUNNING
                 currentMessage = "代理服务运行中"
@@ -161,12 +260,16 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             }
             appendLog("info", "Android TUN 代理隧道已启动（libbox v${runtimeVersion()}）")
             startTelemetryClient()
+            if (connectionsWatchingRequested) {
+                startConnectionsWatcherInternal()
+            }
             updateNotification(
                 title = "澄流 · 已连接",
                 content = connectedNotificationText(),
                 showDisconnect = true,
             )
             emitStateEvent()
+            broadcastStateChanged(this)
         } catch (error: Throwable) {
             val message = error.message?.takeIf { it.isNotBlank() } ?: "Android VPN 服务启动失败"
             appendLog("error", "VPN 启动失败：$message")
@@ -180,12 +283,12 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             addCommand(Libbox.CommandStatus)
             addCommand(Libbox.CommandLog)
             addCommand(Libbox.CommandGroup)
+            addCommand(Libbox.CommandClashMode)
         }
         val handler = object : CommandClientHandler {
             override fun connected() = Unit
 
             override fun disconnected(message: String?) {
-                // Only treat unexpected disconnects as informational when we are already stopping.
                 if (!stopping && currentState == STATE_RUNNING && !message.isNullOrBlank()) {
                     appendLog("warn", "libbox 控制通道断开：$message")
                 }
@@ -212,7 +315,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                     val entry = appendLogEntry(level, clean, now)
                     entries.add(entry)
                 }
-                if (entries.isNotEmpty()) {
+                if (entries.isNotEmpty() && appInForeground) {
                     emitEvent(mapOf("kind" to "log", "entries" to entries))
                 }
             }
@@ -221,31 +324,55 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 if (message == null || currentState != STATE_RUNNING) return
                 val down = message.downlink.coerceAtLeast(0L)
                 val up = message.uplink.coerceAtLeast(0L)
+                val downTotal = message.downlinkTotal.coerceAtLeast(0L)
+                val upTotal = message.uplinkTotal.coerceAtLeast(0L)
+                val connsIn = message.connectionsIn.coerceAtLeast(0)
+                val connsOut = message.connectionsOut.coerceAtLeast(0)
+                val memory = message.memory.coerceAtLeast(0L)
+                val goroutines = message.goroutines.coerceAtLeast(0)
                 val available = message.trafficAvailable
+
                 lastDownloadBps = down
                 lastUploadBps = up
+                lastDownlinkTotal = downTotal
+                lastUplinkTotal = upTotal
+                lastConnectionsIn = connsIn
+                lastConnectionsOut = connsOut
+                lastMemoryBytes = memory
+                lastGoroutines = goroutines
                 trafficAvailable = available
-                emitEvent(
-                    mapOf(
-                        "kind" to "traffic",
-                        "downloadBps" to down,
-                        "uploadBps" to up,
-                        "downlinkTotal" to message.downlinkTotal,
-                        "uplinkTotal" to message.uplinkTotal,
-                        "connectionsIn" to message.connectionsIn,
-                        "connectionsOut" to message.connectionsOut,
-                        "trafficAvailable" to available,
-                        "timestampMs" to System.currentTimeMillis(),
-                    ),
-                )
-                val nowElapsed = SystemClock.elapsedRealtime()
-                if (nowElapsed - lastNotificationUpdateMs >= 2000L) {
-                    lastNotificationUpdateMs = nowElapsed
-                    updateNotification(
-                        title = "澄流 · 已连接",
-                        content = connectedNotificationText(),
-                        showDisconnect = true,
+
+                // Avoid waking the Flutter isolate every second while app is backgrounded.
+                if (appInForeground) {
+                    emitEvent(
+                        mapOf(
+                            "kind" to "traffic",
+                            "downloadBps" to down,
+                            "uploadBps" to up,
+                            "downlinkTotal" to downTotal,
+                            "uplinkTotal" to upTotal,
+                            "connectionsIn" to connsIn,
+                            "connectionsOut" to connsOut,
+                            "memoryBytes" to memory,
+                            "goroutines" to goroutines,
+                            "clashMode" to currentClashMode,
+                            "trafficAvailable" to available,
+                            "timestampMs" to System.currentTimeMillis(),
+                        ),
                     )
+                }
+
+                if (showNotificationSpeedEnabled && screenOn) {
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    val minInterval = if (appInForeground) 2000L else 5000L
+                    if (nowElapsed - lastNotificationUpdateMs >= minInterval) {
+                        lastNotificationUpdateMs = nowElapsed
+                        updateNotification(
+                            title = "澄流 · 已连接",
+                            content = connectedNotificationText(),
+                            showDisconnect = true,
+                        )
+                    }
                 }
             }
 
@@ -272,6 +399,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                             content = connectedNotificationText(),
                             showDisconnect = true,
                         )
+                        broadcastStateChanged(this@ChengliuVpnService)
                         emitEvent(
                             mapOf(
                                 "kind" to "group",
@@ -285,9 +413,26 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
 
             override fun writeOutbounds(message: OutboundGroupItemIterator?) = Unit
 
-            override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) = Unit
+            override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) {
+                val normalized = currentMode?.trim()?.lowercase().orEmpty()
+                if (normalized.isNotEmpty()) {
+                    currentClashMode = normalized
+                    emitEvent(mapOf("kind" to "clash_mode", "mode" to normalized))
+                }
+            }
 
-            override fun updateClashMode(newMode: String?) = Unit
+            override fun updateClashMode(newMode: String?) {
+                val normalized = newMode?.trim()?.lowercase().orEmpty()
+                if (normalized.isNotEmpty() && normalized != currentClashMode) {
+                    currentClashMode = normalized
+                    updateNotification(
+                        title = "澄流 · 已连接",
+                        content = connectedNotificationText(),
+                        showDisconnect = true,
+                    )
+                    emitEvent(mapOf("kind" to "clash_mode", "mode" to normalized))
+                }
+            }
 
             override fun writeConnectionEvents(events: ConnectionEvents?) = Unit
         }
@@ -300,19 +445,195 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         }
     }
 
-    private fun failStart(state: String, message: String) {
+    private fun startConnectionsWatcherInternal() {
+        if (currentState != STATE_RUNNING) return
+        synchronized(connectionsLock) {
+            if (connectionsClient != null) return
+            liveConnections = Libbox.newConnections()
+            val options = CommandClientOptions().apply {
+                statusInterval = 1_000_000_000L
+                addCommand(Libbox.CommandConnections)
+            }
+            val handler = object : CommandClientHandler {
+                override fun connected() = Unit
+                override fun disconnected(message: String?) = Unit
+                override fun setDefaultLogLevel(level: Int) = Unit
+                override fun clearLogs() = Unit
+                override fun writeLogs(messageList: LogIterator?) = Unit
+                override fun writeStatus(message: StatusMessage?) = Unit
+                override fun writeGroups(message: OutboundGroupIterator?) = Unit
+                override fun writeOutbounds(message: OutboundGroupItemIterator?) = Unit
+                override fun initializeClashMode(modeList: StringIterator?, currentMode: String?) = Unit
+                override fun updateClashMode(newMode: String?) = Unit
+
+                override fun writeConnectionEvents(events: ConnectionEvents?) {
+                    if (events == null || currentState != STATE_RUNNING) return
+                    val snapshot = synchronized(connectionsLock) {
+                        val tracker = liveConnections ?: return
+                        tracker.applyEvents(events)
+                        serializeConnections(tracker)
+                    }
+                    lastConnectionsSnapshot = snapshot
+                    if (appInForeground) {
+                        emitEvent(
+                            mapOf(
+                                "kind" to "connections",
+                                "items" to snapshot,
+                                "timestampMs" to System.currentTimeMillis(),
+                            ),
+                        )
+                    }
+                }
+            }
+            val client = Libbox.newCommandClient(handler, options)
+            connectionsClient = client
+            runCatching { client.connect() }.onFailure {
+                connectionsClient = null
+            }
+        }
+    }
+
+    private fun stopConnectionsWatcherInternal() {
+        val client = synchronized(connectionsLock) {
+            val c = connectionsClient
+            connectionsClient = null
+            liveConnections = null
+            c
+        }
+        runCatching { client?.disconnect() }
+    }
+
+    private fun serializeConnections(tracker: Connections): List<Map<String, Any>> {
+        tracker.filterState(Libbox.ConnectionStateAll.toInt())
+        tracker.sortByDate()
+        val iter = tracker.iterator() ?: return emptyList()
+        val result = ArrayList<Map<String, Any>>()
+        var count = 0
+        while (iter.hasNext() && count < MAX_SERIALIZED_CONNECTIONS) {
+            val conn = iter.next() ?: continue
+            result.add(serializeConnection(conn))
+            count++
+        }
+        return result
+    }
+
+    private fun serializeConnection(conn: Connection): Map<String, Any> {
+        val chains = ArrayList<String>()
+        val chainIter = conn.chain()
+        while (chainIter != null && chainIter.hasNext()) {
+            val tag = chainIter.next()
+            if (!tag.isNullOrBlank()) chains.add(tag)
+        }
+        val proc = conn.processInfo
+        var packageName = ""
+        val pkgIter = proc?.packageNames()
+        if (pkgIter != null && pkgIter.hasNext()) {
+            packageName = pkgIter.next().orEmpty()
+        }
+        if (packageName.isBlank()) {
+            packageName = proc?.userName.orEmpty()
+        }
+        val appName = if (packageName.isNotBlank()) {
+            AndroidAppInventory.resolveAppLabel(this, packageName)
+        } else {
+            ""
+        }
+        val createdRaw = conn.createdAt
+        val closedRaw = conn.closedAt
+        val createdMs = if (createdRaw in 1..9_999_999_999L) createdRaw * 1000L else createdRaw
+        val closedMs = if (closedRaw in 1..9_999_999_999L) closedRaw * 1000L else closedRaw
+
+        return mapOf(
+            "id" to conn.id.orEmpty(),
+            "inbound" to conn.inbound.orEmpty(),
+            "network" to conn.network.orEmpty(),
+            "source" to conn.source.orEmpty(),
+            "destination" to conn.destination.orEmpty(),
+            "domain" to conn.domain.orEmpty(),
+            "protocol" to conn.protocol.orEmpty(),
+            "createdAtMs" to createdMs,
+            "closedAtMs" to closedMs,
+            "uplinkBps" to conn.uplink.coerceAtLeast(0L),
+            "downlinkBps" to conn.downlink.coerceAtLeast(0L),
+            "uplinkTotal" to conn.uplinkTotal.coerceAtLeast(0L),
+            "downlinkTotal" to conn.downlinkTotal.coerceAtLeast(0L),
+            "rule" to conn.rule.orEmpty(),
+            "outbound" to conn.outbound.orEmpty(),
+            "outboundType" to conn.outboundType.orEmpty(),
+            "chains" to chains,
+            "packageName" to packageName,
+            "appName" to appName,
+            "uid" to (proc?.userID ?: -1),
+        )
+    }
+
+    private fun acquireWakeLock() {
+        releaseWakeLock()
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Chengliu::VpnWakeLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            wakeLock = wl
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val wl = wakeLock
+        wakeLock = null
+        runCatching {
+            if (wl != null && wl.isHeld) {
+                wl.release()
+            }
+        }
+    }
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(screenReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        screenReceiverRegistered = false
+        runCatching { unregisterReceiver(screenReceiver) }
+    }
+
+    private fun failStart(state: String, message: String, generation: Long = launchGeneration.get()) {
         synchronized(lock) {
             currentState = state
             currentMessage = message
         }
-        stopTunnelInternal(stopSelfAfter = true, preserveFailureState = true)
+        stopTunnelInternal(
+            stopSelfAfter = true,
+            preserveFailureState = true,
+            expectedGeneration = generation,
+        )
     }
 
     private fun stopTunnelInternal(
         stopSelfAfter: Boolean = false,
         userMessage: String = "已断开",
         preserveFailureState: Boolean = false,
+        expectedGeneration: Long? = null,
     ) {
+        if (expectedGeneration != null && launchGeneration.get() != expectedGeneration) {
+            // A newer start/reconnect intent is already queued; tear down only the old runtime handles.
+            return stopTunnelInternal(stopSelfAfter = false)
+        }
         val server: CommandServer?
         val client: CommandClient?
         val runtime: AndroidLibboxPlatform?
@@ -329,15 +650,22 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 activeInstance = null
             }
         }
+        stopConnectionsWatcherInternal()
+        unregisterScreenReceiver()
+        releaseWakeLock()
         runCatching { client?.disconnect() }
         runCatching { server?.closeService() }
         runCatching { server?.close() }
         runCatching { runtime?.close() }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        } else {
-            @Suppress("DEPRECATION")
-            runCatching { stopForeground(true) }
+        val shouldStopService = stopSelfAfter &&
+            (expectedGeneration == null || launchGeneration.get() == expectedGeneration)
+        if (shouldStopService) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching { stopForeground(true) }
+            }
         }
         synchronized(lock) {
             val isFailureState = currentState == STATE_CORE_UNAVAILABLE ||
@@ -352,22 +680,39 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             startedAtMs = 0L
             lastDownloadBps = 0L
             lastUploadBps = 0L
+            lastDownlinkTotal = 0L
+            lastUplinkTotal = 0L
+            lastConnectionsIn = 0
+            lastConnectionsOut = 0
+            lastMemoryBytes = 0L
+            lastGoroutines = 0
+            lastConnectionsSnapshot = emptyList()
             trafficAvailable = false
             stopping = false
         }
         emitStateEvent()
-        if (stopSelfAfter) {
-            mainHandler.post { stopSelf() }
+        broadcastStateChanged(this)
+        if (shouldStopService) {
+            mainHandler.post {
+                if (expectedGeneration == null || launchGeneration.get() == expectedGeneration) {
+                    stopSelf()
+                }
+            }
         }
     }
 
     private fun connectedNotificationText(): String {
-        val nodePart = when {
+        val modePrefix = when (currentClashMode) {
+            "global" -> "[全局] "
+            "direct" -> "[直连] "
+            else -> ""
+        }
+        val nodePart = modePrefix + when {
             currentActiveNode.isNotBlank() -> currentActiveNode
             currentProfileName.isNotBlank() -> currentProfileName
             else -> "代理服务运行中"
         }
-        if (!trafficAvailable) return nodePart
+        if (!trafficAvailable || !showNotificationSpeedEnabled) return nodePart
         return "$nodePart  ↓ ${formatRate(lastDownloadBps)}  ↑ ${formatRate(lastUploadBps)}"
     }
 
@@ -448,6 +793,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 content = connectedNotificationText(),
                 showDisconnect = true,
             )
+            broadcastStateChanged(this)
             emitEvent(
                 mapOf(
                     "kind" to "group",
@@ -463,13 +809,121 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         }
     }
 
+    private fun setClashModeInternal(mode: String): Map<String, Any> {
+        if (currentState != STATE_RUNNING) {
+            return mapOf("ok" to false, "message" to "当前未建立代理连接")
+        }
+        val normalized = mode.trim().lowercase()
+        val activeClient = synchronized(lock) { commandClient }
+        return try {
+            if (activeClient != null) {
+                activeClient.setClashMode(normalized)
+            } else {
+                val standalone = Libbox.newStandaloneCommandClient()
+                try {
+                    standalone.setClashMode(normalized)
+                } finally {
+                    runCatching { standalone.disconnect() }
+                }
+            }
+            currentClashMode = normalized
+            updateNotification(
+                title = "澄流 · 已连接",
+                content = connectedNotificationText(),
+                showDisconnect = true,
+            )
+            emitEvent(mapOf("kind" to "clash_mode", "mode" to normalized))
+            mapOf("ok" to true, "mode" to normalized)
+        } catch (error: Throwable) {
+            val message = error.message?.takeIf { it.isNotBlank() } ?: "切换分流模式失败"
+            appendLog("warn", "实时切换分流模式失败：$message")
+            mapOf("ok" to false, "message" to message)
+        }
+    }
+
+    private fun resetNetworkInternal(): Map<String, Any> {
+        if (currentState != STATE_RUNNING) {
+            return mapOf("ok" to false, "message" to "当前未建立代理连接")
+        }
+        val server = synchronized(lock) { commandServer }
+        val client = synchronized(lock) { commandClient }
+        return try {
+            runCatching { client?.closeConnections() }
+            server?.resetNetwork()
+            appendLog("info", "已重置网络并清理所有活跃连接")
+            mapOf("ok" to true)
+        } catch (error: Throwable) {
+            mapOf("ok" to false, "message" to (error.message ?: "重置网络失败"))
+        }
+    }
+
+    private fun closeConnectionInternal(id: String): Map<String, Any> {
+        if (currentState != STATE_RUNNING || id.isBlank()) {
+            return mapOf("ok" to false)
+        }
+        val client = synchronized(lock) { commandClient }
+        return try {
+            if (client != null) {
+                client.closeConnection(id)
+            } else {
+                val standalone = Libbox.newStandaloneCommandClient()
+                try {
+                    standalone.closeConnection(id)
+                } finally {
+                    runCatching { standalone.disconnect() }
+                }
+            }
+            mapOf("ok" to true)
+        } catch (error: Throwable) {
+            mapOf("ok" to false, "message" to (error.message ?: "关闭连接失败"))
+        }
+    }
+
+    private fun closeAllConnectionsInternal(): Map<String, Any> {
+        if (currentState != STATE_RUNNING) {
+            return mapOf("ok" to false)
+        }
+        val client = synchronized(lock) { commandClient }
+        return try {
+            if (client != null) {
+                client.closeConnections()
+            } else {
+                val standalone = Libbox.newStandaloneCommandClient()
+                try {
+                    standalone.closeConnections()
+                } finally {
+                    runCatching { standalone.disconnect() }
+                }
+            }
+            appendLog("info", "已断开全部活跃连接")
+            mapOf("ok" to true)
+        } catch (error: Throwable) {
+            mapOf("ok" to false, "message" to (error.message ?: "关闭全部连接失败"))
+        }
+    }
+
     override fun serviceStop() {
         executor.execute {
             stopTunnelInternal(stopSelfAfter = true, userMessage = "代理核心请求停止")
         }
     }
 
-    override fun serviceReload() = Unit
+    override fun serviceReload() {
+        executor.execute {
+            val server = synchronized(lock) { commandServer } ?: return@execute
+            val path = lastConfigPath ?: return@execute
+            val file = File(path)
+            if (!file.isFile) return@execute
+            runCatching {
+                val text = file.readText(Charsets.UTF_8)
+                Libbox.checkConfig(text)
+                server.startOrReloadService(text, OverrideOptions())
+                appendLog("info", "已热重载代理配置")
+            }.onFailure { err ->
+                appendLog("warn", "热重载代理配置失败：${err.message ?: err}")
+            }
+        }
+    }
 
     override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus().apply {
         available = false
@@ -492,9 +946,15 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
     companion object {
         const val ACTION_START = "dev.chengliu.chengliu.action.START_VPN"
         const val ACTION_STOP = "dev.chengliu.chengliu.action.STOP_VPN"
+        const val ACTION_STATE_CHANGED = "dev.chengliu.chengliu.action.VPN_STATE_CHANGED"
         const val EXTRA_CONFIG_PATH = "config_path"
         const val EXTRA_PROFILE_NAME = "profile_name"
         const val EXTRA_ACTIVE_NODE = "active_node"
+        const val EXTRA_ALLOW_BYPASS = "allow_bypass"
+        const val EXTRA_WAKE_LOCK = "wake_lock"
+        const val EXTRA_SHOW_NOTIFICATION_SPEED = "show_notification_speed"
+        const val EXTRA_LAUNCH_GENERATION = "launch_generation"
+
         const val STATE_STOPPED = "stopped"
         const val STATE_STARTING = "starting"
         const val STATE_RUNNING = "running"
@@ -504,9 +964,11 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         const val STATE_PERMISSION_REQUIRED = "permission_required"
         const val STATE_START_FAILED = "start_failed"
 
+        private const val LAUNCH_META_FILE = "last_vpn_launch.json"
         private const val NOTIFICATION_CHANNEL = "chengliu_vpn"
         private const val NOTIFICATION_ID = 1881
         private const val MAX_LOG_ENTRIES = 500
+        private const val MAX_SERIALIZED_CONNECTIONS = 250
         private val ANSI_REGEX = Regex("\\u001B\\[[;\\d]*[ -/]*[@-~]")
 
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -515,6 +977,8 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         }
         private val setupLock = Any()
         private val logLock = Any()
+        private val launchLock = Any()
+        private val launchGeneration = AtomicLong(0L)
         private val listeners = CopyOnWriteArraySet<(Map<String, Any>) -> Unit>()
         private val logBuffer = ArrayDeque<Map<String, Any>>()
 
@@ -523,6 +987,12 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
 
         @Volatile
         private var activeInstance: ChengliuVpnService? = null
+
+        @Volatile
+        private var appInForeground: Boolean = true
+
+        @Volatile
+        private var connectionsWatchingRequested: Boolean = false
 
         @Volatile
         private var logSeq = 0L
@@ -543,6 +1013,9 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         private var currentActiveNode: String = ""
 
         @Volatile
+        private var currentClashMode: String = "rule"
+
+        @Volatile
         private var startedAtMs: Long = 0L
 
         @Volatile
@@ -552,7 +1025,36 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         private var lastUploadBps: Long = 0L
 
         @Volatile
+        private var lastDownlinkTotal: Long = 0L
+
+        @Volatile
+        private var lastUplinkTotal: Long = 0L
+
+        @Volatile
+        private var lastConnectionsIn: Int = 0
+
+        @Volatile
+        private var lastConnectionsOut: Int = 0
+
+        @Volatile
+        private var lastMemoryBytes: Long = 0L
+
+        @Volatile
+        private var lastGoroutines: Int = 0
+
+        @Volatile
         private var trafficAvailable: Boolean = false
+
+        @Volatile
+        private var lastConnectionsSnapshot: List<Map<String, Any>> = emptyList()
+
+        fun currentVpnState(): String = currentState
+
+        fun currentNodeSubtitle(): String = when {
+            currentActiveNode.isNotBlank() -> currentActiveNode
+            currentProfileName.isNotBlank() -> currentProfileName
+            else -> "已连接"
+        }
 
         fun addEventListener(listener: (Map<String, Any>) -> Unit) {
             listeners.add(listener)
@@ -560,6 +1062,13 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
 
         fun removeEventListener(listener: (Map<String, Any>) -> Unit) {
             listeners.remove(listener)
+        }
+
+        private fun broadcastStateChanged(context: Context) {
+            runCatching {
+                val intent = Intent(ACTION_STATE_CHANGED).setPackage(context.packageName)
+                context.sendBroadcast(intent)
+            }
         }
 
         private fun emitEvent(event: Map<String, Any>) {
@@ -579,6 +1088,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                     "message" to currentMessage,
                     "activeGroup" to currentActiveGroup,
                     "activeNode" to currentActiveNode,
+                    "clashMode" to currentClashMode,
                     "startedAtMs" to startedAtMs,
                 ),
             )
@@ -586,7 +1096,9 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
 
         private fun appendLog(level: String, message: String) {
             val entry = appendLogEntry(level, message, System.currentTimeMillis())
-            emitEvent(mapOf("kind" to "log", "entries" to listOf(entry)))
+            if (appInForeground) {
+                emitEvent(mapOf("kind" to "log", "entries" to listOf(entry)))
+            }
         }
 
         private fun appendLogEntry(level: String, message: String, timestampMs: Long): Map<String, Any> {
@@ -663,6 +1175,98 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 true
             }
 
+        private fun launchMetaFile(context: Context): File =
+            File(context.applicationContext.filesDir, LAUNCH_META_FILE)
+
+        internal fun readSavedLaunch(
+            context: Context,
+            requireConfig: Boolean = true,
+        ): SavedVpnLaunch? = synchronized(launchLock) {
+            runCatching {
+                val file = launchMetaFile(context)
+                if (!file.isFile) return null
+                val json = JSONObject(file.readText(Charsets.UTF_8))
+                val configPath = json.optString("configPath")
+                if (requireConfig && (configPath.isBlank() || !File(configPath).isFile)) {
+                    return null
+                }
+                val allowedArr = json.optJSONArray("allowedAutomationPackages")
+                val allowed = ArrayList<String>()
+                if (allowedArr != null) {
+                    for (i in 0 until allowedArr.length()) {
+                        val pkg = allowedArr.optString(i).trim()
+                        if (pkg.isNotEmpty()) allowed.add(pkg)
+                    }
+                }
+                SavedVpnLaunch(
+                    configPath = configPath,
+                    profileName = json.optString("profileName"),
+                    activeNode = json.optString("activeNode"),
+                    allowBypass = json.optBoolean("allowBypass", false),
+                    wakeLock = json.optBoolean("wakeLock", false),
+                    showNotificationSpeed = json.optBoolean("showNotificationSpeed", true),
+                    autoConnectAtBoot = json.optBoolean("autoConnectAtBoot", false),
+                    allowedAutomationPackages = allowed,
+                )
+            }.getOrNull()
+        }
+
+        private fun writeSavedLaunch(context: Context, launch: SavedVpnLaunch) {
+            synchronized(launchLock) {
+                runCatching {
+                    val obj = JSONObject().apply {
+                        put("configPath", launch.configPath)
+                        put("profileName", launch.profileName)
+                        put("activeNode", launch.activeNode)
+                        put("allowBypass", launch.allowBypass)
+                        put("wakeLock", launch.wakeLock)
+                        put("showNotificationSpeed", launch.showNotificationSpeed)
+                        put("autoConnectAtBoot", launch.autoConnectAtBoot)
+                        put("allowedAutomationPackages", JSONArray(launch.allowedAutomationPackages))
+                    }
+                    launchMetaFile(context).writeText(obj.toString(), Charsets.UTF_8)
+                }
+            }
+        }
+
+        fun updateAutomationConfig(
+            context: Context,
+            autoConnectAtBoot: Boolean,
+            allowedAutomationPackages: List<String>,
+        ) {
+            val existing = readSavedLaunch(context, requireConfig = false)
+            val updated = SavedVpnLaunch(
+                configPath = existing?.configPath.orEmpty(),
+                profileName = existing?.profileName.orEmpty(),
+                activeNode = existing?.activeNode.orEmpty(),
+                allowBypass = existing?.allowBypass ?: false,
+                wakeLock = existing?.wakeLock ?: false,
+                showNotificationSpeed = existing?.showNotificationSpeed ?: true,
+                autoConnectAtBoot = autoConnectAtBoot,
+                allowedAutomationPackages = allowedAutomationPackages,
+            )
+            writeSavedLaunch(context, updated)
+        }
+
+        fun startFromSavedLaunch(context: Context): Boolean {
+            val launch = readSavedLaunch(context, requireConfig = true) ?: return false
+            start(
+                context = context,
+                configPath = launch.configPath,
+                profileName = launch.profileName,
+                activeNode = launch.activeNode,
+                allowBypass = launch.allowBypass,
+                wakeLock = launch.wakeLock,
+                showNotificationSpeed = launch.showNotificationSpeed,
+                autoConnectAtBoot = launch.autoConnectAtBoot,
+                allowedAutomationPackages = launch.allowedAutomationPackages,
+            )
+            return true
+        }
+
+        fun reconnectFromSavedLaunch(context: Context): Boolean =
+            startFromSavedLaunch(context)
+
         fun status(context: Context): Map<String, Any> {
             val available = runtimeAvailable()
             return mapOf(
@@ -677,9 +1281,16 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
                 "activeGroup" to currentActiveGroup,
                 "activeNode" to currentActiveNode,
+                "clashMode" to currentClashMode,
                 "startedAtMs" to startedAtMs,
                 "downloadBps" to lastDownloadBps,
                 "uploadBps" to lastUploadBps,
+                "downlinkTotal" to lastDownlinkTotal,
+                "uplinkTotal" to lastUplinkTotal,
+                "connectionsIn" to lastConnectionsIn,
+                "connectionsOut" to lastConnectionsOut,
+                "memoryBytes" to lastMemoryBytes,
+                "goroutines" to lastGoroutines,
                 "trafficAvailable" to trafficAvailable,
                 "logs" to snapshotLogs(),
             )
@@ -690,12 +1301,39 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             configPath: String?,
             profileName: String? = null,
             activeNode: String? = null,
+            allowBypass: Boolean = false,
+            wakeLock: Boolean = false,
+            showNotificationSpeed: Boolean = true,
+            autoConnectAtBoot: Boolean? = null,
+            allowedAutomationPackages: List<String>? = null,
         ): Map<String, Any> {
+            if (!configPath.isNullOrBlank()) {
+                val existing = readSavedLaunch(context, requireConfig = false)
+                writeSavedLaunch(
+                    context,
+                    SavedVpnLaunch(
+                        configPath = configPath,
+                        profileName = profileName.orEmpty(),
+                        activeNode = activeNode.orEmpty(),
+                        allowBypass = allowBypass,
+                        wakeLock = wakeLock,
+                        showNotificationSpeed = showNotificationSpeed,
+                        autoConnectAtBoot = autoConnectAtBoot ?: existing?.autoConnectAtBoot ?: false,
+                        allowedAutomationPackages = allowedAutomationPackages
+                            ?: existing?.allowedAutomationPackages.orEmpty(),
+                    ),
+                )
+            }
+            val gen = launchGeneration.incrementAndGet()
             val intent = Intent(context, ChengliuVpnService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_CONFIG_PATH, configPath)
                 .putExtra(EXTRA_PROFILE_NAME, profileName.orEmpty())
                 .putExtra(EXTRA_ACTIVE_NODE, activeNode.orEmpty())
+                .putExtra(EXTRA_ALLOW_BYPASS, allowBypass)
+                .putExtra(EXTRA_WAKE_LOCK, wakeLock)
+                .putExtra(EXTRA_SHOW_NOTIFICATION_SPEED, showNotificationSpeed)
+                .putExtra(EXTRA_LAUNCH_GENERATION, gen)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -705,10 +1343,15 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         }
 
         fun stop(context: Context): Map<String, Any> {
+            val stopGen = launchGeneration.get()
             val instance = activeInstance
             if (instance != null) {
                 executor.execute {
-                    instance.stopTunnelInternal(stopSelfAfter = true, userMessage = "已断开")
+                    instance.stopTunnelInternal(
+                        stopSelfAfter = true,
+                        userMessage = "已断开",
+                        expectedGeneration = stopGen,
+                    )
                 }
             } else {
                 context.stopService(Intent(context, ChengliuVpnService::class.java))
@@ -717,8 +1360,16 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 startedAtMs = 0L
                 lastDownloadBps = 0L
                 lastUploadBps = 0L
+                lastDownlinkTotal = 0L
+                lastUplinkTotal = 0L
+                lastConnectionsIn = 0
+                lastConnectionsOut = 0
+                lastMemoryBytes = 0L
+                lastGoroutines = 0
+                lastConnectionsSnapshot = emptyList()
                 trafficAvailable = false
                 emitStateEvent()
+                broadcastStateChanged(context)
             }
             return status(context)
         }
@@ -728,6 +1379,64 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 ?: return mapOf("ok" to false, "message" to "当前未建立代理连接")
             return instance.selectOutboundInternal(groupTag, outboundTag)
         }
+
+        fun setClashMode(mode: String): Map<String, Any> {
+            val instance = activeInstance
+                ?: return mapOf("ok" to false, "message" to "当前未建立代理连接")
+            return instance.setClashModeInternal(mode)
+        }
+
+        fun resetNetwork(): Map<String, Any> {
+            val instance = activeInstance
+                ?: return mapOf("ok" to false, "message" to "当前未建立代理连接")
+            return instance.resetNetworkInternal()
+        }
+
+        fun closeConnection(id: String): Map<String, Any> {
+            val instance = activeInstance ?: return mapOf("ok" to false)
+            return instance.closeConnectionInternal(id)
+        }
+
+        fun closeAllConnections(): Map<String, Any> {
+            val instance = activeInstance ?: return mapOf("ok" to false)
+            return instance.closeAllConnectionsInternal()
+        }
+
+        fun setAppInForeground(foreground: Boolean) {
+            appInForeground = foreground
+            if (foreground && currentState == STATE_RUNNING) {
+                emitEvent(
+                    mapOf(
+                        "kind" to "traffic",
+                        "downloadBps" to lastDownloadBps,
+                        "uploadBps" to lastUploadBps,
+                        "downlinkTotal" to lastDownlinkTotal,
+                        "uplinkTotal" to lastUplinkTotal,
+                        "connectionsIn" to lastConnectionsIn,
+                        "connectionsOut" to lastConnectionsOut,
+                        "memoryBytes" to lastMemoryBytes,
+                        "goroutines" to lastGoroutines,
+                        "clashMode" to currentClashMode,
+                        "trafficAvailable" to trafficAvailable,
+                        "timestampMs" to System.currentTimeMillis(),
+                    ),
+                )
+            }
+        }
+
+        fun setConnectionsWatching(watching: Boolean) {
+            connectionsWatchingRequested = watching
+            val instance = activeInstance ?: return
+            executor.execute {
+                if (watching) {
+                    instance.startConnectionsWatcherInternal()
+                } else {
+                    instance.stopConnectionsWatcherInternal()
+                }
+            }
+        }
+
+        fun connectionsSnapshot(): List<Map<String, Any>> = lastConnectionsSnapshot
 
         fun clearLogs() {
             synchronized(logLock) {

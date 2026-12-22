@@ -30,6 +30,7 @@ class MainActivity : FlutterActivity() {
     private var pendingSaveResult: MethodChannel.Result? = null
     private var pendingSaveContent: String? = null
     private var eventListener: ((Map<String, Any>) -> Unit)? = null
+    private var excludeFromRecentsState = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -45,8 +46,27 @@ class MainActivity : FlutterActivity() {
                     val configPath = call.argument<String>("configPath")
                     val profileName = call.argument<String>("profileName")
                     val activeNode = call.argument<String>("activeNode")
+                    val allowBypass = call.argument<Boolean>("allowBypass") ?: false
+                    val wakeLock = call.argument<Boolean>("wakeLock") ?: false
+                    val showNotificationSpeed =
+                        call.argument<Boolean>("showNotificationSpeed") ?: true
+                    val autoConnectAtBoot = call.argument<Boolean>("autoConnectAtBoot")
+                    val allowedAutomationPackages =
+                        (call.argument<List<*>>("allowedAutomationPackages"))
+                            ?.mapNotNull { it?.toString()?.trim() }
+                            ?.filter { it.isNotEmpty() }
                     result.success(
-                        ChengliuVpnService.start(this, configPath, profileName, activeNode),
+                        ChengliuVpnService.start(
+                            context = this,
+                            configPath = configPath,
+                            profileName = profileName,
+                            activeNode = activeNode,
+                            allowBypass = allowBypass,
+                            wakeLock = wakeLock,
+                            showNotificationSpeed = showNotificationSpeed,
+                            autoConnectAtBoot = autoConnectAtBoot,
+                            allowedAutomationPackages = allowedAutomationPackages,
+                        ),
                     )
                 }
                 "stop" -> result.success(ChengliuVpnService.stop(this))
@@ -56,6 +76,88 @@ class MainActivity : FlutterActivity() {
                     ioExecutor.execute {
                         val response = ChengliuVpnService.selectOutbound(groupTag, outboundTag)
                         mainHandler.post { result.success(response) }
+                    }
+                }
+                "setClashMode" -> {
+                    val mode = call.argument<String>("mode").orEmpty()
+                    ioExecutor.execute {
+                        val response = ChengliuVpnService.setClashMode(mode)
+                        mainHandler.post { result.success(response) }
+                    }
+                }
+                "resetNetwork" -> {
+                    ioExecutor.execute {
+                        val response = ChengliuVpnService.resetNetwork()
+                        mainHandler.post { result.success(response) }
+                    }
+                }
+                "closeConnection" -> {
+                    val id = call.argument<String>("id").orEmpty()
+                    ioExecutor.execute {
+                        val response = ChengliuVpnService.closeConnection(id)
+                        mainHandler.post { result.success(response) }
+                    }
+                }
+                "closeAllConnections" -> {
+                    ioExecutor.execute {
+                        val response = ChengliuVpnService.closeAllConnections()
+                        mainHandler.post { result.success(response) }
+                    }
+                }
+                "setAppInForeground" -> {
+                    val foreground = call.argument<Boolean>("foreground") ?: true
+                    ChengliuVpnService.setAppInForeground(foreground)
+                    result.success(true)
+                }
+                "setConnectionsWatching" -> {
+                    val watching = call.argument<Boolean>("watching") ?: false
+                    ChengliuVpnService.setConnectionsWatching(watching)
+                    result.success(true)
+                }
+                "getConnectionsSnapshot" -> {
+                    result.success(ChengliuVpnService.connectionsSnapshot())
+                }
+                "listInstalledApps" -> {
+                    val ctx = applicationContext
+                    ioExecutor.execute {
+                        val response = AndroidAppInventory.listInstalledApps(ctx)
+                        mainHandler.post { result.success(response) }
+                    }
+                }
+                "getAppIcon" -> {
+                    val packageName = call.argument<String>("packageName").orEmpty()
+                    val ctx = applicationContext
+                    ioExecutor.execute {
+                        val bytes = AndroidAppInventory.getAppIconPng(ctx, packageName)
+                        mainHandler.post { result.success(bytes) }
+                    }
+                }
+                "getSystemStatus" -> {
+                    result.success(
+                        AndroidAppInventory.systemStatus(this, excludeFromRecentsState),
+                    )
+                }
+                "setExcludeFromRecents" -> {
+                    val exclude = call.argument<Boolean>("exclude") ?: false
+                    excludeFromRecentsState = exclude
+                    result.success(AndroidAppInventory.setExcludeFromRecents(this, exclude))
+                }
+                "requestIgnoreBatteryOptimizations" -> {
+                    result.success(AndroidAppInventory.requestIgnoreBatteryOptimizations(this))
+                }
+                "openAppSettings" -> {
+                    result.success(AndroidAppInventory.openAppSettings(this))
+                }
+                "updateAutomationConfig" -> {
+                    val autoConnectAtBoot = call.argument<Boolean>("autoConnectAtBoot") ?: false
+                    val allowed = (call.argument<List<*>>("allowedAutomationPackages"))
+                        ?.mapNotNull { it?.toString()?.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        .orEmpty()
+                    val ctx = applicationContext
+                    ioExecutor.execute {
+                        ChengliuVpnService.updateAutomationConfig(ctx, autoConnectAtBoot, allowed)
+                        mainHandler.post { result.success(true) }
                     }
                 }
                 "clearLogs" -> {

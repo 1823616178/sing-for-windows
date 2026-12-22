@@ -218,6 +218,7 @@ impl AppService {
             proxy_mode: inner.preferences.proxy_mode,
             routing_mode: inner.preferences.local_proxy_routing_mode,
             ip_routing: inner.preferences.ip_routing.clone(),
+            app_routing: inner.preferences.app_routing.clone(),
             local_proxy_port,
             auto_set_system_proxy: inner.preferences.auto_set_system_proxy,
             bypass_local_addresses: inner.preferences.bypass_local_addresses,
@@ -243,6 +244,7 @@ impl AppService {
         let mode = args.proxy_mode;
         let bypass = args.bypass_local_addresses;
         let ip_routing = args.ip_routing.clone();
+        let app_routing = args.app_routing.clone();
 
         // Advance to AwaitingElevation only when TUN mode needs interactive UAC elevation.
         if args.proxy_mode == ProxyMode::Tun && !self.runtime.tun_service_installed_async().await {
@@ -316,6 +318,7 @@ impl AppService {
                     inner.active_bypass_local_addresses =
                         (mode == ProxyMode::LocalProxy).then_some(bypass);
                     inner.active_ip_routing = Some(ip_routing);
+                    inner.active_app_routing = Some(app_routing);
                     inner.system_proxy_active = started.system_proxy_active;
                     inner.control_api_healthy = true;
                     inner.connected_since_ms = Some(now);

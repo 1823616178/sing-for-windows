@@ -138,6 +138,32 @@ abstract class ClientBackend {
   Future<AppUpdateInfo> downloadAppUpdate();
   Future<String> launchAppUpdateInstaller();
   Future<String> openReleasePage();
+
+  // Mobile-oriented live telemetry, Per-App Proxy, diagnostics, and system controls.
+  Future<void> setAppForeground(bool foreground);
+  Future<bool> resetNetworkConnections();
+  Stream<List<LiveConnection>> watchLiveConnections();
+  Future<List<LiveConnection>> getLiveConnections();
+  Future<bool> closeLiveConnection(String id);
+  Future<bool> closeAllLiveConnections();
+  Future<InstalledAppsResult> listInstalledApps();
+  Future<List<WindowsAppEntry>> listWindowsApps();
+  Future<AppIconBytes?> getAppIcon(String packageName);
+  Future<RouteDiagnosisResult> diagnoseRoute({
+    String? domain,
+    String? ip,
+    String? packageName,
+    String? wifiSsid,
+    String? networkType,
+    int? port,
+  });
+  Future<OutletIpInfo?> refreshOutletIp();
+  Future<TrafficStatsSnapshot> getTrafficStats();
+  Future<void> clearTrafficStats();
+  Future<MobileSystemStatus> getMobileSystemStatus();
+  Future<bool> setExcludeFromRecents(bool exclude);
+  Future<bool> requestIgnoreBatteryOptimizations();
+  Future<bool> openAppSettings();
 }
 
 /// Real Rust backend communicating via `flutter_rust_bridge` v2.
@@ -729,4 +755,84 @@ class RustClientBackend implements ClientBackend {
   @override
   Future<String> openReleasePage() =>
       _call(rust_api.openReleasePage, (j) => (j['url'] as String?) ?? '');
+
+  @override
+  Future<void> setAppForeground(bool foreground) async {}
+
+  @override
+  Future<bool> resetNetworkConnections() async => false;
+
+  @override
+  Stream<List<LiveConnection>> watchLiveConnections() => const Stream.empty();
+
+  @override
+  Future<List<LiveConnection>> getLiveConnections() async => const [];
+
+  @override
+  Future<bool> closeLiveConnection(String id) async => false;
+
+  @override
+  Future<bool> closeAllLiveConnections() async => false;
+
+  @override
+  Future<InstalledAppsResult> listInstalledApps() async =>
+      const InstalledAppsResult(apps: [], permissionRestricted: false);
+
+  @override
+  Future<List<WindowsAppEntry>> listWindowsApps() async {
+    await _ensureRustInit();
+    try {
+      final raw = await rust_api.listWindowsApps();
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map>()
+          .map((e) => WindowsAppEntry.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false);
+    } catch (e) {
+      throw ClientError.parseFromBridge(e);
+    }
+  }
+
+  @override
+  Future<AppIconBytes?> getAppIcon(String packageName) async => null;
+
+  @override
+  Future<RouteDiagnosisResult> diagnoseRoute({
+    String? domain,
+    String? ip,
+    String? packageName,
+    String? wifiSsid,
+    String? networkType,
+    int? port,
+  }) async => const RouteDiagnosisResult(
+    inputSummary: '',
+    clashMode: 'rule',
+    matchedRule: '当前平台暂不支持',
+    matchedDetail: '路由诊断仅在移动端提供',
+    outbound: '—',
+    isFinalFallback: true,
+  );
+
+  @override
+  Future<OutletIpInfo?> refreshOutletIp() async => null;
+
+  @override
+  Future<TrafficStatsSnapshot> getTrafficStats() async =>
+      const TrafficStatsSnapshot(enabled: false);
+
+  @override
+  Future<void> clearTrafficStats() async {}
+
+  @override
+  Future<MobileSystemStatus> getMobileSystemStatus() async =>
+      const MobileSystemStatus();
+
+  @override
+  Future<bool> setExcludeFromRecents(bool exclude) async => false;
+
+  @override
+  Future<bool> requestIgnoreBatteryOptimizations() async => false;
+
+  @override
+  Future<bool> openAppSettings() async => false;
 }

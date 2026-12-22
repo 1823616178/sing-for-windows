@@ -227,4 +227,77 @@ void main() {
     await tester.pumpAndSettle();
     expect(backend.openReleasePageCount, 1);
   });
+
+  testWidgets(
+    'Startup update check runs on unauthenticated welcome screen and shows update banner',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 740);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final empty = AppSnapshot.empty();
+      final backend = FakeClientBackend(
+        initial: AppSnapshot(
+          seq: 1,
+          phase: ConnectionPhase.disconnected,
+          reachability: empty.reachability,
+          core: empty.core,
+          profiles: const [],
+          controlApiHealthy: false,
+          elapsedSecs: 0,
+          trafficHistory: const [],
+          logs: const [],
+          recoveryItems: const [],
+          preferences: const UserPreferences(autoCheckUpdates: true),
+          capabilities: empty.capabilities,
+        ),
+      );
+      backend.nextUpdateResult = AppUpdateInfo(
+        currentVersion: '1.0.4',
+        status: UpdateCheckStatus.updateAvailable,
+        checkedAtMs: DateTime.now().millisecondsSinceEpoch,
+        latestVersion: '1.0.5',
+        releaseTag: 'v1.0.5',
+        releaseName: '澄流 v1.0.5',
+        releaseNotes: '首次登录页也自动检查更新',
+        publishedAt: '2026-12-22T09:00:00Z',
+        releasePageUrl:
+            'https://github.com/1823616178/sing-for-windows/releases/tag/v1.0.5',
+        assetName: 'Chengliu-1.0.5-x64.msi',
+        assetDownloadUrl:
+            'https://github.com/1823616178/sing-for-windows/releases/download/v1.0.5/Chengliu-1.0.5-x64.msi',
+        assetSizeBytes: 51 * 1024 * 1024,
+        assetSha256: 'abcdef0123456789' * 4,
+        message: '发现新版本 v1.0.5',
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [clientBackendProvider.overrideWithValue(backend)],
+          child: const ChengliuApp(enableDesktopHost: false),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Still on unauthenticated welcome screen, startup check already ran once.
+      expect(find.text('账号登录'), findsOneWidget);
+      expect(backend.updateCheckCount, 1);
+      expect(find.textContaining('发现澄流新版本 v1.0.5'), findsOneWidget);
+      expect(find.text('查看更新'), findsOneWidget);
+
+      // Opening the update dialog works directly from the login screen.
+      await tester.tap(find.text('查看更新'));
+      await tester.pumpAndSettle();
+      expect(find.text('应用更新'), findsOneWidget);
+      expect(find.textContaining('首次登录页也自动检查更新'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+
+      // Dismissing hides the welcome banner cleanly.
+      await tester.tap(find.text('稍后'));
+      await tester.pumpAndSettle();
+      expect(find.text('查看更新'), findsNothing);
+    },
+  );
 }
