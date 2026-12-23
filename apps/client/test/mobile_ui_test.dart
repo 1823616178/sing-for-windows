@@ -328,4 +328,63 @@ void main() {
       expect(find.text('运行日志'), findsAtLeastNWidgets(1));
     },
   );
+
+  testWidgets(
+    'Compact node drawer slides smoothly in/out and supports interactive swipe-to-close and edge swipe-to-open',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const mobileCaps = PlatformCapabilities(
+        supportsTun: true,
+        supportsLocalProxy: false,
+        supportsLiveSelect: true,
+        supportsTraffic: true,
+        canInstallCore: false,
+        supportsTray: false,
+        tunServiceInstalled: true,
+      );
+      final backend = FakeClientBackend(
+        initial: FakeClientBackend.createSampleConnectedSnapshot(
+          capabilities: mobileCaps,
+        ),
+      );
+      await tester.pumpWidget(_buildMobileApp(backend));
+      await tester.pumpAndSettle();
+
+      final panelFinder = find.byKey(const Key('compact-node-drawer-panel'));
+      expect(panelFinder, findsNothing);
+
+      // Tap hamburger icon -> drawer slides in smoothly (intermediate frame is partially translated).
+      await tester.tap(find.byTooltip('打开节点列表'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(panelFinder, findsOneWidget);
+      final midTranslation =
+          tester.widget<FractionalTranslation>(panelFinder).translation.dx;
+      expect(midTranslation, lessThan(0.0));
+      expect(midTranslation, greaterThan(-1.0));
+
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<FractionalTranslation>(panelFinder).translation.dx,
+        closeTo(0.0, 0.001),
+      );
+      expect(find.text('节点列表'), findsOneWidget);
+
+      // Drag left on the open drawer -> closes and unmounts cleanly.
+      await tester.drag(panelFinder, const Offset(-220, 0));
+      await tester.pumpAndSettle();
+      expect(panelFinder, findsNothing);
+      expect(find.text('节点列表'), findsNothing);
+
+      // Swipe right from the left edge -> pulls open the node drawer.
+      await tester.dragFrom(const Offset(4, 300), const Offset(200, 0));
+      await tester.pumpAndSettle();
+      expect(panelFinder, findsOneWidget);
+      expect(find.text('节点列表'), findsOneWidget);
+    },
+  );
 }

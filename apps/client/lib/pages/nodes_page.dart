@@ -323,6 +323,7 @@ class _NodeCard extends StatefulWidget {
 class _NodeCardState extends State<_NodeCard> {
   bool _hovered = false;
   bool _focused = false;
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) =>
@@ -330,6 +331,8 @@ class _NodeCardState extends State<_NodeCard> {
 
   Widget _content(BuildContext context, OrbitRun run, bool busy) {
     final t = context.orbit;
+    final reduced = OrbitMotion.reduced(context);
+    final canTap = !widget.disabled && !busy;
     final border = _focused
         ? t.accentPrimaryHover
         : widget.isCurrent
@@ -362,17 +365,32 @@ class _NodeCardState extends State<_NodeCard> {
               ? SystemMouseCursors.basic
               : SystemMouseCursors.click,
           child: GestureDetector(
-            onTap: widget.disabled || busy ? null : () => run(widget.onTap),
-            child: AnimatedContainer(
+            onTapDown: canTap ? (_) => setState(() => _pressed = true) : null,
+            onTapUp: canTap ? (_) => setState(() => _pressed = false) : null,
+            onTapCancel: () => setState(() => _pressed = false),
+            onTap: canTap ? () => run(widget.onTap) : null,
+            child: AnimatedScale(
+              scale: reduced ? 1.0 : (_pressed ? 0.975 : 1.0),
               duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
               curve: OrbitMotion.out,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: bg,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: border, width: _focused ? 1.4 : 1),
-              ),
-              child: Column(
+              child: AnimatedContainer(
+                duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
+                curve: OrbitMotion.out,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: border, width: _focused ? 1.4 : 1),
+                  boxShadow: widget.isCurrent
+                      ? [
+                          BoxShadow(
+                            color: t.accentPrimaryRing.withValues(alpha: 0.25),
+                            blurRadius: 10,
+                          ),
+                        ]
+                      : null,
+                ),
+                child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
@@ -528,6 +546,7 @@ class _NodeCardState extends State<_NodeCard> {
           ),
         ),
       ),
+    ),
     );
   }
 }

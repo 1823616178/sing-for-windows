@@ -202,7 +202,12 @@ class _NodeSidebar extends ConsumerWidget {
                       onTap: () => controller.setProtocolFilter(g),
                       mouseCursor: SystemMouseCursors.click,
                       borderRadius: BorderRadius.circular(4),
-                      child: Container(
+                      child: AnimatedContainer(
+                        duration: OrbitMotion.durationOf(
+                          context,
+                          OrbitMotion.fast,
+                        ),
+                        curve: OrbitMotion.out,
                         padding: EdgeInsets.symmetric(
                           horizontal: compact ? 12 : 9,
                           vertical: compact ? 7 : 3,
@@ -308,7 +313,12 @@ class _NodeSidebar extends ConsumerWidget {
                         mouseCursor: SystemMouseCursors.click,
                         borderRadius: BorderRadius.circular(5),
                         hoverColor: t.surface2,
-                        child: Container(
+                        child: AnimatedContainer(
+                          duration: OrbitMotion.durationOf(
+                            context,
+                            OrbitMotion.fast,
+                          ),
+                          curve: OrbitMotion.out,
                           constraints: BoxConstraints(
                             minHeight: compact ? 54 : 46,
                           ),
@@ -382,19 +392,29 @@ class _NodeSidebar extends ConsumerWidget {
                                 SizedBox(
                                   width: 18,
                                   child: Center(
-                                    child: !isCurrent
-                                        ? null
-                                        : connected
-                                        ? OrbitStatusDot(
-                                            color: t.accentSecondary,
-                                            size: 7,
-                                            glow: true,
-                                          )
-                                        : Icon(
-                                            LucideIcons.check,
-                                            size: 15,
-                                            color: t.accentPrimary,
-                                          ),
+                                    child: AnimatedSwitcher(
+                                      duration: OrbitMotion.durationOf(
+                                        context,
+                                        OrbitMotion.fast,
+                                      ),
+                                      child: !isCurrent
+                                          ? const SizedBox.shrink(
+                                              key: ValueKey('idle'),
+                                            )
+                                          : connected
+                                          ? OrbitStatusDot(
+                                              key: const ValueKey('connected'),
+                                              color: t.accentSecondary,
+                                              size: 7,
+                                              glow: true,
+                                            )
+                                          : Icon(
+                                              LucideIcons.check,
+                                              key: const ValueKey('selected'),
+                                              size: 15,
+                                              color: t.accentPrimary,
+                                            ),
+                                    ),
                                   ),
                                 ),
                             ],

@@ -32,6 +32,7 @@ import 'welcome_view.dart';
 part 'workbench/title_bar.dart';
 part 'workbench/navigation.dart';
 part 'workbench/node_sidebar.dart';
+part 'workbench/drawer_motion.dart';
 part 'workbench/page_header.dart';
 part 'workbench/status_bar.dart';
 part 'workbench/bottom_nav.dart';
@@ -385,10 +386,9 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                 onSelectPage: ctrl.setPage,
                                 onToggleCollapse: ctrl.toggleSidebarCollapsed,
                               ),
-                            if (!compact &&
-                                !prefs.sidebarCollapsed &&
-                                !welcomeMode)
-                              SizedBox(
+                            if (!compact && !welcomeMode)
+                              _AnimatedDesktopSidebar(
+                                visible: !prefs.sidebarCollapsed,
                                 width: sideW,
                                 child: Stack(
                                   children: [
@@ -554,6 +554,25 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                                 OrbitMotion.page,
                                               ),
                                               switchInCurve: OrbitMotion.out,
+                                              switchOutCurve: Curves.easeIn,
+                                              transitionBuilder: (child, anim) {
+                                                if (OrbitMotion.reduced(
+                                                  context,
+                                                )) {
+                                                  return child;
+                                                }
+                                                final slide = Tween<Offset>(
+                                                  begin: const Offset(0, 0.022),
+                                                  end: Offset.zero,
+                                                ).animate(anim);
+                                                return FadeTransition(
+                                                  opacity: anim,
+                                                  child: SlideTransition(
+                                                    position: slide,
+                                                    child: child,
+                                                  ),
+                                                );
+                                              },
                                               layoutBuilder:
                                                   (current, previous) => Stack(
                                                     alignment:
@@ -649,24 +668,13 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                       ),
                     ),
 
-                  // Compact overlay node drawer + scrim
-                  if (!welcomeMode && compact && uiState.mobileDrawerOpen) ...[
+                  // Compact animated overlay node drawer + scrim + edge-swipe
+                  if (!welcomeMode && compact)
                     Positioned.fill(
-                      child: GestureDetector(
-                        onTap: () => ctrl.setMobileDrawer(false),
-                        child: Container(
-                          color: Colors.black.withValues(alpha: 0.6),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      top: 0,
-                      bottom: 0,
-                      left: 0,
-                      width: math.min(308.0, totalW * 0.86),
-                      child: Material(
-                        color: t.surface1,
-                        elevation: 16,
+                      child: _AnimatedCompactDrawer(
+                        open: uiState.mobileDrawerOpen,
+                        drawerWidth: math.min(308.0, totalW * 0.86),
+                        onOpenChanged: ctrl.setMobileDrawer,
                         child: _NodeSidebar(
                           uiState: uiState,
                           controller: ctrl,
@@ -684,7 +692,6 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                         ),
                       ),
                     ),
-                  ],
 
                   if (uiState.signingOut) ...[
                     const ModalBarrier(
@@ -693,40 +700,79 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                     ),
                     const Center(child: CircularProgressIndicator()),
                   ],
-                  // Floating toast
-                  if (uiState.toastMessage != null)
-                    Positioned(
-                      bottom: compact ? 70 : 42,
-                      left: 16,
-                      right: 16,
-                      child: Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 9,
-                          ),
-                          decoration: BoxDecoration(
-                            color: t.surface2,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: t.accentPrimaryRing),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x88000000),
-                                blurRadius: 14,
-                                offset: Offset(0, 4),
-                              ),
-                            ],
-                          ),
-                          child: Text(
-                            uiState.toastMessage!,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: t.textPrimary,
-                            ),
-                          ),
+                  // Animated floating toast
+                  Positioned(
+                    bottom: compact ? 74 : 42,
+                    left: 16,
+                    right: 16,
+                    child: IgnorePointer(
+                      child: AnimatedSwitcher(
+                        duration: OrbitMotion.durationOf(
+                          context,
+                          OrbitMotion.normal,
                         ),
+                        reverseDuration: OrbitMotion.durationOf(
+                          context,
+                          OrbitMotion.fast,
+                        ),
+                        switchInCurve: OrbitMotion.out,
+                        switchOutCurve: Curves.easeIn,
+                        transitionBuilder: (child, anim) {
+                          if (OrbitMotion.reduced(context)) return child;
+                          final slide = Tween<Offset>(
+                            begin: const Offset(0, 0.35),
+                            end: Offset.zero,
+                          ).animate(anim);
+                          final scale = Tween<double>(
+                            begin: 0.95,
+                            end: 1.0,
+                          ).animate(anim);
+                          return FadeTransition(
+                            opacity: anim,
+                            child: SlideTransition(
+                              position: slide,
+                              child: ScaleTransition(
+                                scale: scale,
+                                child: child,
+                              ),
+                            ),
+                          );
+                        },
+                        child: uiState.toastMessage == null
+                            ? const SizedBox.shrink(key: ValueKey('no-toast'))
+                            : Center(
+                                key: ValueKey(uiState.toastMessage),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 9,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: t.surface2,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: t.accentPrimaryRing,
+                                    ),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0x88000000),
+                                        blurRadius: 14,
+                                        offset: Offset(0, 4),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Text(
+                                    uiState.toastMessage!,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: t.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ),
                       ),
                     ),
+                  ),
                 ],
               );
               return SafeArea(

@@ -299,7 +299,9 @@ class OrbitTag extends StatelessWidget {
       bg = t.accentSecondarySoft;
       fg = t.accentSecondary;
     }
-    return Container(
+    return AnimatedContainer(
+      duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
+      curve: OrbitMotion.out,
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
         color: bg,
@@ -416,7 +418,9 @@ class OrbitIconTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
-    return Container(
+    return AnimatedContainer(
+      duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
+      curve: OrbitMotion.out,
       width: 26,
       height: 26,
       decoration: BoxDecoration(
@@ -452,7 +456,9 @@ class OrbitStatusDot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return AnimatedContainer(
+      duration: OrbitMotion.durationOf(context, OrbitMotion.normal),
+      curve: OrbitMotion.out,
       width: size,
       height: size,
       decoration: BoxDecoration(
@@ -623,11 +629,14 @@ class _SegmentItem<T> extends StatefulWidget {
 class _SegmentItemState<T> extends State<_SegmentItem<T>> {
   bool _hovered = false;
   bool _focused = false;
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
     final t = context.orbit;
+    final reduced = OrbitMotion.reduced(context);
     final active = widget.selected;
+    final canTap = widget.enabled && !widget.busy;
     final fg = !widget.enabled
         ? t.textDisabled
         : active
@@ -636,13 +645,13 @@ class _SegmentItemState<T> extends State<_SegmentItem<T>> {
     return Semantics(
       button: true,
       selected: active,
-      enabled: widget.enabled && !widget.busy,
+      enabled: canTap,
       label: widget.option.label,
       child: FocusableActionDetector(
         enabled: widget.enabled,
         onShowHoverHighlight: (v) => setState(() => _hovered = v),
         onShowFocusHighlight: (v) => setState(() => _focused = v),
-        actions: widget.enabled && !widget.busy
+        actions: canTap
             ? <Type, Action<Intent>>{
                 ActivateIntent: CallbackAction<ActivateIntent>(
                   onInvoke: (_) {
@@ -666,56 +675,72 @@ class _SegmentItemState<T> extends State<_SegmentItem<T>> {
               : SystemMouseCursors.basic,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: widget.enabled && !widget.busy ? widget.onTap : null,
-            child: AnimatedContainer(
+            onTapDown: canTap ? (_) => setState(() => _pressed = true) : null,
+            onTapUp: canTap ? (_) => setState(() => _pressed = false) : null,
+            onTapCancel: () => setState(() => _pressed = false),
+            onTap: canTap ? widget.onTap : null,
+            child: AnimatedScale(
+              scale: reduced ? 1.0 : (_pressed ? 0.96 : 1.0),
               duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
               curve: OrbitMotion.out,
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-              decoration: BoxDecoration(
-                color: active
-                    ? t.accentPrimarySoft
-                    : (_hovered && widget.enabled
-                          ? t.surface2
-                          : Colors.transparent),
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(
-                  color: _focused
-                      ? t.accentPrimary
-                      : (active ? t.accentPrimaryRing : Colors.transparent),
+              child: AnimatedContainer(
+                duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
+                curve: OrbitMotion.out,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 6,
                 ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  if (widget.option.swatch != null) ...[
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: widget.option.swatch,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: t.borderControl, width: 0.8),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                  ] else if (widget.option.icon != null) ...[
-                    Icon(widget.option.icon, size: 13.5, color: fg),
-                    const SizedBox(width: 6),
-                  ],
-                  Flexible(
-                    child: Text(
-                      widget.option.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                        color: fg,
-                      ),
-                    ),
+                decoration: BoxDecoration(
+                  color: active
+                      ? t.accentPrimarySoft
+                      : (_hovered && widget.enabled
+                            ? t.surface2
+                            : Colors.transparent),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(
+                    color: _focused
+                        ? t.accentPrimary
+                        : (active ? t.accentPrimaryRing : Colors.transparent),
                   ),
-                ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (widget.option.swatch != null) ...[
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: widget.option.swatch,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: t.borderControl,
+                            width: 0.8,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ] else if (widget.option.icon != null) ...[
+                      Icon(widget.option.icon, size: 13.5, color: fg),
+                      const SizedBox(width: 6),
+                    ],
+                    Flexible(
+                      child: Text(
+                        widget.option.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: active
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: fg,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

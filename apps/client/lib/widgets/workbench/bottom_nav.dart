@@ -35,66 +35,61 @@ class _CompactBottomNav extends StatelessWidget {
     ConnectionPhase.disconnected => '连接',
   };
 
-  Widget _buildNavItem(
-    BuildContext context, {
-    required NavPage page,
-    required String label,
-    required IconData icon,
-  }) {
+  @override
+  Widget build(BuildContext context) {
     final t = context.orbit;
-    final active = page == currentPage;
-    return Expanded(
-      flex: 10,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 5),
-        child: OrbitInkWell(
-          onTap: () => onSelectPage(page),
-          mouseCursor: SystemMouseCursors.click,
-          borderRadius: BorderRadius.circular(6),
-          child: Container(
-            decoration: BoxDecoration(
-              color: active ? t.accentPrimarySoft : Colors.transparent,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(
-                color: active ? t.accentPrimaryRing : Colors.transparent,
-              ),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+
+    return Container(
+      decoration: BoxDecoration(
+        color: t.surfaceChrome,
+        border: Border(top: BorderSide(color: t.border)),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: SafeArea(
+          top: false,
+          child: SizedBox(
+            height:
+                60 +
+                (MediaQuery.textScalerOf(context).scale(10.5) - 10.5).clamp(
+                      0,
+                      60,
+                    ) *
+                    1.6,
+            child: Row(
               children: [
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Icon(
-                      icon,
-                      size: 17.5,
-                      color: active ? t.accentPrimaryHover : t.textSecondary,
-                    ),
-                    if (page == NavPage.settings && hasAppUpdate)
-                      Positioned(
-                        right: -4,
-                        top: -2,
-                        child: Container(
-                          width: 6,
-                          height: 6,
-                          decoration: BoxDecoration(
-                            color: t.accentPrimary,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                      ),
-                  ],
+                _BottomNavTab(
+                  label: '概览',
+                  icon: LucideIcons.layoutGrid,
+                  active: currentPage == NavPage.overview,
+                  onTap: () => onSelectPage(NavPage.overview),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  label,
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    color: active ? t.accentPrimaryHover : t.textSecondary,
-                  ),
+                _BottomNavTab(
+                  label: '节点',
+                  icon: LucideIcons.network,
+                  active: currentPage == NavPage.nodes,
+                  onTap: () => onSelectPage(NavPage.nodes),
+                ),
+                _CenterPowerButton(
+                  phase: phase,
+                  powerLabel: powerLabel,
+                  shortLabel: _shortPowerLabel(),
+                  disabled: powerDisabled,
+                  starting: starting,
+                  onPower: onPower,
+                ),
+                _BottomNavTab(
+                  label: '配置',
+                  icon: LucideIcons.fileText,
+                  active: currentPage == NavPage.profiles,
+                  onTap: () => onSelectPage(NavPage.profiles),
+                ),
+                _BottomNavTab(
+                  label: '设置',
+                  icon: LucideIcons.slidersHorizontal,
+                  active: currentPage == NavPage.settings,
+                  showBadge: hasAppUpdate,
+                  onTap: () => onSelectPage(NavPage.settings),
                 ),
               ],
             ),
@@ -103,11 +98,173 @@ class _CompactBottomNav extends StatelessWidget {
       ),
     );
   }
+}
 
-  Widget _buildCenterPowerButton(BuildContext context) {
+class _BottomNavTab extends StatefulWidget {
+  const _BottomNavTab({
+    required this.label,
+    required this.icon,
+    required this.active,
+    required this.onTap,
+    this.showBadge = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool active;
+  final VoidCallback onTap;
+  final bool showBadge;
+
+  @override
+  State<_BottomNavTab> createState() => _BottomNavTabState();
+}
+
+class _BottomNavTabState extends State<_BottomNavTab> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
     final t = context.orbit;
+    final reduced = OrbitMotion.reduced(context);
+    final active = widget.active;
+    final dur = OrbitMotion.durationOf(context, OrbitMotion.fast);
+
+    return Expanded(
+      flex: 10,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 5),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapUp: (_) => setState(() => _pressed = false),
+          onTapCancel: () => setState(() => _pressed = false),
+          child: AnimatedScale(
+            scale: reduced ? 1.0 : (_pressed ? 0.93 : 1.0),
+            duration: dur,
+            curve: OrbitMotion.out,
+            child: OrbitInkWell(
+              onTap: () {
+                if (Platform.isAndroid || Platform.isIOS) {
+                  HapticFeedback.selectionClick();
+                }
+                widget.onTap();
+              },
+              mouseCursor: SystemMouseCursors.click,
+              borderRadius: BorderRadius.circular(6),
+              child: AnimatedContainer(
+                duration: OrbitMotion.durationOf(context, OrbitMotion.normal),
+                curve: OrbitMotion.out,
+                decoration: BoxDecoration(
+                  color: active ? t.accentPrimarySoft : Colors.transparent,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: active ? t.accentPrimaryRing : Colors.transparent,
+                  ),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    AnimatedContainer(
+                      duration: OrbitMotion.durationOf(
+                        context,
+                        OrbitMotion.normal,
+                      ),
+                      curve: OrbitMotion.out,
+                      width: active ? 16 : 0,
+                      height: 2,
+                      margin: const EdgeInsets.only(bottom: 3),
+                      decoration: BoxDecoration(
+                        color: active ? t.accentPrimary : Colors.transparent,
+                        borderRadius: BorderRadius.circular(1),
+                      ),
+                    ),
+                    AnimatedScale(
+                      scale: reduced ? 1.0 : (active ? 1.08 : 1.0),
+                      duration: OrbitMotion.durationOf(
+                        context,
+                        OrbitMotion.normal,
+                      ),
+                      curve: OrbitMotion.out,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Icon(
+                            widget.icon,
+                            size: 17.5,
+                            color: active
+                                ? t.accentPrimaryHover
+                                : t.textSecondary,
+                          ),
+                          if (widget.showBadge)
+                            Positioned(
+                              right: -4,
+                              top: -2,
+                              child: Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: t.accentPrimary,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      widget.label,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                        color: active ? t.accentPrimaryHover : t.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CenterPowerButton extends StatefulWidget {
+  const _CenterPowerButton({
+    required this.phase,
+    required this.powerLabel,
+    required this.shortLabel,
+    required this.disabled,
+    required this.starting,
+    required this.onPower,
+  });
+
+  final ConnectionPhase phase;
+  final String powerLabel;
+  final String shortLabel;
+  final bool disabled;
+  final bool starting;
+  final OrbitCallback onPower;
+
+  @override
+  State<_CenterPowerButton> createState() => _CenterPowerButtonState();
+}
+
+class _CenterPowerButtonState extends State<_CenterPowerButton> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.orbit;
+    final reduced = OrbitMotion.reduced(context);
+    final phase = widget.phase;
     final connected = phase == ConnectionPhase.connected;
-    final busy = starting || phase == ConnectionPhase.disconnecting;
+    final busy = widget.starting || phase == ConnectionPhase.disconnecting;
     final isWarning =
         phase == ConnectionPhase.controlApiLost ||
         phase == ConnectionPhase.recoveryPending;
@@ -169,123 +326,121 @@ class _CompactBottomNav extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
         child: Semantics(
           button: true,
-          enabled: !powerDisabled,
-          label: powerLabel,
+          enabled: !widget.disabled,
+          label: widget.powerLabel,
           child: Tooltip(
-            message: powerLabel,
-            child: OrbitInkWell(
-              key: const Key('compact-bottom-power-btn'),
-              onTap: powerDisabled ? null : onPower,
-              mouseCursor: powerDisabled
-                  ? SystemMouseCursors.basic
-                  : SystemMouseCursors.click,
-              borderRadius: BorderRadius.circular(14),
-              child: AnimatedContainer(
-                duration: OrbitMotion.durationOf(context, OrbitMotion.normal),
+            message: widget.powerLabel,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: widget.disabled
+                  ? null
+                  : (_) => setState(() => _pressed = true),
+              onTapUp: widget.disabled
+                  ? null
+                  : (_) => setState(() => _pressed = false),
+              onTapCancel: () => setState(() => _pressed = false),
+              child: AnimatedScale(
+                scale: reduced ? 1.0 : (_pressed ? 0.91 : 1.0),
+                duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
                 curve: OrbitMotion.out,
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                decoration: BoxDecoration(
-                  color: bgColor,
+                child: OrbitInkWell(
+                  key: const Key('compact-bottom-power-btn'),
+                  onTap: widget.disabled
+                      ? null
+                      : () {
+                          if (Platform.isAndroid || Platform.isIOS) {
+                            HapticFeedback.mediumImpact();
+                          }
+                          widget.onPower();
+                        },
+                  mouseCursor: widget.disabled
+                      ? SystemMouseCursors.basic
+                      : SystemMouseCursors.click,
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: borderColor),
-                  boxShadow: shadow,
-                ),
-                child: Center(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (busy)
-                          SizedBox(
-                            width: 17,
-                            height: 17,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: fgColor,
+                  child: AnimatedContainer(
+                    duration: OrbitMotion.durationOf(
+                      context,
+                      OrbitMotion.normal,
+                    ),
+                    curve: OrbitMotion.out,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: bgColor,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: borderColor),
+                      boxShadow: shadow,
+                    ),
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            AnimatedSwitcher(
+                              duration: OrbitMotion.durationOf(
+                                context,
+                                OrbitMotion.fast,
+                              ),
+                              switchInCurve: OrbitMotion.out,
+                              transitionBuilder: (child, anim) =>
+                                  ScaleTransition(
+                                    scale: Tween<double>(
+                                      begin: 0.78,
+                                      end: 1.0,
+                                    ).animate(anim),
+                                    child: FadeTransition(
+                                      opacity: anim,
+                                      child: child,
+                                    ),
+                                  ),
+                              child: busy
+                                  ? SizedBox(
+                                      key: const ValueKey('busy'),
+                                      width: 17,
+                                      height: 17,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: fgColor,
+                                      ),
+                                    )
+                                  : Icon(
+                                      LucideIcons.power,
+                                      key: ValueKey(phase),
+                                      size: 18,
+                                      color: fgColor,
+                                    ),
                             ),
-                          )
-                        else
-                          Icon(
-                            LucideIcons.power,
-                            size: 18,
-                            color: fgColor,
-                          ),
-                        const SizedBox(height: 1.5),
-                        Text(
-                          _shortPowerLabel(),
-                          maxLines: 1,
-                          softWrap: false,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.2,
-                            color: fgColor,
-                          ),
+                            const SizedBox(height: 1.5),
+                            AnimatedSwitcher(
+                              duration: OrbitMotion.durationOf(
+                                context,
+                                OrbitMotion.fast,
+                              ),
+                              child: Text(
+                                widget.shortLabel,
+                                key: ValueKey(widget.shortLabel),
+                                maxLines: 1,
+                                softWrap: false,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.2,
+                                  color: fgColor,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.orbit;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: t.surfaceChrome,
-        border: Border(top: BorderSide(color: t.border)),
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: SafeArea(
-          top: false,
-          child: SizedBox(
-            height:
-                60 +
-                (MediaQuery.textScalerOf(context).scale(10.5) - 10.5).clamp(
-                      0,
-                      60,
-                    ) *
-                    1.6,
-            child: Row(
-              children: [
-                _buildNavItem(
-                  context,
-                  page: NavPage.overview,
-                  label: '概览',
-                  icon: LucideIcons.layoutGrid,
-                ),
-                _buildNavItem(
-                  context,
-                  page: NavPage.nodes,
-                  label: '节点',
-                  icon: LucideIcons.network,
-                ),
-                _buildCenterPowerButton(context),
-                _buildNavItem(
-                  context,
-                  page: NavPage.profiles,
-                  label: '配置',
-                  icon: LucideIcons.fileText,
-                ),
-                _buildNavItem(
-                  context,
-                  page: NavPage.settings,
-                  label: '设置',
-                  icon: LucideIcons.slidersHorizontal,
-                ),
-              ],
             ),
           ),
         ),
