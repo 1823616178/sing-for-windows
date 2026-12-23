@@ -1184,19 +1184,19 @@ mod tests {
         );
         #[cfg(target_os = "windows")]
         assert_eq!(manifest_for(m.version, "386").unwrap().arch, "386");
-        #[cfg(target_os = "linux")]
-        assert_eq!(
-            manifest_for(m.version, "386").unwrap_err().code,
-            ErrorCode::CoreArchMismatch
-        );
         assert_eq!(manifest_for(m.version, "amd64").unwrap().arch, "amd64");
         assert_eq!(
             manifest_for(m.version, "i386").unwrap_err().code,
             ErrorCode::CoreArchMismatch
         );
         assert_eq!(
-            manifest_for("0.0.1", "386").unwrap_err().code,
+            manifest_for("0.0.1", "amd64").unwrap_err().code,
             ErrorCode::CoreVersionMismatch
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            manifest_for(m.version, "386").unwrap_err().code,
+            ErrorCode::CoreArchMismatch
         );
 
         let sample = format!(
