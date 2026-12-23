@@ -7,7 +7,7 @@
 面向 **无头 Linux 服务器（SSH / tmux）** 与 **WSL2 终端环境**，提供纯 Rust 单二进制终端客户端 `chengliu-tui`：
 
 - 复用现有 Rust 核心层（`contract`、`domain`、`core_dist`、`app`）与 SBM 门户协议，不引入 Flutter、Electron 或桌面图形依赖。
-- 默认采用 **免 root 的本地代理模式（LocalProxy）**，同时支持按需启用 **Linux TUN 模式**（兼容 `sudo` 与 `CAP_NET_ADMIN` 能力位，不强依赖桌面密钥环、托盘、浏览器或 `nftables`/`iptables`）。
+- Linux 交互式 TUI 启动**要求 `root` 权限**（`sudo chengliu-tui`），首次运行默认采用 **Linux TUN 模式**（不再依赖 `setcap` 或桌面密钥环、托盘、浏览器、`nftables`/`iptables`），同时支持按需切回 **本地代理模式（LocalProxy）**；`doctor` / `core` / `import` / `status` 等辅助 CLI 子命令仍支持非 root 巡检。
 - 与既有 Windows 桌面客户端（`chengliu.exe` + `chengliu-helper.exe` + MSI/Setup/Portable）完全隔离，零破坏现有 Windows 构建、测试与发版流程。
 
 ## 实测目标环境基线

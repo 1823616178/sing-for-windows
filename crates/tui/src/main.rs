@@ -7,10 +7,8 @@ use crate::app::{BgMessage, TuiApp};
 use crate::cli::{Cli, Commands, CoreCommand, ModeArg};
 use chengliu_app::{AppConfig, AppService, KernelRuntime};
 use chengliu_contract::ProxyMode;
-use chengliu_core_dist::{current_manifest, version_install_dir};
-use chengliu_linux_runtime::net_probe::{
-    binary_has_cap_net_admin, check_tcp_loopback_port_available, is_path_on_nosuid_mount,
-};
+use chengliu_core_dist::current_manifest;
+use chengliu_linux_runtime::net_probe::check_tcp_loopback_port_available;
 use chengliu_linux_runtime::{InstanceLock, LinuxEnvironmentReport};
 use chengliu_storage::ProfileStore;
 use clap::Parser;
@@ -46,7 +44,16 @@ fn build_runtime(store: ProfileStore) -> Arc<dyn KernelRuntime> {
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if cli.command.is_none() && !LinuxEnvironmentReport::probe().is_root {
+        return Err(
+            "请使用 root 权限运行澄流 Linux 终端客户端（例如：sudo chengliu-tui）"
+                .into(),
+        );
+    }
+
     let data_root = cli.data_dir.unwrap_or_else(ProfileStore::default_root);
+    let has_saved_prefs = data_root.join("preferences.json").is_file();
     let store = ProfileStore::new(data_root.clone()).map_err(|e| e.user_message)?;
 
     match cli.command {
@@ -187,13 +194,16 @@ async fn run(cli: Cli) -> Result<(), String> {
         .map_err(|e| e.user_message)?;
     let _ = svc.inspect_recovery().await;
 
-    if cli.mode.is_some() || cli.port.is_some() {
+    if cli.mode.is_some() || cli.port.is_some() || !has_saved_prefs {
         let mut prefs = svc.get_snapshot().preferences;
         if let Some(m) = cli.mode {
             prefs.proxy_mode = match m {
                 ModeArg::Local => ProxyMode::LocalProxy,
                 ModeArg::Tun => ProxyMode::Tun,
             };
+        } else if !has_saved_prefs {
+            // Linux TUI runs as root and defaults to TUN on first launch.
+            prefs.proxy_mode = ProxyMode::Tun;
         }
         if let Some(p) = cli.port {
             prefs.local_proxy_port = p;
@@ -207,8 +217,6 @@ async fn run(cli: Cli) -> Result<(), String> {
 fn run_doctor(store: &ProfileStore) {
     let report = LinuxEnvironmentReport::probe();
     let manifest = current_manifest();
-    let core_dir = version_install_dir(&store.cores_dir(), manifest);
-    let core_exe = core_dir.join(manifest.binary_name);
     let bundled_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("bundled")));
@@ -217,7 +225,6 @@ fn run_doctor(store: &ProfileStore) {
         &store.cores_dir(),
         bundled_dir.as_deref(),
     );
-    let bin_cap = binary_has_cap_net_admin(&core_exe);
     let prefs = store.load_preferences();
     let port_free = check_tcp_loopback_port_available(prefs.local_proxy_port);
 
@@ -259,25 +266,14 @@ fn run_doctor(store: &ProfileStore) {
         if port_free { "可用" } else { "已被占用" }
     );
     println!(
-        "TUN 权限    : /dev/net/tun={} · root={} · CapEff(NET_ADMIN)={} · 内核setcap={}",
+        "TUN 权限    : /dev/net/tun={} · root={}",
         if report.tun_device_exists { "存在" } else { "缺失" },
-        report.is_root,
-        report.has_cap_net_admin,
-        bin_cap
+        report.is_root
     );
-    if report.can_start_tun(bin_cap) {
+    if report.can_start_tun() {
         println!("TUN 就绪    : 可直接启动 Linux TUN 模式");
     } else if report.tun_device_exists {
-        if is_path_on_nosuid_mount(&core_exe) {
-            println!(
-                "TUN 提示    : 当前数据目录位于 nosuid 挂载点（内核会忽略 setcap），请使用默认 ~/.local/share/chengliu 目录或 `sudo chengliu-tui --mode tun`"
-            );
-        } else {
-            println!(
-                "TUN 提示    : 免 root 启动 TUN 可执行: sudo setcap cap_net_admin,cap_net_bind_service+ep \"{}\"",
-                core_exe.display()
-            );
-        }
+        println!("TUN 提示    : 启动 TUI 与 TUN 需要 root 权限，请使用 `sudo chengliu-tui`");
     }
     println!("DNS 解析器  : {}", report.dns_summary);
     println!(

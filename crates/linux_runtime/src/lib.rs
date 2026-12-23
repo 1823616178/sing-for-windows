@@ -8,7 +8,7 @@ pub use recovery::InstanceLock;
 #[cfg(target_os = "linux")]
 mod runtime_impl {
     use crate::net_probe::{
-        binary_has_cap_net_admin, check_tcp_loopback_port_available, is_tun_interface_up,
+        check_tcp_loopback_port_available, is_tun_interface_up,
         pick_non_conflicting_tun_name, tun_interface_exists, tun_interface_has_ip,
         tun_route_is_active, LinuxEnvironmentReport,
     };
@@ -90,12 +90,7 @@ mod runtime_impl {
             LinuxEnvironmentReport::probe()
         }
 
-        fn core_exe_path(&self) -> PathBuf {
-            let manifest = current_manifest();
-            version_install_dir(&self.store.cores_dir(), manifest).join(manifest.binary_name)
-        }
-
-        fn build_tun_permission_error(&self, exe_path: &Path, report: &LinuxEnvironmentReport) -> AppError {
+        fn build_tun_permission_error(&self, report: &LinuxEnvironmentReport) -> AppError {
             if !report.tun_device_exists {
                 return AppError::new(
                     ErrorCode::ElevationFailed,
@@ -103,13 +98,10 @@ mod runtime_impl {
                     "当前 Linux 环境未找到 /dev/net/tun 设备，无法开启 TUN 模式，请改用本地代理（LocalProxy）模式",
                 );
             }
-            let exe = exe_path.display();
             AppError::new(
                 ErrorCode::ElevationFailed,
                 ErrorStage::Privilege,
-                format!(
-                    "开启 Linux TUN 需要 root 或 CAP_NET_ADMIN 权限。请使用 `sudo chengliu-tui` 启动，或对受控内核授权：`sudo setcap cap_net_admin,cap_net_bind_service+ep \"{exe}\"`，也可直接切换本地代理（LocalProxy）模式"
-                ),
+                "开启 Linux TUN 需要 root 权限，请使用 `sudo chengliu-tui` 启动（也可切换本地代理 LocalProxy 模式）",
             )
             .retryable(true)
         }
@@ -257,9 +249,8 @@ mod runtime_impl {
             }
 
             let tun_iface = if args.proxy_mode == ProxyMode::Tun && !args.test_no_tun {
-                let bin_cap = binary_has_cap_net_admin(&exe_path);
-                if !env_report.can_start_tun(bin_cap) {
-                    return Err(self.build_tun_permission_error(&exe_path, &env_report));
+                if !env_report.can_start_tun() {
+                    return Err(self.build_tun_permission_error(&env_report));
                 }
                 Some(pick_non_conflicting_tun_name(
                     None,
@@ -862,8 +853,7 @@ mod runtime_impl {
 
         fn platform_capabilities(&self) -> PlatformCapabilities {
             let report = LinuxEnvironmentReport::probe();
-            let bin_cap = binary_has_cap_net_admin(&self.core_exe_path());
-            PlatformCapabilities::linux_tui(report.can_start_tun(bin_cap))
+            PlatformCapabilities::linux_tui(report.can_start_tun())
         }
 
         async fn list_local_apps(&self) -> Result<Vec<WindowsAppEntry>, AppError> {

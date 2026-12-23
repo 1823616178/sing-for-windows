@@ -225,29 +225,23 @@ cat > "${STAGE_DIR}/README.txt" <<EOF
 澄流 (Chengliu) Linux / WSL2 终端客户端 v${VERSION} (${ARCH})
 ==========================================================
 
-1. 环境自检（推荐首次运行）：
+1. 环境自检（推荐首次运行，可免 root 执行）：
    ./chengliu-tui doctor
 
-2. 进入全屏交互式 TUI（默认免 root 本地代理模式）：
-   ./chengliu-tui
+2. 进入全屏交互式 TUI（Linux TUI 默认 TUN 模式，需要 root 权限）：
+   sudo ./chengliu-tui
 
 3. 非交互命令：
-   ./chengliu-tui core inspect
-   ./chengliu-tui core install
-   ./chengliu-tui import --file /path/to/config.json --activate
-   ./chengliu-tui status
+   sudo ./chengliu-tui core inspect
+   sudo ./chengliu-tui core install
+   sudo ./chengliu-tui import --file /path/to/config.json --activate
+   sudo ./chengliu-tui status
 
-4. Shell 代理环境变量（LocalProxy 模式默认端口 3067）：
+4. 如需切换本地代理（LocalProxy）模式：
+   sudo ./chengliu-tui --mode local --port 3067
    export http_proxy=http://127.0.0.1:3067
    export https_proxy=http://127.0.0.1:3067
    export all_proxy=socks5h://127.0.0.1:3067
-
-5. 启用 Linux TUN 模式（两种方式任选其一）：
-   方式 A（推荐，TUI 免 root）：
-     先运行 ./chengliu-tui core install，再对受控内核授予最小网络能力：
-     sudo setcap cap_net_admin,cap_net_bind_service+ep ~/.local/share/chengliu/cores/sing-box-*/sing-box
-   方式 B：
-     sudo ./chengliu-tui --mode tun
 EOF
 
 mkdir -p "${OUTPUT_DIR}"

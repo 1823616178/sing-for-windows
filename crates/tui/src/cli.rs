@@ -18,7 +18,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub data_dir: Option<PathBuf>,
 
-    /// 启动时切换代理接入模式（local 或 tun）
+    /// 启动时切换代理接入模式（首次运行默认 tun；可选 local）
     #[arg(long, value_enum)]
     pub mode: Option<ModeArg>,
 

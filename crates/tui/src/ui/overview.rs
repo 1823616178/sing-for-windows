@@ -121,7 +121,7 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
     );
 
     let mode_label = match app.effective_proxy_mode() {
-        ProxyMode::LocalProxy => "本地代理 (LocalProxy · 免 root)",
+        ProxyMode::LocalProxy => "本地代理 (LocalProxy)",
         ProxyMode::Tun => "全局网卡 (Linux TUN)",
     };
     let routing_label = app.effective_routing_mode().as_clash_mode();

@@ -20,7 +20,7 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
         (
             "代理接入模式",
             match prefs.proxy_mode {
-                ProxyMode::LocalProxy => "本地代理 (LocalProxy · 免 root)".into(),
+                ProxyMode::LocalProxy => "本地代理 (LocalProxy)".into(),
                 ProxyMode::Tun => "全局网卡 (Linux TUN)".into(),
             },
         ),
@@ -98,10 +98,10 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
 
     let env = &app.env_report;
     let tun_status = if app.snapshot.capabilities.supports_tun {
-        Span::styled("可用 (root 或 CAP_NET_ADMIN)", Style::default().fg(EMERALD))
+        Span::styled("可用 (root)", Style::default().fg(EMERALD))
     } else if env.tun_device_exists {
         Span::styled(
-            "需提权（sudo 启动或对 sing-box 执行 setcap）",
+            "需要 root 权限（请使用 sudo chengliu-tui 启动）",
             Style::default().fg(AMBER),
         )
     } else {

@@ -2,6 +2,7 @@ use ipnet::IpNet;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, TcpListener};
+#[cfg(target_os = "linux")]
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::process::Command;
@@ -28,10 +29,8 @@ pub struct LinuxEnvironmentReport {
 }
 
 impl LinuxEnvironmentReport {
-    pub fn can_start_tun(&self, binary_has_cap: bool) -> bool {
-        self.tun_device_exists
-            && self.tun_device_accessible
-            && (self.is_root || self.has_cap_net_admin || binary_has_cap)
+    pub fn can_start_tun(&self) -> bool {
+        self.tun_device_exists && self.tun_device_accessible && self.is_root
     }
 
     pub fn probe() -> Self {
@@ -346,56 +345,6 @@ pub fn tun_route_is_active(_iface: &str) -> bool {
     false
 }
 
-pub fn is_path_on_nosuid_mount(path: &Path) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        let mut cur = Some(path);
-        let probe = loop {
-            match cur {
-                Some(p) if p.exists() => break p,
-                Some(p) => cur = p.parent(),
-                None => return false,
-            }
-        };
-        let Ok(c_path) = CString::new(probe.as_os_str().as_bytes()) else {
-            return false;
-        };
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
-        rc == 0 && (stat.f_flag & libc::ST_NOSUID) != 0
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = path;
-        false
-    }
-}
-
-pub fn binary_has_cap_net_admin(bin_path: &Path) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        if is_path_on_nosuid_mount(bin_path) {
-            return false;
-        }
-        for cmd_name in ["getcap", "/usr/sbin/getcap", "/sbin/getcap"] {
-            if let Ok(out) = Command::new(cmd_name).arg(bin_path).output() {
-                if out.status.success() {
-                    let stdout = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-                    return stdout.contains("cap_net_admin");
-                }
-            }
-        }
-        false
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = bin_path;
-        false
-    }
-}
-
 #[cfg(target_os = "linux")]
 fn command_exists(candidates: &[&str]) -> bool {
     for c in candidates {
@@ -632,5 +581,32 @@ mod tests {
           {"dst":"1.0.0.0/8","dev":"chengliu-tun","protocol":"boot"}
         ]"#;
         assert!(parse_tun_route_is_active(split_routes, "chengliu-tun"));
+    }
+
+    #[test]
+    fn tun_requires_root_and_accessible_tun_device() {
+        let mut report = LinuxEnvironmentReport {
+            os_pretty_name: "Ubuntu".into(),
+            kernel_release: "7.0.0".into(),
+            is_wsl: false,
+            wsl_distro: None,
+            is_root: false,
+            has_cap_net_admin: true,
+            tun_device_exists: true,
+            tun_device_accessible: true,
+            has_ipv6_default_route: false,
+            host_route_excludes: Vec::new(),
+            existing_interfaces: Vec::new(),
+            dns_summary: "systemd-resolved".into(),
+            has_nft: true,
+            has_iptables: true,
+        };
+        assert!(!report.can_start_tun());
+
+        report.is_root = true;
+        assert!(report.can_start_tun());
+
+        report.tun_device_accessible = false;
+        assert!(!report.can_start_tun());
     }
 }
