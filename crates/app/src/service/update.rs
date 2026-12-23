@@ -1228,6 +1228,13 @@ mod tests {
                 browser_download_url: Some("https://github.com/1823616178/sing-for-windows/releases/download/v0.3.0/Chengliu-0.3.0-x64.msi".into()),
             },
             ReleaseAssetPayload {
+                name: "Chengliu-0.3.0-x86.msi".into(),
+                path: None,
+                size: 1800,
+                digest: None,
+                browser_download_url: Some("https://github.com/1823616178/sing-for-windows/releases/download/v0.3.0/Chengliu-0.3.0-x86.msi".into()),
+            },
+            ReleaseAssetPayload {
                 name: "SHA256SUMS.txt".into(),
                 path: None,
                 size: 128,
@@ -1240,7 +1247,7 @@ mod tests {
         if cfg!(target_arch = "aarch64") {
             assert_eq!(selected.name, "Chengliu-0.3.0-arm64.msi");
         } else if cfg!(target_arch = "x86") {
-            assert!(selected.name.ends_with(".msi") && !selected.name.contains("x64"));
+            assert_eq!(selected.name, "Chengliu-0.3.0-x86.msi");
         } else {
             assert_eq!(selected.name, "Chengliu-0.3.0-x64.msi");
             assert_eq!(
