@@ -99,7 +99,12 @@ pub fn render(frame: &mut Frame, app: &TuiApp) {
     render_footer(frame, app, chunks[footer_idx]);
 
     if let Some(modal) = &app.modal {
-        render_modal(frame, modal, area);
+        // Always leave the action/result line and the keyboard hints visible.
+        let modal_area = Rect {
+            height: area.height.saturating_sub(3),
+            ..area
+        };
+        render_modal(frame, modal, modal_area, app);
     }
 }
 
@@ -169,7 +174,10 @@ fn render_banner(frame: &mut Frame, app: &TuiApp, area: Rect) {
         return;
     };
     let p = Paragraph::new(Line::from(vec![
-        Span::styled(prefix, Style::default().fg(color).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            prefix,
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
         Span::styled(text, Style::default().fg(TEXT)),
     ]));
     frame.render_widget(p, area);
@@ -177,21 +185,16 @@ fn render_banner(frame: &mut Frame, app: &TuiApp, area: Rect) {
 
 fn render_footer(frame: &mut Frame, app: &TuiApp, area: Rect) {
     let hint = match app.tab {
-        Tab::Overview => {
-            " [c/Enter]连接/断开  [m]切换模式  [r]分流  [s]同步  [?]帮助  [q]后台分离  [Q]断开停止 "
-        }
-        Tab::Nodes => {
-            " [j/k]移动  [Enter]切换节点  [/]搜索  [f]协议  [p]单测  [P]全测  [b]优选  [q]分离  [Q]停止 "
-        }
-        Tab::Profiles => {
-            " [i]文件  [u]URL  [l]登录SBM  [Enter/a]启用  [y]同步  [A]公告  [b]回退  [d]删除  [q]分离 "
-        }
-        Tab::Logs => {
-            " [j/k]滚动  [g]顶部  [f]级别  [Space]暂停  [d]诊断  [e]导出  [C]清空  [q]分离  [Q]停止 "
-        }
-        Tab::Settings => {
-            " [j/k]选择  [Enter/Space]修改/执行  [X]清空规则  [K]核心  [U]更新  [q]分离  [Q]停止 "
-        }
+        Tab::Overview => "[c]连接/断开 [m]模式 [r]分流 [s]同步 [?]帮助",
+        Tab::Nodes => "[/]搜索 [p/P]测速 [b]优选 [t]排序 [n]下个",
+        Tab::Profiles => "[i/u]导入 [l]登录 [y]同步 [a]启用 [d]删除",
+        Tab::Logs => "[/]搜索 [f]级别 [空格]暂停 [d]诊断 [e]导出",
+        Tab::Settings => "[↑↓]选择 [Enter]修改 [K/O]内核 [U]更新",
+    };
+    let hint = if area.width < 72 {
+        "[q]分离 [Q]断开停止 [?]帮助".into()
+    } else {
+        format!("{hint}  [q]分离 [Q]断开停止")
     };
     let footer = Paragraph::new(Line::from(Span::styled(hint, Style::default().fg(MUTED))))
         .block(
@@ -222,8 +225,12 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
         .split(popup_v[1])[1]
 }
 
-fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect) {
-    let popup = centered_rect(76, 68, area);
+fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect, app: &TuiApp) {
+    let popup = if area.width < 96 || area.height < 30 {
+        centered_rect(95, 84, area)
+    } else {
+        centered_rect(80, 76, area)
+    };
     frame.render_widget(Clear, popup);
 
     let block = |title: &str| {
@@ -237,29 +244,71 @@ fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect) {
     };
 
     match modal {
+        ModalState::Confirm { prompt, .. } => {
+            frame.render_widget(
+                Paragraph::new(format!("{prompt}\n\n[y]确认    [n/Esc]取消"))
+                    .block(block("确认操作"))
+                    .wrap(Wrap { trim: false }),
+                popup,
+            );
+        }
+        ModalState::OfflineCore(path) => {
+            frame.render_widget(Paragraph::new(format!("请输入官方 sing-box .tar.gz 归档路径\n\n▶ {path}\n\n[Enter]校验安装   [Esc]取消"))
+                .block(block("离线内核安装")).wrap(Wrap {trim:false}),popup);
+        }
+        ModalState::Devices {
+            items, selected, ..
+        } => {
+            let mut lines = vec![Line::from("[↑↓]选择   [d]撤销其他设备   [Esc]返回")];
+            if items.is_empty() {
+                lines.push(Line::from("暂无设备记录"));
+            }
+            for (idx, d) in items.iter().enumerate().skip(selected.saturating_sub(3)) {
+                let seen = chrono::DateTime::from_timestamp(d.last, 0)
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "{} {} {}  {}",
+                        if *selected == idx { "▶" } else { " " },
+                        d.name,
+                        if d.current { "(当前)" } else { "" },
+                        seen
+                    ),
+                    Style::default().fg(if *selected == idx { GOLD } else { TEXT }),
+                )));
+            }
+            frame.render_widget(Paragraph::new(lines).block(block("SBM 设备管理")), popup);
+        }
         ModalState::Help => {
-            let lines = vec![
-                Line::from("全局快捷键："),
-                Line::from("  1–5 / Tab / Shift+Tab : 切换页面（概览 / 节点 / 配置 / 日志 / 设置）"),
-                Line::from("  ?                     : 显示或关闭本帮助"),
-                Line::from("  q / Ctrl+C            : 仅退出界面，保持后台服务与连接继续运行"),
-                Line::from("  Q (Shift+Q)           : 安全断开连接并停止后台守护服务"),
-                Line::from(""),
-                Line::from("常用操作："),
-                Line::from("  概览页 : c/Enter 连接或断开 · m 切换 LocalProxy/TUN · r 热切 rule/global/direct"),
-                Line::from("  节点页 : / 搜索 · f 协议过滤 · p 单测 · P 全量测速 · b 测速并自动优选"),
-                Line::from("  配置页 : i 导入 JSON · u 导入 URL · l 登录 SBM · y 同步 · a 启用 · b 回退"),
-                Line::from("  日志页 : Space 暂停 · f 过滤级别 · d 切换启动诊断 · e 导出脱敏日志"),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "提示：按 Esc 或 Enter 关闭窗口",
-                    Style::default().fg(MUTED),
-                )),
-            ];
-            let p = Paragraph::new(lines)
-                .block(block("澄流 TUI 快捷键帮助"))
-                .wrap(Wrap { trim: false });
-            frame.render_widget(p, popup);
+            let help = [
+                "1–5 / Tab / Shift+Tab   切换页面     ? 或 Esc 关闭帮助",
+                "q / Ctrl+C 分离界面并保留连接     Q 断开并停止后台",
+                "",
+                "概览   c 连接或断开   x 取消启动   s 同步   R 核查恢复",
+                "       m 切换接入方式   r 本地代理分流   K 在线安装内核",
+                "节点   / 搜索   f 协议   t 延迟排序   Enter 选中   n 下个",
+                "       p 单测   P 全测   b 测速优选   Esc 清除搜索或取消测速",
+                "配置   i 文件   u 订阅   a 启用   y 刷新   b 回退   d 删除",
+                "       l 登录   L 退出   A 公告   M 标已读   D 设备管理",
+                "预览   F2 授权 HTTP 规则   F3 仅保存   Enter 检查 / 提交",
+                "日志   / 搜索   f 级别   空格 暂停/追踪   g 顶部   d 诊断",
+                "       j/k 滚动   e 导出   C 清空   Esc 清除搜索",
+                "设置   K 在线安装   O 离线安装   U 检查更新",
+                "规则   Enter 新增   ←/→ 选择   e 编辑   d 删除   X 清空",
+            ]
+            .join("\n");
+            render_text(
+                frame,
+                popup,
+                block("快捷键 · ↑↓ 滚动"),
+                &help,
+                app.modal_scroll,
+            );
         }
         ModalState::ImportFile { path, name, focus } => {
             let f0 = if *focus == 0 { GOLD } else { TEXT };
@@ -350,7 +399,10 @@ fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect) {
                     Style::default().fg(if *focus == 0 { GOLD } else { TEXT }),
                 )),
                 Line::from(Span::styled(
-                    format!("{} 用户名  : {username}", if *focus == 1 { "▶" } else { " " }),
+                    format!(
+                        "{} 用户名  : {username}",
+                        if *focus == 1 { "▶" } else { " " }
+                    ),
                     Style::default().fg(if *focus == 1 { GOLD } else { TEXT }),
                 )),
                 Line::from(Span::styled(
@@ -380,7 +432,7 @@ fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect) {
         } => {
             let mut lines = vec![
                 Line::from(format!(
-                    "中心节点正在下发配置：已生效 {applied}/{enabled}（原因：{reason}）"
+                    "每 10 秒自动复查 · 生效 {applied}/{enabled}（{reason}）"
                 )),
                 Line::from(""),
             ];
@@ -440,7 +492,7 @@ fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect) {
             if !sum.blocking_issues.is_empty() {
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled(
-                    "阻断项（不可启用，仅可按 s 保存查看）：",
+                    "阻断项（不可启用，仅可按 F3 保存查看）：",
                     Style::default().fg(CRIMSON),
                 )));
                 for issue in sum.blocking_issues.iter().take(4) {
@@ -451,12 +503,38 @@ fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect) {
                 }
             }
             lines.push(Line::from(""));
+            if preview.summary.has_http_rules && stage_result.is_none() {
+                let hosts = preview
+                    .summary
+                    .rule_sources
+                    .iter()
+                    .filter(|r| r.is_http)
+                    .filter_map(|r| r.host.as_deref())
+                    .collect::<Vec<_>>();
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "[F2] 允许明文 HTTP 规则 [{}] · {}",
+                        if app.http_rules_confirmed { "x" } else { " " },
+                        hosts.join(", ")
+                    ),
+                    Style::default().fg(AMBER),
+                )));
+            }
             if *staging {
                 lines.push(Line::from(Span::styled(
                     "⟳ 正在下载规则快照并运行 sing-box check，请稍候…",
                     Style::default().fg(AMBER),
                 )));
             } else if let Some(staged) = stage_result {
+                for diff in staged.diff_summary.iter().take(3) {
+                    lines.push(Line::from(format!("变更 · {diff}")));
+                }
+                if !staged.changed_rules.is_empty() {
+                    lines.push(Line::from(format!(
+                        "变更规则 · {}",
+                        staged.changed_rules.join(", ")
+                    )));
+                }
                 lines.push(Line::from(Span::styled(
                     format!(
                         "✓ 规则已暂存 ({}/{}) · {}",
@@ -470,7 +548,7 @@ fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect) {
                 )));
             } else {
                 lines.push(Line::from(Span::styled(
-                    "[Enter]确认下载规则并检查  [s]仅保存  [Esc]放弃",
+                    "[Enter]确认下载规则并检查  [F3]仅保存  [Esc]放弃",
                     Style::default().fg(GOLD),
                 )));
             }
@@ -518,7 +596,11 @@ fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect) {
                     format!(
                         "{} 策略 (Space 切换): {}",
                         if *focus == 1 { "▶" } else { " " },
-                        if *target_proxy { "走代理 (Proxy)" } else { "直连 (Direct)" }
+                        if *target_proxy {
+                            "走代理 (Proxy)"
+                        } else {
+                            "直连 (Direct)"
+                        }
                     ),
                     Style::default().fg(if *focus == 1 { GOLD } else { TEXT }),
                 )),
@@ -550,14 +632,21 @@ fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect) {
                 Line::from("新增进程分流规则（Linux 进程名如 curl，或绝对路径如 /usr/bin/curl）："),
                 Line::from(""),
                 Line::from(Span::styled(
-                    format!("{} 进程名/路径: {value}", if *focus == 0 { "▶" } else { " " }),
+                    format!(
+                        "{} 进程名/路径: {value}",
+                        if *focus == 0 { "▶" } else { " " }
+                    ),
                     Style::default().fg(if *focus == 0 { GOLD } else { TEXT }),
                 )),
                 Line::from(Span::styled(
                     format!(
                         "{} 匹配方式 (Space): {}",
                         if *focus == 1 { "▶" } else { " " },
-                        if *is_path { "绝对路径" } else { "进程名" }
+                        if *is_path {
+                            "绝对路径"
+                        } else {
+                            "进程名"
+                        }
                     ),
                     Style::default().fg(if *focus == 1 { GOLD } else { TEXT }),
                 )),
@@ -603,20 +692,38 @@ fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect) {
             );
         }
         ModalState::Message { title, body } => {
-            let mut lines: Vec<Line> = body.lines().map(|l| Line::from(l.to_string())).collect();
-            lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled(
-                "[Enter / Esc] 关闭",
-                Style::default().fg(MUTED),
-            )));
-            frame.render_widget(
-                Paragraph::new(lines)
-                    .block(block(title))
-                    .wrap(Wrap { trim: false }),
+            render_text(
+                frame,
                 popup,
+                block(&format!("{title} · ↑↓ 滚动 · Esc 关闭")),
+                body,
+                app.modal_scroll,
             );
         }
     }
+}
+
+fn render_text(frame: &mut Frame, popup: Rect, block: Block<'_>, body: &str, scroll: u16) {
+    let inner = block.inner(popup);
+    let width = usize::from(inner.width.max(1));
+    let height: usize = body
+        .lines()
+        .map(|l| {
+            unicode_width::UnicodeWidthStr::width(l)
+                .max(1)
+                .div_ceil(width)
+        })
+        .sum();
+    let end = height
+        .saturating_sub(inner.height as usize)
+        .min(u16::MAX as usize) as u16;
+    frame.render_widget(
+        Paragraph::new(body)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll.min(end), 0))
+            .block(block),
+        popup,
+    );
 }
 
 #[cfg(test)]
@@ -633,8 +740,12 @@ mod tests {
     fn make_test_app() -> (TuiApp, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let store = ProfileStore::new(dir.path().to_path_buf()).unwrap();
-        let svc = AppService::new(store, Arc::new(FakeKernelRuntime::new()), AppConfig::default())
-            .unwrap();
+        let svc = AppService::new(
+            store,
+            Arc::new(FakeKernelRuntime::new()),
+            AppConfig::default(),
+        )
+        .unwrap();
         let (tx, _rx) = mpsc::unbounded_channel::<BgMessage>();
         let report = LinuxEnvironmentReport {
             os_pretty_name: "Ubuntu 26.04.1 LTS".into(),
@@ -672,6 +783,16 @@ mod tests {
             for tab in Tab::ALL {
                 app.tab = tab;
                 terminal.draw(|f| render(f, &app)).unwrap();
+                let row = |y| -> String {
+                    (0..w)
+                        .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                        .collect()
+                };
+                let footer = row(h - 1);
+                assert!(
+                    footer.contains("[q]") && footer.contains("[Q]"),
+                    "{tab:?} {footer}"
+                );
             }
             let buf = terminal.backend().buffer();
             let top_rows: String = (0..3)
@@ -693,7 +814,13 @@ mod tests {
                 "All 5 tabs must be visible at {w}x{h}, got:\n{top_rows}"
             );
             app.modal = Some(ModalState::Help);
+            app.set_toast("retry-message");
             terminal.draw(|f| render(f, &app)).unwrap();
+            let result: String = (0..w)
+                .map(|x| terminal.backend().buffer()[(x, h - 3)].symbol())
+                .collect();
+            assert!(result.contains("retry-message"), "{result}");
+            app.toast = None;
             app.modal = None;
         }
     }

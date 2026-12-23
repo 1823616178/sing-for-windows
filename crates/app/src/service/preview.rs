@@ -50,13 +50,33 @@ impl AppService {
         )
     }
 
+    fn check_subscription_consent(&self, raw_url: &str, allow_http: bool) -> Result<(), AppError> {
+        if self.cfg.require_http_consent && !allow_http {
+            let url = chengliu_domain::validate_url_syntax(
+                raw_url,
+                ErrorStage::Import,
+                None,
+                self.cfg.allow_loopback_urls_for_tests,
+            )?;
+            if url.is_http {
+                return Err(AppError::new(
+                    ErrorCode::ValidationFailed,
+                    ErrorStage::Import,
+                    "明文 HTTP 订阅可能被读取或篡改，请改用 HTTPS 或明确允许 HTTP（--allow-http）",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Preview importing a remote URL (enforces SSRF/redirect/HTML guards).
     pub async fn preview_import_url(
         &self,
         raw_url: String,
-        _allow_http: bool,
+        allow_http: bool,
         suggested_name: Option<String>,
     ) -> Result<ImportPreview, AppError> {
+        self.check_subscription_consent(&raw_url, allow_http)?;
         let redacted = redact_url_for_display(&raw_url);
         let raw_bytes = fetch_safe_bytes(
             &raw_url,
@@ -92,7 +112,7 @@ impl AppService {
     pub async fn refresh_profile_preview(
         &self,
         profile_id: String,
-        _allow_http: bool,
+        allow_http: bool,
     ) -> Result<ImportPreview, AppError> {
         let (name, kind, revision) = {
             let inner = self.inner.lock().unwrap();
@@ -137,6 +157,7 @@ impl AppService {
                 "这份配置没有保存订阅地址，无法在线更新",
             )
         })?;
+        self.check_subscription_consent(&raw_url, allow_http)?;
         let redacted = redact_url_for_display(&raw_url);
         let raw_bytes = fetch_safe_bytes(
             &raw_url,
@@ -188,7 +209,9 @@ impl AppService {
         let now = Utc::now().timestamp_millis();
 
         let mut risks = Vec::new();
-        if analyzed.tun_interface_name.is_some() {
+        if cfg!(target_os = "linux") && analyzed.tun_interface_name.is_some() {
+            risks.push("启用 TUN 将修改当前网络空间的路由，请确认管理网段已排除".to_owned());
+        } else if analyzed.tun_interface_name.is_some() {
             risks.push(
                 "如选择「全局网卡（TUN）」模式，连接时需要点击系统的管理员授权确认；使用「本地代理」模式则无需管理员权限"
                     .to_string(),

@@ -33,6 +33,8 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Default)]
 pub struct AppConfig {
     pub allow_loopback_urls_for_tests: bool,
+    /// Terminal clients offer explicit consent for HTTP subscriptions and rules.
+    pub require_http_consent: bool,
     pub test_no_tun: bool,
     pub assume_core_ready_for_tests: bool,
     pub bundled_core_dir: Option<PathBuf>,
@@ -127,6 +129,7 @@ struct AppInner {
     elapsed_secs: u64,
     download_bps: Option<u64>,
     upload_bps: Option<u64>,
+    traffic_totals: chengliu_contract::TrafficTotals,
     traffic_history: VecDeque<TrafficPoint>,
     logs: VecDeque<LogEntry>,
     startup_diagnostics: VecDeque<LogEntry>,
@@ -200,6 +203,7 @@ impl AppInner {
         self.download_bps = None;
         self.upload_bps = None;
         self.traffic_history.clear();
+        self.traffic_totals = Default::default();
     }
 }
 
@@ -221,6 +225,23 @@ impl AppService {
         runtime: Arc<dyn KernelRuntime>,
         cfg: AppConfig,
     ) -> Result<Arc<Self>, AppError> {
+        Self::open(store, runtime, cfg, false)
+    }
+
+    /// Does not provision a core, invalidate portal sessions or run recovery.
+    pub fn offline_snapshot(
+        store: ProfileStore,
+        runtime: Arc<dyn KernelRuntime>,
+    ) -> Result<AppSnapshot, AppError> {
+        Ok(Self::open(store, runtime, AppConfig::default(), true)?.get_snapshot())
+    }
+
+    fn open(
+        store: ProfileStore,
+        runtime: Arc<dyn KernelRuntime>,
+        cfg: AppConfig,
+        inspecting: bool,
+    ) -> Result<Arc<Self>, AppError> {
         let mut index = store.load_index()?;
         // Older builds could append the same revision twice after rollback.
         // The last record corresponds to the last write of the encrypted blob.
@@ -235,7 +256,7 @@ impl AppService {
                 summaries.insert(rec.id.clone(), summary);
             }
         }
-        let portal_profile_id = portal::restore_login(&store, &index, &summaries)?;
+        let portal_profile_id = portal::restore_login(&store, &index, &summaries, !inspecting)?;
         let preferences = store.load_preferences();
         let manifest = current_manifest();
         let bundled_dir = cfg
@@ -245,7 +266,7 @@ impl AppService {
         let mut core =
             inspect_core_with_bundled(manifest, &store.cores_dir(), bundled_dir.as_deref());
         let mut bundled_provision_outcome: Option<Result<(), ErrorCode>> = None;
-        if !core.verified && !cfg.assume_core_ready_for_tests {
+        if !inspecting && !core.verified && !cfg.assume_core_ready_for_tests {
             if let Some(zip_path) = bundled_dir
                 .as_deref()
                 .and_then(|dir| find_bundled_core_zip(manifest, dir))
@@ -313,6 +334,7 @@ impl AppService {
             elapsed_secs: 0,
             download_bps: None,
             upload_bps: None,
+            traffic_totals: Default::default(),
             traffic_history: VecDeque::with_capacity(MAX_TRAFFIC_POINTS),
             logs: startup_diagnostics.clone(),
             startup_diagnostics,
@@ -340,6 +362,9 @@ impl AppService {
             portal_quota: Default::default(),
             startup_failures: Mutex::new(failures),
         });
+        if inspecting {
+            return Ok(svc);
+        }
         svc.push_log(LogLevel::Info, "澄流已启动，本地配置与状态已加载");
         match bundled_provision_outcome {
             Some(Ok(())) => svc.push_log(

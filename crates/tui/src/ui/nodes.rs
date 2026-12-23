@@ -32,7 +32,14 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
             },
             Style::default().fg(TEXT),
         ),
-        Span::styled("   │  [f]协议: ", Style::default().fg(MUTED)),
+        Span::styled(
+            if app.sort_delay {
+                " │ [t]延迟优先 [f]"
+            } else {
+                " │ [f]协议 "
+            },
+            Style::default().fg(MUTED),
+        ),
         Span::styled(app.protocol_filter.label(), Style::default().fg(GOLD)),
         Span::styled("   │  ", Style::default().fg(MUTED)),
         Span::styled(
@@ -66,8 +73,12 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
         return;
     }
 
+    let visible = (rows[1].height as usize).saturating_sub(3).max(1);
+    let first = (app.node_selected + 1).saturating_sub(visible);
     let table_rows: Vec<Row> = nodes
         .iter()
+        .skip(first)
+        .take(visible)
         .map(|node| {
             let status_mark = if node.is_active {
                 Span::styled("●", Style::default().fg(EMERALD))
@@ -140,6 +151,7 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
     )
     .highlight_symbol("▶ ");
 
-    let mut state = TableState::default().with_selected(Some(app.node_selected));
+    let mut state =
+        TableState::default().with_selected(Some(app.node_selected.saturating_sub(first)));
     frame.render_stateful_widget(table, rows[1], &mut state);
 }

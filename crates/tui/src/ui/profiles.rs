@@ -100,26 +100,30 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
             Style::default().fg(EMERALD).add_modifier(Modifier::BOLD),
         )));
         if let Some(ov) = &app.portal_overview {
-            let user = ov
-                .pointer("/account/display_name")
-                .or_else(|| ov.pointer("/account/user_name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("—");
-            let group = ov
-                .pointer("/account/group_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("—");
-            let pct = ov
-                .pointer("/account/usage_percent")
-                .and_then(|v| v.as_f64())
-                .map(|p| format!("{p:.1}%"))
-                .unwrap_or_else(|| "不限".into());
-            lines.push(Line::from(format!("账号: {user}  ·  用户组: {group}")));
-            lines.push(Line::from(format!("本期流量使用: {pct}")));
-            if let Some(reason) = ov
-                .pointer("/account/config_blocked_reason")
-                .and_then(|v| v.as_str())
-            {
+            let account = &ov.account;
+            let user = if account.display_name.trim().is_empty() {
+                &account.user_name
+            } else {
+                &account.display_name
+            };
+            let group = if account.groups.is_empty() {
+                "—".into()
+            } else {
+                account.groups.join("、")
+            };
+            lines.push(Line::from(format!("账号 {user} · 用户组 {group}")));
+            lines.push(Line::from(format!("本期流量 {}", account.usage())));
+            let expiry = account
+                .expires_ts
+                .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+                .map(|dt| {
+                    dt.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d")
+                        .to_string()
+                })
+                .unwrap_or_else(|| "未设置".into());
+            lines.push(Line::from(format!("到期 {expiry}")));
+            if let Some(reason) = &account.config_blocked_reason {
                 lines.push(Line::from(Span::styled(
                     format!("⚠ 限制原因: {reason}"),
                     Style::default().fg(CRIMSON),
@@ -152,7 +156,7 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
             )));
         }
         lines.push(Line::from(Span::styled(
-            "[y]同步配置  [A]查看公告  [L]退出登录",
+            "[y]同步 [D]设备 [M]已读 [L]退出",
             Style::default().fg(GOLD),
         )));
     } else {

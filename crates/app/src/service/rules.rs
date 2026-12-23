@@ -7,7 +7,7 @@ impl AppService {
         &self,
         preview_id: String,
         consent_raw_sha256: String,
-        _consent_http_rules: bool,
+        consent_http_rules: bool,
     ) -> Result<StageResult, AppError> {
         let preview = {
             let inner = self.inner.lock().unwrap();
@@ -33,6 +33,13 @@ impl AppService {
                     first.message.clone(),
                 )
                 .with_field(first.field_path.clone()));
+            }
+            if self.cfg.require_http_consent && p.analyzed.has_http_rules() && !consent_http_rules {
+                return Err(AppError::new(
+                    ErrorCode::ValidationFailed,
+                    ErrorStage::RuleStage,
+                    "规则包含明文 HTTP 来源，请先确认风险或指定 --allow-http",
+                ));
             }
             (
                 p.source_kind,

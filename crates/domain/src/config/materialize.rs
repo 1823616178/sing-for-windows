@@ -386,32 +386,9 @@ pub fn materialize_runtime_config(
                                             Value::String("gvisor".to_string()),
                                         );
                                     }
-                                    if cfg!(windows) {
-                                        for &linux_key in LINUX_ONLY_TUN_FIELDS {
-                                            if obj.remove(linux_key).is_some() {
-                                                stripped_fields
-                                                    .push(format!("inbounds[{i}].{linux_key}"));
-                                            }
-                                        }
-                                    } else {
-                                        // On Linux (including WSL2 without nftables/iptables), strip
-                                        // Android-only fields and auto_redirect hooks that require nftables.
-                                        for &unsupported_key in &[
-                                            "auto_redirect",
-                                            "auto_redirect_input_mark",
-                                            "auto_redirect_output_mark",
-                                            "auto_redirect_reset_mark",
-                                            "auto_redirect_nfqueue",
-                                            "auto_redirect_iproute2_fallback_rule_index",
-                                            "include_android_user",
-                                            "include_package",
-                                            "exclude_package",
-                                            "platform",
-                                        ] {
-                                            if obj.remove(unsupported_key).is_some() {
-                                                stripped_fields
-                                                    .push(format!("inbounds[{i}].{unsupported_key}"));
-                                            }
+                                    for &key in UNSUPPORTED_TUN_FIELDS {
+                                        if obj.remove(key).is_some() {
+                                            stripped_fields.push(format!("inbounds[{i}].{key}"));
                                         }
                                     }
                                     if let Some(ref iface) = plan.tun_interface_override {

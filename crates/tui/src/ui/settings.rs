@@ -20,8 +20,8 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
         (
             "代理接入模式",
             match prefs.proxy_mode {
-                ProxyMode::LocalProxy => "本地代理 (LocalProxy)".into(),
-                ProxyMode::Tun => "全局网卡 (Linux TUN)".into(),
+                ProxyMode::LocalProxy => "本地代理".into(),
+                ProxyMode::Tun => "Linux TUN".into(),
             },
         ),
         (
@@ -32,35 +32,25 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
             "本地代理端口",
             format!("127.0.0.1:{}", prefs.local_proxy_port),
         ),
+        ("离线内核安装", "[O] 选择归档".into()),
         (
-            "绕过局域网地址",
-            if prefs.bypass_local_addresses {
-                "开启".into()
-            } else {
-                "关闭".into()
-            },
-        ),
-        (
-            "自定义 IP 规则 (Enter 添加 / X 清空)",
+            "自定义 IP 规则",
             format!("{} 条", prefs.ip_routing.rules.len()),
         ),
         (
-            "自定义进程规则 (Enter 添加 / X 清空)",
+            "自定义进程规则",
             format!("{} 条", prefs.app_routing.rules.len()),
         ),
         (
-            "代理核心 sing-box (Enter/K 安装校验)",
+            "在线安装内核 [K]",
             if app.snapshot.core.verified {
-                format!(
-                    "v{} ({}) 已就绪",
-                    app.snapshot.core.target_version, app.snapshot.core.target_arch
-                )
+                format!("v{} 就绪", app.snapshot.core.target_version)
             } else {
                 format!("v{} 未安装", app.snapshot.core.target_version)
             },
         ),
         (
-            "应用更新检查 (Enter/U 检查)",
+            "检查更新 [U]",
             app.snapshot
                 .app_update
                 .message
@@ -74,24 +64,27 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
         .map(|(k, v)| Row::new(vec![Cell::from(*k), Cell::from(v.clone())]))
         .collect();
 
-    let table = Table::new(rows, [Constraint::Percentage(56), Constraint::Percentage(44)])
-        .header(
-            Row::new(["设置项", "当前值"])
-                .style(Style::default().fg(GOLD).add_modifier(Modifier::BOLD)),
-        )
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(MUTED))
-                .title(" 参数与内核管理 "),
-        )
-        .row_highlight_style(
-            Style::default()
-                .bg(ratatui::style::Color::Rgb(36, 42, 40))
-                .fg(GOLD)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("▶ ");
+    let table = Table::new(
+        rows,
+        [Constraint::Percentage(56), Constraint::Percentage(44)],
+    )
+    .header(
+        Row::new(["设置项", "当前值"])
+            .style(Style::default().fg(GOLD).add_modifier(Modifier::BOLD)),
+    )
+    .block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(MUTED))
+            .title(" 参数与内核管理 "),
+    )
+    .row_highlight_style(
+        Style::default()
+            .bg(ratatui::style::Color::Rgb(36, 42, 40))
+            .fg(GOLD)
+            .add_modifier(Modifier::BOLD),
+    )
+    .highlight_symbol("▶ ");
 
     let mut state = TableState::default().with_selected(Some(app.settings_selected));
     frame.render_stateful_widget(table, cols[0], &mut state);
@@ -108,7 +101,7 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
         Span::styled("缺少 /dev/net/tun", Style::default().fg(AMBER))
     };
 
-    let env_lines = vec![
+    let mut env_lines = vec![
         Line::from(format!("系统: {}", env.os_pretty_name)),
         Line::from(format!("内核: {}", env.kernel_release)),
         Line::from(format!(
@@ -138,40 +131,51 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
                 env.host_route_excludes.join(", ")
             }
         )),
-        Line::from(""),
-        Line::from(Span::styled(
-            "自定义 IP 规则预览：",
-            Style::default().fg(GOLD),
-        )),
-        Line::from(if prefs.ip_routing.rules.is_empty() {
-            "  （空）".to_string()
-        } else {
+    ];
+    let selected = app.settings_selected;
+    if matches!(selected, 4 | 5) {
+        let values: Vec<_> = if selected == 4 {
             prefs
                 .ip_routing
                 .rules
                 .iter()
-                .take(4)
-                .map(|r| format!("{} -> {:?}", r.cidr, r.target))
-                .collect::<Vec<_>>()
-                .join("; ")
-        }),
-        Line::from(Span::styled(
-            "自定义进程规则预览：",
-            Style::default().fg(GOLD),
-        )),
-        Line::from(if prefs.app_routing.rules.is_empty() {
-            "  （空）".to_string()
+                .map(|r| format!("{} → {:?}", r.cidr, r.target))
+                .collect()
         } else {
             prefs
                 .app_routing
                 .rules
                 .iter()
-                .take(4)
-                .map(|r| format!("{} -> {:?}", r.value, r.target))
-                .collect::<Vec<_>>()
-                .join("; ")
-        }),
-    ];
+                .map(|r| format!("{} → {:?}", r.value, r.target))
+                .collect()
+        };
+        env_lines = vec![
+            Line::from("Enter 新增 · ←/→ 选择规则"),
+            Line::from("e 编辑 · d 删除 · X 清空"),
+            Line::from("保存后需重连生效"),
+            Line::from(""),
+        ];
+        if values.is_empty() {
+            env_lines.push(Line::from("尚无自定义规则"));
+        }
+        let start = app.rule_cursor.saturating_sub(2);
+        for (idx, text) in values.iter().enumerate().skip(start) {
+            let current = idx == app.rule_cursor;
+            env_lines.push(Line::from(Span::styled(
+                format!("{} {}. {text}", if current { "▶" } else { " " }, idx + 1),
+                Style::default().fg(if current { GOLD } else { TEXT }),
+            )));
+        }
+    } else {
+        env_lines.push(Line::from("TUN 自动排除上方宿主网段"));
+        if app
+            .snapshot
+            .active_local_proxy_port
+            .is_some_and(|p| p != prefs.local_proxy_port)
+        {
+            env_lines.push(Line::from("端口变更待重连生效"));
+        }
+    }
 
     frame.render_widget(
         Paragraph::new(env_lines)
@@ -180,7 +184,11 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
                 Block::default()
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(MUTED))
-                    .title(" 运行环境探测 "),
+                    .title(if matches!(selected, 4 | 5) {
+                        " 分流规则 "
+                    } else {
+                        " 运行环境探测 "
+                    }),
             )
             .wrap(Wrap { trim: false }),
         cols[1],

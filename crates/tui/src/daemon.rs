@@ -15,7 +15,9 @@ mod unix_impl {
     use serde::Serialize;
     use serde_json::{json, Value};
     use std::fs;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{
+        DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+    };
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -56,10 +58,7 @@ mod unix_impl {
     }
 
     fn param<T: DeserializeOwned>(params: &Value, key: &str) -> Result<T, AppError> {
-        let val = params
-            .get(key)
-            .cloned()
-            .ok_or_else(|| bad_param(key))?;
+        let val = params.get(key).cloned().ok_or_else(|| bad_param(key))?;
         serde_json::from_value(val).map_err(|_| bad_param(key))
     }
 
@@ -116,17 +115,98 @@ mod unix_impl {
     }
 
     fn ensure_private_parent(socket_path: &Path) -> Result<(), String> {
-        let Some(parent) = socket_path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-            return Ok(());
-        };
-        if parent.exists() {
-            reject_symlinks_or_reparse_points(parent).map_err(|e| e.user_message)?;
-        } else {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("无法创建控制 Socket 目录 {}：{e}", parent.display()))?;
+        let parent = socket_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        reject_symlinks_or_reparse_points(parent).map_err(|e| e.user_message)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|e| format!("无法创建控制 Socket 目录 {}：{e}", parent.display()))?;
+        let meta = fs::metadata(parent).map_err(|e| e.to_string())?;
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return Err("控制 Socket 请使用当前用户拥有且其他用户不可写的专用目录".into());
         }
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
         Ok(())
+    }
+
+    async fn remove_stale_socket(path: &Path) -> Result<(), String> {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        };
+        if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::geteuid() } {
+            return Err(format!(
+                "拒绝覆盖已有文件或其他用户的 Socket：{}",
+                path.display()
+            ));
+        }
+        match tokio::time::timeout(Duration::from_secs(2), UnixStream::connect(path)).await {
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                remove_owned_socket(path, &meta).map_err(|e| e.to_string())
+            }
+            _ => Err(format!(
+                "控制 Socket 正在使用或不可访问：{}",
+                path.display()
+            )),
+        }
+    }
+
+    fn remove_owned_socket(path: &Path, owned: &fs::Metadata) -> std::io::Result<()> {
+        let current = fs::symlink_metadata(path)?;
+        if current.file_type().is_socket()
+            && current.dev() == owned.dev()
+            && current.ino() == owned.ino()
+        {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::os::unix::{fs::symlink, net::UnixListener as StdListener};
+
+        #[tokio::test]
+        async fn preserves_existing_files_directories_and_live_sockets() {
+            let dir = tempfile::tempdir().unwrap();
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+            let file = dir.path().join("saved");
+            fs::write(&file, b"keep").unwrap();
+            ensure_private_parent(&file).unwrap();
+            assert_eq!(fs::metadata(dir.path()).unwrap().mode() & 0o777, 0o755);
+            assert!(remove_stale_socket(&file).await.is_err());
+            let alias = dir.path().join("alias");
+            symlink(&file, &alias).unwrap();
+            assert!(remove_stale_socket(&alias).await.is_err());
+            assert_eq!(fs::read(&file).unwrap(), b"keep");
+            let path = dir.path().join("control.sock");
+            let live = StdListener::bind(&path).unwrap();
+            assert!(remove_stale_socket(&path).await.is_err());
+            let owned = fs::metadata(&path).unwrap();
+            drop(live);
+            // Concurrent environment probes can briefly inherit the listener until exec.
+            // Verify the fixture has actually stopped accepting before testing cleanup.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    match UnixStream::connect(&path).await {
+                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => break,
+                        Err(e) => panic!("unexpected socket state: {e}"),
+                        Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                    }
+                }
+            })
+            .await
+            .expect("listener is still active");
+            remove_stale_socket(&path).await.unwrap();
+            fs::write(&path, b"replacement").unwrap();
+            remove_owned_socket(&path, &owned).unwrap();
+            assert_eq!(fs::read(path).unwrap(), b"replacement");
+        }
     }
 
     #[derive(Clone)]
@@ -165,6 +245,12 @@ mod unix_impl {
         }
 
         pub async fn connect(socket_path: PathBuf) -> Result<Self, AppError> {
+            tokio::time::timeout(Duration::from_secs(5), Self::subscribe(socket_path))
+                .await
+                .map_err(|_| internal_err("后台服务订阅超时"))?
+        }
+
+        async fn subscribe(socket_path: PathBuf) -> Result<Self, AppError> {
             let stream = UnixStream::connect(&socket_path).await.map_err(|e| {
                 AppError::new(
                     ErrorCode::ControlApiLost,
@@ -172,6 +258,9 @@ mod unix_impl {
                     format!("无法连接澄流后台服务（{}）：{e}", socket_path.display()),
                 )
             })?;
+            if !verify_peer_authorized(&stream) {
+                return Err(internal_err("后台服务身份不匹配"));
+            }
             let (read_half, mut write_half) = stream.into_split();
             write_json_line(&mut write_half, &RpcRequest::Subscribe)
                 .await
@@ -272,6 +361,24 @@ mod unix_impl {
         method: &str,
         params: Value,
     ) -> Result<T, AppError> {
+        let secs = match method {
+            "ping" => 2,
+            "prepare_core_online" | "prepare_core_offline" | "stage_rules" => 600,
+            _ => 60,
+        };
+        tokio::time::timeout(
+            Duration::from_secs(secs),
+            call_inner(socket_path, method, params),
+        )
+        .await
+        .map_err(|_| internal_err(format!("后台请求超时：{method}")))?
+    }
+
+    async fn call_inner<T: DeserializeOwned>(
+        socket_path: &Path,
+        method: &str,
+        params: Value,
+    ) -> Result<T, AppError> {
         let stream = UnixStream::connect(socket_path).await.map_err(|e| {
             AppError::new(
                 ErrorCode::ControlApiLost,
@@ -279,6 +386,9 @@ mod unix_impl {
                 format!("无法连接澄流后台服务（{}）：{e}", socket_path.display()),
             )
         })?;
+        if !verify_peer_authorized(&stream) {
+            return Err(internal_err("后台服务身份不匹配"));
+        }
         let (read_half, mut write_half) = stream.into_split();
         write_json_line(
             &mut write_half,
@@ -302,8 +412,8 @@ mod unix_impl {
                 "后台服务提前关闭了连接",
             ));
         }
-        let resp: RpcResponse<T> = serde_json::from_str(line.trim())
-            .map_err(|_| internal_err("后台服务响应格式无效"))?;
+        let resp: RpcResponse<T> =
+            serde_json::from_str(line.trim()).map_err(|_| internal_err("后台服务响应格式无效"))?;
         if resp.ok {
             resp.data
                 .ok_or_else(|| internal_err("后台服务未返回预期数据"))
@@ -338,6 +448,8 @@ mod unix_impl {
             return Ok(client);
         }
 
+        reject_symlinks_or_reparse_points(data_root).map_err(|e| e.user_message)?;
+        InstanceLock::ensure_idle(data_root).map_err(|e| e.user_message)?;
         fs::create_dir_all(data_root)
             .map_err(|e| format!("无法创建数据目录 {}：{e}", data_root.display()))?;
         let _ = fs::set_permissions(data_root, fs::Permissions::from_mode(0o700));
@@ -353,8 +465,7 @@ mod unix_impl {
             .try_clone()
             .map_err(|e| format!("无法复制后台日志句柄：{e}"))?;
 
-        let exe = std::env::current_exe()
-            .map_err(|e| format!("无法获取当前程序路径：{e}"))?;
+        let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径：{e}"))?;
         let mut cmd = Command::new(exe);
         cmd.arg("--data-dir")
             .arg(data_root)
@@ -392,7 +503,12 @@ mod unix_impl {
             if let Ok(Some(status)) = child.try_wait() {
                 let tail = fs::read_to_string(&log_path)
                     .ok()
-                    .and_then(|s| s.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_string))
+                    .and_then(|s| {
+                        s.lines()
+                            .rev()
+                            .find(|l| !l.trim().is_empty())
+                            .map(str::to_string)
+                    })
                     .unwrap_or_else(|| format!("退出码 {status}"));
                 return Err(format!("后台守护服务启动失败：{tail}"));
             }
@@ -438,20 +554,13 @@ mod unix_impl {
         _lock: InstanceLock,
     ) -> Result<(), String> {
         ensure_private_parent(&socket_path)?;
-        if socket_path.exists() {
-            reject_symlinks_or_reparse_points(&socket_path).map_err(|e| e.user_message)?;
-            if DaemonClient::ping(&socket_path).await.is_ok() {
-                return Err(format!(
-                    "检测到澄流后台服务已在运行（{}），无需重复启动",
-                    socket_path.display()
-                ));
-            }
-            let _ = fs::remove_file(&socket_path);
-        }
+        remove_stale_socket(&socket_path).await?;
 
         let listener = UnixListener::bind(&socket_path)
             .map_err(|e| format!("无法绑定控制 Socket {}：{e}", socket_path.display()))?;
-        let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600));
+        let owned_socket = fs::symlink_metadata(&socket_path).map_err(|e| e.to_string())?;
+        fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
 
         let env_report = LinuxEnvironmentReport::probe();
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -536,7 +645,7 @@ mod unix_impl {
         let _ = svc.disconnect(None).await;
         svc.cleanup_unused_portal_logins().await;
         drop(listener);
-        let _ = fs::remove_file(&socket_path);
+        let _ = remove_owned_socket(&socket_path, &owned_socket);
         eprintln!("chengliu-tui daemon stopped cleanly");
         Ok(())
     }
@@ -552,7 +661,12 @@ mod unix_impl {
         let (read_half, mut write_half) = stream.into_split();
         let mut reader = BufReader::new(read_half);
         let mut line = String::new();
-        let n = read_bounded_line(&mut reader, &mut line).await?;
+        let n = tokio::time::timeout(
+            Duration::from_secs(10),
+            read_bounded_line(&mut reader, &mut line),
+        )
+        .await
+        .map_err(|_| std::io::ErrorKind::TimedOut)??;
         if n == 0 {
             return Ok(());
         }
@@ -579,8 +693,13 @@ mod unix_impl {
                     error: None,
                 };
                 write_json_line(&mut write_half, &header).await?;
+                let mut eof = [0; 1];
                 loop {
-                    match rx.recv().await {
+                    let next = tokio::select! {
+                        _ = reader.read(&mut eof) => break,
+                        event = rx.recv() => event,
+                    };
+                    match next {
                         Ok(event) => {
                             if write_json_line(&mut write_half, &EventFrame { event })
                                 .await
@@ -609,7 +728,25 @@ mod unix_impl {
                 Ok(())
             }
             RpcRequest::Call { method, params } => {
-                let res = dispatch_rpc(&method, &params, &svc, &data_root, &socket_path, &shutdown_tx).await;
+                let request = dispatch_rpc(
+                    &method,
+                    &params,
+                    &svc,
+                    &data_root,
+                    &socket_path,
+                    &shutdown_tx,
+                );
+                // A cancelled probe drops its RPC socket. Stop waiting on its network
+                // tasks immediately, while mutations must always finish atomically.
+                let res = if method == "probe_nodes" {
+                    let mut eof = [0; 1];
+                    tokio::select! {
+                        _ = reader.read(&mut eof) => return Ok(()),
+                        result = request => result,
+                    }
+                } else {
+                    request.await
+                };
                 let resp = match res {
                     Ok(data) => RpcResponse {
                         ok: true,
@@ -635,7 +772,8 @@ mod unix_impl {
         socket_path: &Path,
         shutdown_tx: &watch::Sender<bool>,
     ) -> Result<Value, AppError> {
-        let to_val = |v: Result<Value, serde_json::Error>| v.map_err(|_| internal_err("响应序列化失败"));
+        let to_val =
+            |v: Result<Value, serde_json::Error>| v.map_err(|_| internal_err("响应序列化失败"));
         match method {
             "ping" => to_val(serde_json::to_value(DaemonInfo {
                 pid: std::process::id(),
@@ -655,7 +793,9 @@ mod unix_impl {
             "connect" => {
                 let profile_id: String = param(params, "profile_id")?;
                 let revision: u64 = param(params, "revision")?;
-                to_val(serde_json::to_value(svc.connect(profile_id, revision).await?))
+                to_val(serde_json::to_value(
+                    svc.connect(profile_id, revision).await?,
+                ))
             }
             "disconnect" => {
                 let reason: Option<String> = opt_param(params, "reason")?;
@@ -736,13 +876,16 @@ mod unix_impl {
             "save_preview_only" => {
                 let preview_id: String = param(params, "preview_id")?;
                 let name: String = param(params, "name")?;
-                to_val(serde_json::to_value(svc.save_preview_only(preview_id, name)?))
+                to_val(serde_json::to_value(
+                    svc.save_preview_only(preview_id, name)?,
+                ))
             }
             "activate_profile" => {
                 let profile_id: String = param(params, "profile_id")?;
-                let allow_http: bool = opt_param(params, "allow_http")?.unwrap_or(true);
+                let disconnect_if_connected = opt_param(params, "allow_http")?.unwrap_or(false);
                 to_val(serde_json::to_value(
-                    svc.activate_profile(profile_id, allow_http).await?,
+                    svc.activate_profile(profile_id, disconnect_if_connected)
+                        .await?,
                 ))
             }
             "rollback_profile" => {
@@ -793,7 +936,9 @@ mod unix_impl {
             }
             "portal_overview" => {
                 let profile_id: String = param(params, "profile_id")?;
-                to_val(serde_json::to_value(svc.portal_overview(&profile_id).await?))
+                to_val(serde_json::to_value(
+                    svc.portal_overview(&profile_id).await?,
+                ))
             }
             "portal_announcements" => {
                 let profile_id: String = param(params, "profile_id")?;
@@ -805,9 +950,25 @@ mod unix_impl {
                 let profile_id: String = param(params, "profile_id")?;
                 to_val(serde_json::to_value(svc.portal_logout(&profile_id).await?))
             }
-            "prepare_core_online" => {
-                to_val(serde_json::to_value(svc.prepare_core_online().await?))
+            "portal_devices" => {
+                let id: String = param(params, "profile_id")?;
+                to_val(serde_json::to_value(svc.portal_devices(&id).await?))
             }
+            "portal_revoke_device" => {
+                let id: String = param(params, "profile_id")?;
+                let device: String = param(params, "device")?;
+                to_val(serde_json::to_value(
+                    svc.portal_revoke_device(&id, &device).await?,
+                ))
+            }
+            "portal_mark_read" => {
+                let id: String = param(params, "profile_id")?;
+                to_val(serde_json::to_value(
+                    svc.portal_mark_announcements_read(&id, vec![], true)
+                        .await?,
+                ))
+            }
+            "prepare_core_online" => to_val(serde_json::to_value(svc.prepare_core_online().await?)),
             "prepare_core_offline" => {
                 let path: String = param(params, "path")?;
                 to_val(serde_json::to_value(svc.prepare_core_offline(path).await?))
@@ -827,5 +988,6 @@ mod unix_impl {
 
 #[cfg(unix)]
 pub use unix_impl::{
-    ensure_daemon_running, resolve_socket_path, run_daemon, try_connect_existing, DaemonClient,
+    ensure_daemon_running, raw_call, resolve_socket_path, run_daemon, try_connect_existing,
+    DaemonClient,
 };

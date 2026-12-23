@@ -10,8 +10,9 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Linux-only TUN fields stripped when generating the Windows runtime copy.
-const LINUX_ONLY_TUN_FIELDS: &[&str] = &[
+/// Preview and runtime generation must agree on which TUN fields are removed.
+#[cfg(windows)]
+const UNSUPPORTED_TUN_FIELDS: &[&str] = &[
     "iproute2_table_index",
     "iproute2_rule_index",
     "auto_redirect",
@@ -24,6 +25,21 @@ const LINUX_ONLY_TUN_FIELDS: &[&str] = &[
     "include_uid",
     "exclude_uid_range",
     "include_uid_range",
+    "include_android_user",
+    "include_package",
+    "exclude_package",
+    "platform",
+];
+
+// Keep Linux routing table and UID settings, skip Android fields and nftables hooks.
+#[cfg(not(windows))]
+const UNSUPPORTED_TUN_FIELDS: &[&str] = &[
+    "auto_redirect",
+    "auto_redirect_input_mark",
+    "auto_redirect_output_mark",
+    "auto_redirect_reset_mark",
+    "auto_redirect_nfqueue",
+    "auto_redirect_iproute2_fallback_rule_index",
     "include_android_user",
     "include_package",
     "exclude_package",
@@ -306,9 +322,9 @@ pub fn analyze_config_bytes_with_trusted_origin(
                     .get("strict_route")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                for &linux_key in LINUX_ONLY_TUN_FIELDS {
-                    if obj.contains_key(linux_key) {
-                        stripped_fields.push(format!("{fp}.{linux_key}"));
+                for &key in UNSUPPORTED_TUN_FIELDS {
+                    if obj.contains_key(key) {
+                        stripped_fields.push(format!("{fp}.{key}"));
                     }
                 }
                 if !strict_route {
@@ -927,7 +943,7 @@ pub fn analyze_config_bytes_with_trusted_origin(
 
     if !stripped_fields.is_empty() {
         warnings.push(format!(
-            "已为 Windows 自动清理 {} 个不适用的 Linux 网卡设置",
+            "生成 TUN 运行配置时将忽略 {} 个当前平台不支持的网卡设置",
             stripped_fields.len()
         ));
     }
@@ -1047,7 +1063,11 @@ mod tests {
             .rule_sources
             .iter()
             .all(|r| r.is_http && r.can_stage_equivalently));
-        assert_eq!(analyzed.stripped_fields.len(), 3);
+        if cfg!(windows) {
+            assert_eq!(analyzed.stripped_fields.len(), 3);
+        } else {
+            assert_eq!(analyzed.stripped_fields, ["inbounds[0].auto_redirect"]);
+        }
     }
 
     #[test]

@@ -1,4 +1,10 @@
+mod actions;
+#[cfg(test)]
+mod tests;
 use crate::client::ServiceClient;
+use crate::client::{Device, PortalOverview, SyncResult};
+pub use actions::Action;
+use chengliu_contract::ProfileSourceKind;
 use chengliu_contract::{
     AppError, AppEvent, AppMatchKind, AppRule, AppRuleTarget, AppSnapshot, ConnectionPhase,
     ImportPreview, IpRule, IpTarget, LocalProxyRoutingMode, LogLevel, NodeSummary, ProfileSummary,
@@ -97,6 +103,16 @@ impl ProtocolFilter {
 #[derive(Debug, Clone)]
 pub enum ModalState {
     Help,
+    Confirm {
+        prompt: String,
+        action: Action,
+    },
+    Devices {
+        profile: String,
+        items: Vec<Device>,
+        selected: usize,
+    },
+    OfflineCore(String),
     ImportFile {
         path: String,
         name: String,
@@ -168,16 +184,20 @@ pub enum BgMessage {
     RulesStaged {
         result: StageResult,
     },
-    ProfileCommitted(String),
+    StageFailed(String, AppError),
+    ProfileCommitted(Box<ProfileSummary>),
+    Devices(String, Vec<Device>),
+    RefreshAccount(String),
+    ProbeError(u64, AppError),
     ProbeBatchResult {
         generation: u64,
         entries: Vec<(String, Option<u32>, Option<String>)>,
         finished: bool,
         auto_best: bool,
     },
-    PortalOverview(serde_json::Value),
-    PortalAnnouncements(serde_json::Value),
-    PortalError(String),
+    PortalOverview(String, PortalOverview),
+    PortalAnnouncements(String, serde_json::Value),
+    PortalError(String, String),
     ExitPrepared(Option<String>),
     MessageModal {
         title: String,
@@ -201,11 +221,23 @@ pub struct TuiApp {
     pub probe_generation: u64,
     pub probe_summary: Option<String>,
     pub profile_selected: usize,
-    pub portal_overview: Option<serde_json::Value>,
+    pub portal_overview: Option<PortalOverview>,
     pub portal_announcements: Option<serde_json::Value>,
     pub portal_error: Option<String>,
     pub log_level_filter: Option<LogLevel>,
-    pub log_paused: bool,
+    pub frozen_logs: Option<Box<AppSnapshot>>,
+    pub log_query: String,
+    pub log_searching: bool,
+    pub sort_delay: bool,
+    pub rule_cursor: usize,
+    pub editing_rule: Option<usize>,
+    pub modal_scroll: u16,
+    pub http_rules_confirmed: bool,
+    pub next_poll: Option<Instant>,
+    probe_task: Option<tokio::task::JoinHandle<()>>,
+    probe_total: usize,
+    probe_done: usize,
+    probe_best: Option<(String, u32)>,
     pub log_scroll: usize,
     pub show_startup_diag: bool,
     pub settings_selected: usize,
@@ -248,7 +280,19 @@ impl TuiApp {
             portal_announcements: None,
             portal_error: None,
             log_level_filter: None,
-            log_paused: false,
+            frozen_logs: None,
+            log_query: String::new(),
+            log_searching: false,
+            sort_delay: false,
+            rule_cursor: 0,
+            editing_rule: None,
+            modal_scroll: 0,
+            http_rules_confirmed: false,
+            next_poll: None,
+            probe_task: None,
+            probe_total: 0,
+            probe_done: 0,
+            probe_best: None,
             log_scroll: 0,
             show_startup_diag: false,
             settings_selected: 0,
@@ -267,12 +311,26 @@ impl TuiApp {
         self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(5)));
     }
 
-    pub fn tick(&mut self) {
-        if let Some((_, expire)) = &self.toast {
-            if Instant::now() >= *expire {
-                self.toast = None;
+    pub fn tick(&mut self) -> bool {
+        let mut changed = false;
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|(_, expire)| Instant::now() >= *expire)
+        {
+            self.toast = None;
+            changed = true;
+        }
+        if self.next_poll.is_some_and(|at| Instant::now() >= at) {
+            self.next_poll = None;
+            if let Some(ModalState::PortalWaiting { waiting_id, .. }) = &self.modal {
+                let id = waiting_id.clone();
+                self.modal = None;
+                self.spawn_resume_portal_login(id, None);
+                changed = true;
             }
         }
+        changed
     }
 
     pub fn active_profile(&self) -> Option<&ProfileSummary> {
@@ -290,7 +348,7 @@ impl TuiApp {
             return Vec::new();
         };
         let q = self.node_search.trim().to_ascii_lowercase();
-        profile
+        let mut nodes: Vec<_> = profile
             .nodes
             .iter()
             .filter(|n| self.protocol_filter.matches(&n.protocol))
@@ -313,7 +371,17 @@ impl TuiApp {
                     || n.protocol.to_ascii_lowercase().contains(&q)
                     || country.to_ascii_lowercase().contains(&q)
             })
-            .collect()
+            .collect();
+        if self.sort_delay {
+            nodes.sort_by_key(|n| {
+                self.probe_delays
+                    .get(&n.tag)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(u32::MAX)
+            });
+        }
+        nodes
     }
 
     pub fn effective_proxy_mode(&self) -> ProxyMode {
@@ -354,11 +422,15 @@ impl TuiApp {
         match event {
             AppEvent::Snapshot { snapshot, .. } => {
                 let new_sid = snapshot.session_id.clone();
+                if self.snapshot.portal_profile_id != snapshot.portal_profile_id {
+                    self.portal_overview = None;
+                    self.portal_announcements = None;
+                    self.portal_error = None;
+                }
                 if new_sid != self.last_session_id {
                     self.probe_delays.clear();
                     self.probe_countries.clear();
-                    self.probing = false;
-                    self.probe_generation = self.probe_generation.wrapping_add(1);
+                    self.cancel_probe();
                     self.probe_summary = None;
                     self.last_session_id = new_sid;
                 }
@@ -366,6 +438,7 @@ impl TuiApp {
                 self.clamp_selections();
             }
             AppEvent::TrafficTick {
+                session_id,
                 observed_at_ms,
                 download_bps,
                 upload_bps,
@@ -373,6 +446,9 @@ impl TuiApp {
                 elapsed_secs,
                 ..
             } => {
+                if self.snapshot.session_id.as_deref() != Some(session_id.as_str()) {
+                    return;
+                }
                 self.snapshot.download_bps = Some(download_bps);
                 self.snapshot.upload_bps = Some(upload_bps);
                 self.snapshot.elapsed_secs = elapsed_secs;
@@ -383,16 +459,24 @@ impl TuiApp {
                         .last()
                         .is_none_or(|last| last.timestamp_ms < pt.timestamp_ms)
                     {
+                        self.snapshot.traffic_totals.add_sample(&pt);
                         self.snapshot.traffic_history.push(pt);
                     }
                 }
-                self.snapshot
+                let point = chengliu_contract::TrafficPoint {
+                    timestamp_ms: observed_at_ms,
+                    download_bps,
+                    upload_bps,
+                };
+                if self
+                    .snapshot
                     .traffic_history
-                    .push(chengliu_contract::TrafficPoint {
-                        timestamp_ms: observed_at_ms,
-                        download_bps,
-                        upload_bps,
-                    });
+                    .last()
+                    .is_none_or(|last| last.timestamp_ms < observed_at_ms)
+                {
+                    self.snapshot.traffic_totals.add_sample(&point);
+                    self.snapshot.traffic_history.push(point);
+                }
                 if self.snapshot.traffic_history.len() > chengliu_contract::MAX_TRAFFIC_POINTS {
                     let drop_n =
                         self.snapshot.traffic_history.len() - chengliu_contract::MAX_TRAFFIC_POINTS;
@@ -400,12 +484,10 @@ impl TuiApp {
                 }
             }
             AppEvent::LogAppended { entry, .. } => {
-                if !self.log_paused {
-                    self.snapshot.logs.insert(0, entry);
-                    self.snapshot
-                        .logs
-                        .truncate(chengliu_contract::MAX_LOG_ENTRIES);
-                }
+                self.snapshot.logs.insert(0, entry);
+                self.snapshot
+                    .logs
+                    .truncate(chengliu_contract::MAX_LOG_ENTRIES);
             }
             AppEvent::CoreProgress {
                 stage,
@@ -458,6 +540,8 @@ impl TuiApp {
             }
             BgMessage::PreviewReady { preview } => {
                 self.busy_message = None;
+                self.modal_scroll = 0;
+                self.http_rules_confirmed = false;
                 let profile_name = preview.suggested_name.clone();
                 self.modal = Some(ModalState::PreviewConfirm {
                     preview,
@@ -474,6 +558,7 @@ impl TuiApp {
                 servers,
             } => {
                 self.busy_message = None;
+                self.next_poll = Some(Instant::now() + Duration::from_secs(10));
                 self.modal = Some(ModalState::PortalWaiting {
                     waiting_id,
                     applied,
@@ -484,24 +569,61 @@ impl TuiApp {
                 });
             }
             BgMessage::RulesStaged { result } => {
-                self.busy_message = None;
                 if let Some(ModalState::PreviewConfirm {
+                    preview,
                     stage_result,
                     staging,
                     ..
                 }) = self.modal.as_mut()
                 {
-                    *staging = false;
-                    *stage_result = Some(result);
+                    if preview.preview_id == result.preview_id {
+                        self.busy_message = None;
+                        *staging = false;
+                        *stage_result = Some(result);
+                    }
                 }
             }
-            BgMessage::ProfileCommitted(name) => {
+            BgMessage::StageFailed(id, err) => {
+                if let Some(ModalState::PreviewConfirm {
+                    preview, staging, ..
+                }) = self.modal.as_mut()
+                {
+                    if preview.preview_id == id {
+                        *staging = false;
+                        self.busy_message = None;
+                        self.set_toast(format!("检查失败，可按 Enter 重试：{}", err.user_message));
+                    }
+                }
+            }
+            BgMessage::ProfileCommitted(sum) => {
                 self.busy_message = None;
                 self.modal = None;
                 self.snapshot = self.service.get_snapshot();
                 self.clamp_selections();
-                self.set_toast(format!("已保存并应用配置「{name}」"));
+                self.profile_selected = self
+                    .snapshot
+                    .profiles
+                    .iter()
+                    .position(|p| p.id == sum.id)
+                    .unwrap_or(0);
+                let msg = if !sum.check_passed {
+                    "已保存，需安装内核并重新检查"
+                } else if !sum.is_active {
+                    "已保存，尚未启用"
+                } else if self.snapshot.session_id.is_some() {
+                    "已保存，重连后应用"
+                } else {
+                    "已保存并启用"
+                };
+                self.set_toast(format!("{msg}「{}」", sum.name));
                 self.refresh_portal_background();
+            }
+            BgMessage::ProbeError(generation, e) => {
+                if generation == self.probe_generation {
+                    self.cancel_probe();
+                    self.probe_summary = Some("测速中止".into());
+                    self.set_toast(e.user_message);
+                }
             }
             BgMessage::ProbeBatchResult {
                 generation,
@@ -512,21 +634,34 @@ impl TuiApp {
                 if generation != self.probe_generation {
                     return;
                 }
+                self.probe_done += entries.len();
+                self.probe_summary =
+                    Some(format!("正在测速 {}/{}", self.probe_done, self.probe_total));
+                let selected = self
+                    .filtered_nodes()
+                    .get(self.node_selected)
+                    .map(|n| n.tag.clone());
                 for (tag, delay, country) in entries {
+                    if let Some(ms) = delay {
+                        if self.probe_best.as_ref().is_none_or(|(_, best)| ms < *best) {
+                            self.probe_best = Some((tag.clone(), ms));
+                        }
+                    }
                     self.probe_delays.insert(tag.clone(), delay);
                     if let Some(c) = country {
                         self.probe_countries.insert(tag, c);
                     }
                 }
+                if let Some(tag) = selected {
+                    self.node_selected = self
+                        .filtered_nodes()
+                        .iter()
+                        .position(|n| n.tag == tag)
+                        .unwrap_or(0);
+                }
                 if finished {
                     self.probing = false;
-                    let best = self
-                        .probe_delays
-                        .iter()
-                        .filter_map(|(tag, ms)| ms.map(|v| (tag, v)))
-                        .min_by_key(|(_, ms)| *ms)
-                        .map(|(tag, ms)| (tag.clone(), ms));
-                    if let Some((best_tag, best_ms)) = best {
+                    if let Some((best_tag, best_ms)) = self.probe_best.take() {
                         self.probe_summary = Some(format!("最低延迟：{best_tag} ({best_ms} ms)"));
                         if auto_best {
                             self.spawn_select_node(best_tag);
@@ -539,15 +674,36 @@ impl TuiApp {
                     }
                 }
             }
-            BgMessage::PortalOverview(val) => {
-                self.portal_overview = Some(val);
-                self.portal_error = None;
+            BgMessage::Devices(id, items) => {
+                if self.snapshot.portal_profile_id.as_ref() == Some(&id) {
+                    self.modal = Some(ModalState::Devices {
+                        profile: id,
+                        items,
+                        selected: 0,
+                    });
+                }
             }
-            BgMessage::PortalAnnouncements(val) => {
-                self.portal_announcements = Some(val);
+            BgMessage::RefreshAccount(msg) => {
+                self.busy_message = None;
+                self.set_toast(msg);
+                self.refresh_portal_background();
             }
-            BgMessage::PortalError(e) => {
-                self.portal_error = Some(e);
+            BgMessage::PortalOverview(id, val) => {
+                if self.snapshot.portal_profile_id.as_ref() == Some(&id) {
+                    self.portal_overview = Some(val);
+                    self.portal_error = None;
+                }
+            }
+            BgMessage::PortalAnnouncements(id, val) => {
+                if self.snapshot.portal_profile_id.as_ref() == Some(&id) {
+                    self.portal_announcements = Some(val);
+                }
+            }
+            BgMessage::PortalError(id, e) => {
+                if self.snapshot.portal_profile_id.as_ref() == Some(&id) {
+                    self.portal_error = Some(e);
+                    self.portal_overview = None;
+                }
             }
             BgMessage::ExitPrepared(reason) => {
                 self.busy_message = None;
@@ -560,6 +716,7 @@ impl TuiApp {
             }
             BgMessage::MessageModal { title, body } => {
                 self.busy_message = None;
+                self.modal_scroll = 0;
                 self.modal = Some(ModalState::Message { title, body });
             }
         }
@@ -596,7 +753,10 @@ impl TuiApp {
             self.should_quit = true;
             return;
         }
-        if !self.is_connected_or_degraded() && !self.is_busy_connecting() && !self.service.is_daemon() {
+        if !self.is_connected_or_degraded()
+            && !self.is_busy_connecting()
+            && !self.service.is_daemon()
+        {
             self.should_quit = true;
             return;
         }
@@ -609,7 +769,10 @@ impl TuiApp {
         let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
-            let snap = svc.fetch_snapshot().await.unwrap_or_else(|_| svc.get_snapshot());
+            let snap = svc
+                .fetch_snapshot()
+                .await
+                .unwrap_or_else(|_| svc.get_snapshot());
             if let Some(op) = snap.operation_id {
                 let _ = svc.cancel_operation(op).await;
             }
@@ -617,7 +780,10 @@ impl TuiApp {
             let _ = svc.cleanup_unused_portal_logins().await;
             match res {
                 Ok(after) if after.recovery_items.is_empty() && !after.cleanup_required => {
-                    let _ = svc.daemon_shutdown().await;
+                    if let Err(e) = svc.daemon_shutdown().await {
+                        let _ = tx.send(BgMessage::ExitPrepared(Some(e.user_message)));
+                        return;
+                    }
                     let _ = tx.send(BgMessage::ExitPrepared(None));
                 }
                 Ok(after) => {
@@ -660,6 +826,18 @@ impl TuiApp {
             return;
         }
 
+        if self.tab == Tab::Logs && self.log_searching {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter => self.log_searching = false,
+                KeyCode::Backspace => {
+                    self.log_query.pop();
+                }
+                KeyCode::Char(c) => self.log_query.push(c),
+                _ => {}
+            }
+            self.log_scroll = 0;
+            return;
+        }
         if self.tab == Tab::Nodes && self.node_searching {
             match key.code {
                 KeyCode::Esc | KeyCode::Enter => {
@@ -686,6 +864,7 @@ impl TuiApp {
                 self.begin_stop_and_exit();
             }
             KeyCode::Char('?') => {
+                self.modal_scroll = 0;
                 self.modal = Some(ModalState::Help);
             }
             KeyCode::Char('1') => self.tab = Tab::Overview,
@@ -758,14 +937,33 @@ impl TuiApp {
                 self.node_searching = true;
             }
             KeyCode::Esc => {
-                if !self.node_search.is_empty() {
+                if self.probing {
+                    self.cancel_probe();
+                    self.probe_summary = Some("已取消测速".into());
+                    self.set_toast("已取消测速");
+                } else if !self.node_search.is_empty() {
                     self.node_search.clear();
                     self.clamp_selections();
-                } else if self.probing {
-                    self.probing = false;
-                    self.probe_generation = self.probe_generation.wrapping_add(1);
-                    self.set_toast("已取消测速");
                 }
+            }
+            KeyCode::Char('t') => {
+                self.sort_delay = !self.sort_delay;
+                self.node_selected = 0;
+                self.set_toast(if self.sort_delay {
+                    "已按延迟排序"
+                } else {
+                    "已恢复原排序"
+                });
+            }
+            KeyCode::Char('n') if len > 0 => {
+                let nodes = self.filtered_nodes();
+                let next = nodes
+                    .iter()
+                    .position(|n| n.is_active || n.is_selected)
+                    .map_or(0, |i| (i + 1) % len);
+                let tag = nodes[next].tag.clone();
+                self.node_selected = next;
+                self.spawn_select_node(tag);
             }
             KeyCode::Char('f') => {
                 self.protocol_filter = self.protocol_filter.next();
@@ -839,8 +1037,19 @@ impl TuiApp {
             }
             KeyCode::Enter | KeyCode::Char('a') => {
                 if let Some(p) = self.snapshot.profiles.get(self.profile_selected) {
-                    let pid = p.id.clone();
-                    self.spawn_activate_profile(pid);
+                    if self.snapshot.session_id.is_none() {
+                        self.spawn_activate_profile(p.id.clone(), false);
+                    } else if p.is_active && self.snapshot.running_profile.is_none() {
+                        self.set_toast("当前连接已在使用此配置");
+                    } else {
+                        self.confirm(
+                            format!(
+                                "断开当前连接并启用「{}」r{}？启用后需重新连接。",
+                                p.name, p.revision
+                            ),
+                            Action::SwitchProfile(p.id.clone()),
+                        );
+                    }
                 }
             }
             KeyCode::Char('y') => self.spawn_sync_portal_or_refresh(),
@@ -852,11 +1061,17 @@ impl TuiApp {
             }
             KeyCode::Char('d') => {
                 if let Some(p) = self.snapshot.profiles.get(self.profile_selected) {
-                    let pid = p.id.clone();
-                    self.spawn_delete_profile(pid);
+                    self.confirm(
+                        format!("删除配置「{}」及其历史版本？", p.name),
+                        Action::DeleteProfile(p.id.clone()),
+                    );
                 }
             }
-            KeyCode::Char('L') => self.spawn_portal_logout(),
+            KeyCode::Char('L') if self.snapshot.portal_profile_id.is_some() => {
+                self.confirm("退出 SBM 账号并断开相关会话？".into(), Action::Logout)
+            }
+            KeyCode::Char('D') => self.load_devices(),
+            KeyCode::Char('M') => self.mark_read(),
             KeyCode::Char('A') => self.show_portal_announcements_modal(),
             _ => {}
         }
@@ -880,19 +1095,27 @@ impl TuiApp {
                 };
                 self.log_scroll = 0;
             }
+            KeyCode::Char('/') => self.log_searching = true,
+            KeyCode::Esc => {
+                self.log_query.clear();
+                self.log_scroll = 0;
+            }
             KeyCode::Char(' ') => {
-                self.log_paused = !self.log_paused;
-                self.set_toast(if self.log_paused {
-                    "已暂停日志滚动"
+                if self.frozen_logs.take().is_none() {
+                    self.frozen_logs = Some(Box::new(self.snapshot.clone()));
+                    self.set_toast("已暂停日志滚动");
                 } else {
-                    "已恢复日志实时刷新"
-                });
+                    self.log_scroll = 0;
+                    self.set_toast("已恢复日志实时刷新");
+                }
             }
             KeyCode::Char('d') => {
                 self.show_startup_diag = !self.show_startup_diag;
                 self.log_scroll = 0;
             }
             KeyCode::Char('C') => {
+                self.frozen_logs = None;
+                self.log_scroll = 0;
                 let svc = self.service.clone();
                 let tx = self.bg_tx.clone();
                 tokio::spawn(async move {
@@ -954,9 +1177,8 @@ impl TuiApp {
                             )));
                         }
                         Err(_) => {
-                            let _ = tx.send(BgMessage::Toast(
-                                "导出日志失败，请检查数据目录权限".into(),
-                            ));
+                            let _ = tx
+                                .send(BgMessage::Toast("导出日志失败，请检查数据目录权限".into()));
                         }
                     }
                 });
@@ -968,6 +1190,12 @@ impl TuiApp {
 
     fn handle_settings_key(&mut self, key: KeyEvent) {
         const SETTINGS_ITEMS: usize = 8;
+        if matches!(
+            key.code,
+            KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k')
+        ) {
+            self.rule_cursor = 0;
+        }
         match key.code {
             KeyCode::Down | KeyCode::Char('j') => {
                 self.settings_selected = (self.settings_selected + 1) % SETTINGS_ITEMS;
@@ -984,43 +1212,41 @@ impl TuiApp {
                         port_text: self.snapshot.preferences.local_proxy_port.to_string(),
                     });
                 }
-                3 => {
-                    let mut prefs = self.snapshot.preferences.clone();
-                    prefs.bypass_local_addresses = !prefs.bypass_local_addresses;
-                    self.save_preferences(prefs, "已更新局域网绕过设置");
-                }
-                4 => {
-                    self.modal = Some(ModalState::AddIpRule {
-                        cidr: String::new(),
-                        target_proxy: false,
-                        focus: 0,
-                    });
-                }
-                5 => {
-                    self.modal = Some(ModalState::AddAppRule {
-                        value: String::new(),
-                        is_path: false,
-                        target: AppRuleTarget::Direct,
-                        focus: 0,
-                    });
-                }
+                3 => self.open_offline_core(),
+                4 | 5 => self.edit_rule(None),
                 6 => self.spawn_install_core_online(),
                 7 => self.spawn_check_update(),
                 _ => {}
             },
             KeyCode::Char('K') => self.spawn_install_core_online(),
             KeyCode::Char('U') => self.spawn_check_update(),
-            KeyCode::Char('X') => {
-                // Clear IP or App rules depending on focused setting item.
-                if self.settings_selected == 4 {
-                    let mut prefs = self.snapshot.preferences.clone();
-                    prefs.ip_routing = Default::default();
-                    self.save_preferences(prefs, "已清空自定义 IP 分流规则");
-                } else if self.settings_selected == 5 {
-                    let mut prefs = self.snapshot.preferences.clone();
-                    prefs.app_routing = Default::default();
-                    self.save_preferences(prefs, "已清空自定义进程分流规则");
-                }
+            KeyCode::Char('O') => self.open_offline_core(),
+            KeyCode::Left | KeyCode::Char('[') => {
+                self.rule_cursor = self.rule_cursor.saturating_sub(1)
+            }
+            KeyCode::Right | KeyCode::Char(']') => {
+                self.rule_cursor = (self.rule_cursor + 1).min(self.rule_count().saturating_sub(1))
+            }
+            KeyCode::Char('e') if self.rule_count() > 0 => self.edit_rule(Some(self.rule_cursor)),
+            KeyCode::Char('d' | 'X') if self.rule_count() > 0 => {
+                let clear = key.code == KeyCode::Char('X');
+                let kind = if self.settings_selected == 4 {
+                    "IP"
+                } else {
+                    "进程"
+                };
+                let prompt = if clear {
+                    format!("清空全部{kind}规则？")
+                } else {
+                    format!("删除第 {} 条{kind}规则？", self.rule_cursor + 1)
+                };
+                self.confirm(
+                    prompt,
+                    Action::DeleteRule {
+                        row: self.settings_selected,
+                        index: (!clear).then_some(self.rule_cursor),
+                    },
+                );
             }
             _ => {}
         }
@@ -1031,7 +1257,70 @@ impl TuiApp {
             return;
         };
         match modal {
+            ModalState::Confirm { prompt, action } => match key.code {
+                KeyCode::Char('Y' | 'y') => self.execute_action(action),
+                KeyCode::Esc | KeyCode::Char('n' | 'N') => {}
+                _ => self.modal = Some(ModalState::Confirm { prompt, action }),
+            },
+            ModalState::OfflineCore(mut path) => {
+                match key.code {
+                    KeyCode::Esc => return,
+                    KeyCode::Enter if !path.trim().is_empty() => {
+                        self.install_offline(path.trim().to_owned());
+                        return;
+                    }
+                    KeyCode::Char(c) => path.push(c),
+                    KeyCode::Backspace => {
+                        path.pop();
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::OfflineCore(path));
+            }
+            ModalState::Devices {
+                profile,
+                items,
+                mut selected,
+            } => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => return,
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        selected = (selected + 1).min(items.len().saturating_sub(1))
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => selected = selected.saturating_sub(1),
+                    KeyCode::Char('d') => {
+                        if let Some(d) = items.get(selected) {
+                            if !d.current {
+                                self.confirm(
+                                    format!("撤销设备「{}」的授权？", d.name),
+                                    Action::Revoke(profile, d.id.clone()),
+                                );
+                                return;
+                            }
+                            self.set_toast("当前设备请使用退出登录");
+                        }
+                    }
+                    _ => {}
+                }
+                self.modal = Some(ModalState::Devices {
+                    profile,
+                    items,
+                    selected,
+                });
+            }
             ModalState::Help | ModalState::Message { .. } => {
+                match key.code {
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.modal_scroll = self.modal_scroll.saturating_add(1)
+                    }
+                    KeyCode::PageDown => self.modal_scroll = self.modal_scroll.saturating_add(8),
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.modal_scroll = self.modal_scroll.saturating_sub(1)
+                    }
+                    KeyCode::PageUp => self.modal_scroll = self.modal_scroll.saturating_sub(8),
+                    KeyCode::Home => self.modal_scroll = 0,
+                    _ => {}
+                }
                 if !matches!(
                     key.code,
                     KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('?')
@@ -1174,7 +1463,9 @@ impl TuiApp {
                     });
                 }
                 KeyCode::Enter => {
-                    if base_url.trim().is_empty() || username.trim().is_empty() || password.is_empty()
+                    if base_url.trim().is_empty()
+                        || username.trim().is_empty()
+                        || password.is_empty()
                     {
                         self.set_toast("请完整填写门户地址、用户名和密码");
                         self.modal = Some(ModalState::PortalLogin {
@@ -1300,10 +1591,20 @@ impl TuiApp {
                 staging,
             } => match key.code {
                 KeyCode::Esc => {
+                    self.busy_message = None;
                     let pid = preview.preview_id.clone();
                     let svc = self.service.clone();
                     tokio::spawn(async move {
                         let _ = svc.discard_portal_login(pid).await;
+                    });
+                }
+                KeyCode::F(2) if !staging && preview.summary.has_http_rules => {
+                    self.http_rules_confirmed = !self.http_rules_confirmed;
+                    self.modal = Some(ModalState::PreviewConfirm {
+                        preview,
+                        profile_name,
+                        stage_result,
+                        staging,
                     });
                 }
                 KeyCode::Enter if !staging => {
@@ -1317,7 +1618,17 @@ impl TuiApp {
                     } else if preview.can_stage_rules {
                         let pid = preview.preview_id.clone();
                         let sha = preview.raw_sha256.clone();
-                        let has_http = preview.summary.has_http_rules;
+                        let has_http = self.http_rules_confirmed;
+                        if preview.summary.has_http_rules && !has_http {
+                            self.set_toast("含明文 HTTP 规则，按 F2 确认风险后再检查");
+                            self.modal = Some(ModalState::PreviewConfirm {
+                                preview,
+                                profile_name,
+                                stage_result: None,
+                                staging: false,
+                            });
+                            return;
+                        }
                         self.modal = Some(ModalState::PreviewConfirm {
                             preview,
                             profile_name,
@@ -1326,7 +1637,7 @@ impl TuiApp {
                         });
                         self.spawn_stage_rules(pid, sha, has_http);
                     } else {
-                        self.set_toast("配置存在阻断项，按 s 可仅保存查看");
+                        self.set_toast("配置存在阻断项，按 F3 可仅保存查看");
                         self.modal = Some(ModalState::PreviewConfirm {
                             preview,
                             profile_name,
@@ -1335,7 +1646,7 @@ impl TuiApp {
                         });
                     }
                 }
-                KeyCode::Char('s') if !staging && stage_result.is_none() => {
+                KeyCode::F(3) if !staging && stage_result.is_none() => {
                     let final_name = if profile_name.trim().is_empty() {
                         preview.suggested_name.clone()
                     } else {
@@ -1390,7 +1701,10 @@ impl TuiApp {
                     Ok(port) if port >= chengliu_contract::MIN_LOCAL_PROXY_PORT => {
                         let mut prefs = self.snapshot.preferences.clone();
                         prefs.local_proxy_port = port;
-                        self.save_preferences(prefs, format!("已将本地代理端口设为 {port}"));
+                        self.save_preferences(
+                            prefs,
+                            format!("已将本地代理端口设为 {port}，重连生效"),
+                        );
                     }
                     _ => {
                         self.set_toast("端口必须是 1024–65535 之间的整数");
@@ -1433,15 +1747,23 @@ impl TuiApp {
                 }
                 KeyCode::Enter => {
                     let mut prefs = self.snapshot.preferences.clone();
-                    prefs.ip_routing.rules.push(IpRule {
+                    let rule = IpRule {
                         cidr: cidr.trim().to_owned(),
                         target: if target_proxy {
                             IpTarget::Proxy
                         } else {
                             IpTarget::Direct
                         },
-                    });
-                    self.save_preferences(prefs, "已添加自定义 IP 分流规则（重连后生效）");
+                    };
+                    if let Some(i) = self.editing_rule.take() {
+                        let Some(slot) = prefs.ip_routing.rules.get_mut(i) else {
+                            return;
+                        };
+                        *slot = rule;
+                    } else {
+                        prefs.ip_routing.rules.push(rule);
+                    }
+                    self.save_preferences(prefs, "已保存 IP 规则（重连后生效）");
                 }
                 KeyCode::Backspace if focus == 0 => {
                     cidr.pop();
@@ -1507,7 +1829,7 @@ impl TuiApp {
                 }
                 KeyCode::Enter => {
                     let mut prefs = self.snapshot.preferences.clone();
-                    prefs.app_routing.rules.push(AppRule {
+                    let rule = AppRule {
                         value: value.trim().to_owned(),
                         match_kind: if is_path {
                             AppMatchKind::ProcessPath
@@ -1516,8 +1838,16 @@ impl TuiApp {
                         },
                         target,
                         label: None,
-                    });
-                    self.save_preferences(prefs, "已添加进程分流规则（重连后生效）");
+                    };
+                    if let Some(i) = self.editing_rule.take() {
+                        let Some(slot) = prefs.app_routing.rules.get_mut(i) else {
+                            return;
+                        };
+                        *slot = rule;
+                    } else {
+                        prefs.app_routing.rules.push(rule);
+                    }
+                    self.save_preferences(prefs, "已保存进程规则（重连后生效）");
                 }
                 KeyCode::Backspace if focus == 0 => {
                     value.pop();
@@ -1549,7 +1879,11 @@ impl TuiApp {
         }
     }
 
-    fn save_preferences(&mut self, prefs: chengliu_contract::UserPreferences, ok_msg: impl Into<String>) {
+    fn save_preferences(
+        &mut self,
+        prefs: chengliu_contract::UserPreferences,
+        ok_msg: impl Into<String>,
+    ) {
         let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         let msg = ok_msg.into();
@@ -1580,6 +1914,10 @@ impl TuiApp {
     }
 
     fn cycle_routing_mode(&mut self) {
+        if self.effective_proxy_mode() == ProxyMode::Tun && self.tab == Tab::Overview {
+            self.set_toast("TUN 使用配置分流，r 仅用于本地代理");
+            return;
+        }
         let next = match self.effective_routing_mode() {
             LocalProxyRoutingMode::Rule => LocalProxyRoutingMode::Global,
             LocalProxyRoutingMode::Global => LocalProxyRoutingMode::Direct,
@@ -1587,12 +1925,15 @@ impl TuiApp {
         };
         let mut prefs = self.snapshot.preferences.clone();
         prefs.local_proxy_routing_mode = next;
-        let hot_switch = self.is_connected_or_degraded()
-            && self.effective_proxy_mode() == ProxyMode::LocalProxy;
+        let hot_switch =
+            self.is_connected_or_degraded() && self.effective_proxy_mode() == ProxyMode::LocalProxy;
         let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
-            let _ = svc.update_preferences(prefs).await;
+            if let Err(e) = svc.update_preferences(prefs).await {
+                let _ = tx.send(BgMessage::Error("保存分流模式失败".into(), e));
+                return;
+            }
             if hot_switch {
                 match svc.set_routing_mode(next).await {
                     Ok(_) => {
@@ -1766,21 +2107,21 @@ impl TuiApp {
             self.set_toast("当前配置没有可测速节点");
             return;
         }
+        self.cancel_probe();
+        self.probe_total = tags.len();
+        self.probe_done = 0;
+        self.probe_best = None;
         self.probing = true;
-        self.probe_generation = self.probe_generation.wrapping_add(1);
         let generation = self.probe_generation;
         self.probe_summary = Some(format!("正在测速（共 {} 个节点）…", tags.len()));
 
         let svc = self.service.clone();
         let tx = self.bg_tx.clone();
-        tokio::spawn(async move {
-            let chunks: Vec<Vec<String>> = tags
-                .chunks(PROBE_BATCH_LIMIT)
-                .map(|c| c.to_vec())
-                .collect();
-            let total_chunks = chunks.len();
-            for (idx, chunk) in chunks.into_iter().enumerate() {
-                let finished = idx + 1 == total_chunks;
+        self.probe_task = Some(tokio::spawn(async move {
+            let total = tags.len();
+            for (idx, batch) in tags.chunks(PROBE_BATCH_LIMIT).enumerate() {
+                let chunk = batch.to_vec();
+                let finished = (idx + 1) * PROBE_BATCH_LIMIT >= total;
                 match svc.probe_nodes(sid.clone(), chunk.clone()).await {
                     Ok(batch) => {
                         let entries = chunk
@@ -1800,18 +2141,12 @@ impl TuiApp {
                         });
                     }
                     Err(e) => {
-                        let _ = tx.send(BgMessage::Error("节点测速中止".into(), e));
-                        let _ = tx.send(BgMessage::ProbeBatchResult {
-                            generation,
-                            entries: Vec::new(),
-                            finished: true,
-                            auto_best: false,
-                        });
+                        let _ = tx.send(BgMessage::ProbeError(generation, e));
                         break;
                     }
                 }
             }
-        });
+        }));
     }
 
     fn spawn_preview_file(&mut self, file_path: String, suggested_name: Option<String>) {
@@ -1842,7 +2177,10 @@ impl TuiApp {
         let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
-            match svc.preview_import_url(raw_url, allow_http, suggested_name).await {
+            match svc
+                .preview_import_url(raw_url, allow_http, suggested_name)
+                .await
+            {
                 Ok(preview) => {
                     let _ = tx.send(BgMessage::PreviewReady {
                         preview: Box::new(preview),
@@ -1888,12 +2226,15 @@ impl TuiApp {
         let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
-            match svc.stage_rules(preview_id, raw_sha256, consent_http).await {
+            match svc
+                .stage_rules(preview_id.clone(), raw_sha256, consent_http)
+                .await
+            {
                 Ok(result) => {
                     let _ = tx.send(BgMessage::RulesStaged { result });
                 }
                 Err(e) => {
-                    let _ = tx.send(BgMessage::Error("规则检查失败".into(), e));
+                    let _ = tx.send(BgMessage::StageFailed(preview_id, e));
                 }
             }
         });
@@ -1903,11 +2244,13 @@ impl TuiApp {
         self.busy_message = Some("正在保存并启用配置…".into());
         let svc = self.service.clone();
         let tx = self.bg_tx.clone();
-        let name_out = profile_name.clone();
         tokio::spawn(async move {
-            match svc.commit_profile(staged_id, profile_name, None, true).await {
-                Ok(_) => {
-                    let _ = tx.send(BgMessage::ProfileCommitted(name_out));
+            match svc
+                .commit_profile(staged_id, profile_name, None, true)
+                .await
+            {
+                Ok(sum) => {
+                    let _ = tx.send(BgMessage::ProfileCommitted(Box::new(sum)));
                 }
                 Err(e) => {
                     let _ = tx.send(BgMessage::Error("保存配置失败".into(), e));
@@ -1916,12 +2259,15 @@ impl TuiApp {
         });
     }
 
-    fn spawn_activate_profile(&mut self, profile_id: String) {
+    fn spawn_activate_profile(&mut self, profile_id: String, disconnect_if_connected: bool) {
         self.busy_message = Some("正在切换活动配置…".into());
         let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
-            match svc.activate_profile(profile_id, true).await {
+            match svc
+                .activate_profile(profile_id, disconnect_if_connected)
+                .await
+            {
                 Ok(_) => {
                     let _ = tx.send(BgMessage::Toast("已切换当前活动配置".into()));
                 }
@@ -1963,58 +2309,40 @@ impl TuiApp {
     }
 
     fn spawn_sync_portal_or_refresh(&mut self) {
-        if let Some(pid) = self.snapshot.portal_profile_id.clone() {
-            let rev = self
-                .snapshot
-                .profiles
-                .iter()
-                .find(|p| p.id == pid)
-                .map(|p| p.revision)
-                .unwrap_or(1);
-            self.busy_message = Some("正在同步 SBM 账号配置…".into());
-            let svc = self.service.clone();
-            let tx = self.bg_tx.clone();
-            tokio::spawn(async move {
-                match svc.sync_portal_config(pid, rev).await {
-                    Ok(res) => {
-                        let text = serde_json::to_value(&res)
-                            .ok()
-                            .map(|v| {
-                                if v.get("changed").and_then(|b| b.as_bool()) == Some(true) {
-                                    "发现新配置更新，请刷新或预览保存".to_string()
-                                } else {
-                                    "账号配置已是最新".to_string()
-                                }
-                            })
-                            .unwrap_or_else(|| "同步完成".into());
-                        let _ = tx.send(BgMessage::Toast(text));
-                    }
-                    Err(e) => {
-                        let _ = tx.send(BgMessage::Error("同步失败".into(), e));
-                    }
-                }
-            });
-            self.refresh_portal_background();
-        } else if let Some(p) = self.snapshot.profiles.get(self.profile_selected).cloned() {
-            if p.source_kind == chengliu_contract::ProfileSourceKind::RemoteUrl {
-                self.busy_message = Some("正在刷新远程订阅…".into());
+        let Some(p) = self.snapshot.profiles.get(self.profile_selected).cloned() else {
+            return;
+        };
+        match p.source_kind {
+            ProfileSourceKind::SbmPortal => {
+                self.busy_message = Some("正在同步 SBM 账号配置…".into());
                 let svc = self.service.clone();
                 let tx = self.bg_tx.clone();
                 tokio::spawn(async move {
-                    match svc.refresh_profile_preview(p.id, p.source_is_http).await {
-                        Ok(preview) => {
-                            let _ = tx.send(BgMessage::PreviewReady {
-                                preview: Box::new(preview),
-                            });
+                    let result = match svc.sync_portal_config(p.id.clone(), p.revision).await {
+                        Ok(SyncResult::Review) => {
+                            match svc.refresh_profile_preview(p.id, false).await {
+                                Ok(preview) => BgMessage::PreviewReady {
+                                    preview: Box::new(preview),
+                                },
+                                Err(e) => BgMessage::Error("获取变更失败".into(), e),
+                            }
                         }
-                        Err(e) => {
-                            let _ = tx.send(BgMessage::Error("刷新订阅失败".into(), e));
+                        Ok(SyncResult::Saved) => {
+                            BgMessage::RefreshAccount("新配置已保存，连接中请重新连接以应用".into())
                         }
-                    }
+                        Ok(SyncResult::Unchanged) => {
+                            BgMessage::RefreshAccount("账号配置已是最新".into())
+                        }
+                        Err(e) => BgMessage::Error("同步失败".into(), e),
+                    };
+                    let _ = tx.send(result);
                 });
-            } else {
-                self.set_toast("本地文件配置不支持远程同步，请按 i 重新导入");
             }
+            ProfileSourceKind::RemoteUrl if p.source_is_http => self.confirm(
+                format!("通过明文 HTTP 刷新「{}」？内容可能被读取或篡改。", p.name),
+                Action::RefreshHttp(p.id),
+            ),
+            _ => self.refresh_preview(p.id, false),
         }
     }
 
@@ -2049,14 +2377,14 @@ impl TuiApp {
         tokio::spawn(async move {
             match svc.portal_overview(pid.clone()).await {
                 Ok(val) => {
-                    let _ = tx.send(BgMessage::PortalOverview(val));
+                    let _ = tx.send(BgMessage::PortalOverview(pid.clone(), val));
                 }
                 Err(e) => {
-                    let _ = tx.send(BgMessage::PortalError(e.user_message));
+                    let _ = tx.send(BgMessage::PortalError(pid.clone(), e.user_message));
                 }
             }
-            if let Ok(val) = svc.portal_announcements(pid).await {
-                let _ = tx.send(BgMessage::PortalAnnouncements(val));
+            if let Ok(val) = svc.portal_announcements(pid.clone()).await {
+                let _ = tx.send(BgMessage::PortalAnnouncements(pid, val));
             }
         });
     }
@@ -2076,19 +2404,14 @@ impl TuiApp {
             return;
         }
         let mut lines = Vec::new();
-        for item in items.iter().take(6) {
-            let title = item
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("公告");
-            let content = item
-                .get("content")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+        self.modal_scroll = 0;
+        for item in &items {
+            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("公告");
+            let content = item.get("content").and_then(|v| v.as_str()).unwrap_or("");
             lines.push(format!("■ {title}\n{content}\n"));
         }
         self.modal = Some(ModalState::Message {
-            title: "SBM 平台公告".into(),
+            title: "SBM 公告 · 关闭后按 M 全部已读".into(),
             body: lines.join("\n"),
         });
     }

@@ -279,6 +279,19 @@ pub struct LogEntry {
     pub message: String,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficTotals {
+    pub down: u64,
+    pub up: u64,
+}
+
+impl TrafficTotals {
+    pub fn add_sample(&mut self, point: &TrafficPoint) {
+        self.down = self.down.saturating_add(point.download_bps);
+        self.up = self.up.saturating_add(point.upload_bps);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrafficPoint {
     pub timestamp_ms: i64,
@@ -778,6 +791,9 @@ pub struct AppSnapshot {
     pub elapsed_secs: u64,
     pub download_bps: Option<u64>,
     pub upload_bps: Option<u64>,
+    /// Estimated session totals from per-second kernel samples, including delayed samples.
+    #[serde(default)]
+    pub traffic_totals: TrafficTotals,
     pub traffic_history: Vec<TrafficPoint>,
     pub logs: Vec<LogEntry>,
     /// Most recent startup failures, independent of runtime log rotation.

@@ -52,9 +52,7 @@ fn build_runtime(store: ProfileStore) -> Arc<dyn KernelRuntime> {
 fn require_linux_root() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if !LinuxEnvironmentReport::probe().is_root {
-        return Err(
-            "请使用 root 权限运行澄流 Linux 终端客户端（例如：sudo chengliu-tui）".into(),
-        );
+        return Err("请使用 root 权限运行澄流 Linux 终端客户端（例如：sudo chengliu-tui）".into());
     }
     Ok(())
 }
@@ -84,22 +82,24 @@ async fn apply_initial_prefs(
     Ok(())
 }
 
+fn terminal_config() -> AppConfig {
+    AppConfig {
+        require_http_consent: true,
+        ..Default::default()
+    }
+}
+
 async fn init_local_service(
     data_root: &Path,
     mode: Option<ModeArg>,
     port: Option<u16>,
-    acquire_lock: bool,
-) -> Result<(Arc<AppService>, Option<InstanceLock>), String> {
+) -> Result<(Arc<AppService>, InstanceLock), String> {
     let has_saved_prefs = data_root.join("preferences.json").is_file();
+    chengliu_storage::reject_symlinks_or_reparse_points(data_root).map_err(|e| e.user_message)?;
+    let lock = InstanceLock::acquire(data_root).map_err(|e| e.user_message)?;
     let store = ProfileStore::new(data_root.to_path_buf()).map_err(|e| e.user_message)?;
-    let lock = if acquire_lock {
-        Some(InstanceLock::acquire(store.root()).map_err(|e| e.user_message)?)
-    } else {
-        None
-    };
     let runtime = build_runtime(store.clone());
-    let svc =
-        AppService::new(store, runtime, AppConfig::default()).map_err(|e| e.user_message)?;
+    let svc = AppService::new(store, runtime, terminal_config()).map_err(|e| e.user_message)?;
     let _ = svc.inspect_recovery().await;
     apply_initial_prefs(&svc, has_saved_prefs, mode, port).await?;
     Ok((svc, lock))
@@ -173,7 +173,8 @@ fn print_status_summary(
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
-    let data_root = cli.data_dir.unwrap_or_else(ProfileStore::default_root);
+    let data_root = std::path::absolute(cli.data_dir.unwrap_or_else(ProfileStore::default_root))
+        .map_err(|e| e.to_string())?;
     #[cfg(unix)]
     let socket_path = daemon::resolve_socket_path(&data_root, cli.socket.as_deref());
 
@@ -182,9 +183,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             require_linux_root()?;
             #[cfg(unix)]
             {
-                let (svc, lock) =
-                    init_local_service(&data_root, cli.mode, cli.port, true).await?;
-                let lock = lock.expect("instance lock acquired");
+                let (svc, lock) = init_local_service(&data_root, cli.mode, cli.port).await?;
                 return daemon::run_daemon(svc, data_root, socket_path, lock).await;
             }
             #[cfg(not(unix))]
@@ -207,10 +206,9 @@ async fn run(cli: Cli) -> Result<(), String> {
                         .cloned()
                         .ok_or_else(|| format!("未找到配置：{pid}"))?
                 } else {
-                    let active_id = snap
-                        .active_profile_id
-                        .as_deref()
-                        .ok_or_else(|| "尚未启用任何配置，请先导入配置或登录 SBM 账号".to_string())?;
+                    let active_id = snap.active_profile_id.as_deref().ok_or_else(|| {
+                        "尚未启用任何配置，请先导入配置或登录 SBM 账号".to_string()
+                    })?;
                     snap.profiles
                         .iter()
                         .find(|p| p.id == active_id)
@@ -218,7 +216,15 @@ async fn run(cli: Cli) -> Result<(), String> {
                         .ok_or_else(|| "未找到当前活动配置".to_string())?
                 };
                 if !snap.core.verified {
-                    return Err("代理核心尚未就绪，请先运行 `sudo chengliu-tui core install`".into());
+                    return Err(
+                        "代理核心尚未就绪，请先运行 `sudo chengliu-tui core install`".into(),
+                    );
+                }
+                if snap.active_profile_id.as_ref() != Some(&target_profile.id) {
+                    client
+                        .activate_profile(target_profile.id.clone(), false)
+                        .await
+                        .map_err(|e| e.user_message)?;
                 }
                 client
                     .connect(target_profile.id.clone(), target_profile.revision)
@@ -238,10 +244,9 @@ async fn run(cli: Cli) -> Result<(), String> {
                             return Ok(());
                         }
                         ConnectionPhase::Failed | ConnectionPhase::RecoveryPending => {
-                            let msg = cur
-                                .last_error
-                                .map(|e| e.user_message)
-                                .unwrap_or_else(|| "启动失败，请运行 `sudo chengliu-tui` 查看日志".into());
+                            let msg = cur.last_error.map(|e| e.user_message).unwrap_or_else(|| {
+                                "启动失败，请运行 `sudo chengliu-tui` 查看日志".into()
+                            });
                             return Err(msg);
                         }
                         ConnectionPhase::Disconnected
@@ -252,7 +257,9 @@ async fn run(cli: Cli) -> Result<(), String> {
                         _ => {}
                     }
                     if tokio::time::Instant::now() >= deadline {
-                        return Err("等待连接就绪超时，请运行 `sudo chengliu-tui status` 查看状态".into());
+                        return Err(
+                            "等待连接就绪超时，请运行 `sudo chengliu-tui status` 查看状态".into(),
+                        );
                     }
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
@@ -268,13 +275,17 @@ async fn run(cli: Cli) -> Result<(), String> {
             #[cfg(unix)]
             {
                 let Some(d) = daemon::try_connect_existing(&socket_path).await else {
+                    InstanceLock::ensure_idle(&data_root).map_err(|e| e.user_message)?;
                     println!("后台守护服务未运行，当前无活动连接。");
                     return Ok(());
                 };
                 let client = ServiceClient::Daemon(Box::new(d));
                 let after = client.disconnect(None).await.map_err(|e| e.user_message)?;
                 if !after.recovery_items.is_empty() {
-                    println!("已断开，但存在 {} 项待核查残留。", after.recovery_items.len());
+                    println!(
+                        "已断开，但存在 {} 项待核查残留。",
+                        after.recovery_items.len()
+                    );
                 } else {
                     println!("已断开连接（后台守护服务仍在运行）。");
                 }
@@ -290,6 +301,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             #[cfg(unix)]
             {
                 let Some(d) = daemon::try_connect_existing(&socket_path).await else {
+                    InstanceLock::ensure_idle(&data_root).map_err(|e| e.user_message)?;
                     println!("后台守护服务未运行。");
                     return Ok(());
                 };
@@ -305,7 +317,10 @@ async fn run(cli: Cli) -> Result<(), String> {
                     }
                     tokio::time::sleep(Duration::from_millis(150)).await;
                 }
-                return Err("后台服务停止等待超时，请查看 daemon.log 或 `systemctl status chengliu-tui`".into());
+                return Err(
+                    "后台服务停止等待超时，请查看 daemon.log 或 `systemctl status chengliu-tui`"
+                        .into(),
+                );
             }
             #[cfg(not(unix))]
             {
@@ -313,11 +328,13 @@ async fn run(cli: Cli) -> Result<(), String> {
             }
         }
         Some(Commands::Doctor) => {
-            let store = ProfileStore::new(data_root.clone()).map_err(|e| e.user_message)?;
+            let store =
+                ProfileStore::for_inspection(data_root.clone()).map_err(|e| e.user_message)?;
             #[cfg(unix)]
-            let daemon_pid = daemon::try_connect_existing(&socket_path)
+            let daemon_pid = daemon::DaemonClient::ping(&socket_path)
                 .await
-                .map(|d| d.pid());
+                .ok()
+                .map(|d| d.pid);
             #[cfg(not(unix))]
             let daemon_pid: Option<u32> = None;
             #[cfg(unix)]
@@ -327,7 +344,12 @@ async fn run(cli: Cli) -> Result<(), String> {
             return Ok(());
         }
         Some(Commands::Core { action }) => {
-            let client = resolve_cli_client(&data_root, #[cfg(unix)] &socket_path).await?;
+            let (client, _lock) = resolve_cli_client(
+                &data_root,
+                #[cfg(unix)]
+                &socket_path,
+            )
+            .await?;
             match action {
                 CoreCommand::Inspect => {
                     let info = client.inspect_core().await.map_err(|e| e.user_message)?;
@@ -366,7 +388,12 @@ async fn run(cli: Cli) -> Result<(), String> {
             allow_http,
             activate,
         }) => {
-            let client = resolve_cli_client(&data_root, #[cfg(unix)] &socket_path).await?;
+            let (client, _lock) = resolve_cli_client(
+                &data_root,
+                #[cfg(unix)]
+                &socket_path,
+            )
+            .await?;
             let preview = if let Some(path) = file {
                 client
                     .preview_import_file(path.to_string_lossy().into_owned(), name.clone())
@@ -384,7 +411,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .stage_rules(
                     preview.preview_id.clone(),
                     preview.raw_sha256.clone(),
-                    allow_http || preview.summary.has_http_rules,
+                    allow_http,
                 )
                 .await
                 .map_err(|e| e.user_message)?;
@@ -399,23 +426,43 @@ async fn run(cli: Cli) -> Result<(), String> {
                 sum.id,
                 sum.revision,
                 sum.node_count,
-                if sum.check_passed { "通过" } else { "待检查" }
+                if sum.check_passed {
+                    "通过"
+                } else {
+                    "待检查"
+                }
             );
             return Ok(());
         }
         Some(Commands::Status { json }) => {
             #[cfg(unix)]
-            if let Some(d) = daemon::try_connect_existing(&socket_path).await {
-                let pid = d.pid();
-                let snap = ServiceClient::Daemon(Box::new(d))
-                    .fetch_snapshot()
+            if let Ok(info) = daemon::DaemonClient::ping(&socket_path).await {
+                let snap = daemon::raw_call(&socket_path, "get_snapshot", serde_json::json!({}))
                     .await
                     .map_err(|e| e.user_message)?;
-                print_status_summary(&snap, Some(pid), json);
+                print_status_summary(&snap, Some(info.pid), json);
                 return Ok(());
             }
-            let (svc, _) = init_local_service(&data_root, None, None, false).await?;
-            print_status_summary(&svc.get_snapshot(), None, json);
+            InstanceLock::ensure_idle(&data_root).map_err(|e| e.user_message)?;
+            let store =
+                ProfileStore::for_inspection(data_root.clone()).map_err(|e| e.user_message)?;
+            let mut snap = AppService::offline_snapshot(store.clone(), build_runtime(store))
+                .map_err(|e| e.user_message)?;
+            if !data_root.join("preferences.json").is_file() {
+                snap.preferences.proxy_mode = ProxyMode::Tun;
+            }
+            if data_root.join("recovery.json").exists() {
+                snap.cleanup_required = true;
+                snap.phase = chengliu_contract::ConnectionPhase::RecoveryPending;
+                snap.recovery_items.push(chengliu_contract::RecoveryItem {
+                    category: "ledger".into(),
+                    identifier: "recovery.json".into(),
+                    description: "发现会话记录，启动后台服务后核查".into(),
+                    owned_by_session: false,
+                    modified_externally: false,
+                });
+            }
+            print_status_summary(&snap, None, json);
             return Ok(());
         }
         None => {}
@@ -444,7 +491,10 @@ async fn run(cli: Cli) -> Result<(), String> {
         if outcome.daemon_lost {
             println!("后台守护服务已退出。");
         } else if outcome.detached {
-            let snap = service.fetch_snapshot().await.unwrap_or_else(|_| service.get_snapshot());
+            let snap = service
+                .fetch_snapshot()
+                .await
+                .unwrap_or_else(|_| service.get_snapshot());
             if matches!(
                 snap.phase,
                 ConnectionPhase::Connected
@@ -469,7 +519,7 @@ async fn run(cli: Cli) -> Result<(), String> {
 
     #[cfg(not(unix))]
     {
-        let (svc, _lock) = init_local_service(&data_root, cli.mode, cli.port, true).await?;
+        let (svc, _lock) = init_local_service(&data_root, cli.mode, cli.port).await?;
         let env_report = LinuxEnvironmentReport::probe();
         let _ = run_tui_loop(ServiceClient::Local(svc), data_root, env_report, None).await?;
         Ok(())
@@ -479,16 +529,17 @@ async fn run(cli: Cli) -> Result<(), String> {
 async fn resolve_cli_client(
     data_root: &Path,
     #[cfg(unix)] socket_path: &Path,
-) -> Result<ServiceClient, String> {
+) -> Result<(ServiceClient, Option<InstanceLock>), String> {
     #[cfg(unix)]
     if let Some(d) = daemon::try_connect_existing(socket_path).await {
-        return Ok(ServiceClient::Daemon(Box::new(d)));
+        return Ok((ServiceClient::Daemon(Box::new(d)), None));
     }
+    chengliu_storage::reject_symlinks_or_reparse_points(data_root).map_err(|e| e.user_message)?;
+    let lock = InstanceLock::acquire(data_root).map_err(|e| e.user_message)?;
     let store = ProfileStore::new(data_root.to_path_buf()).map_err(|e| e.user_message)?;
     let runtime = build_runtime(store.clone());
-    let svc =
-        AppService::new(store, runtime, AppConfig::default()).map_err(|e| e.user_message)?;
-    Ok(ServiceClient::Local(svc))
+    let svc = AppService::new(store, runtime, terminal_config()).map_err(|e| e.user_message)?;
+    Ok((ServiceClient::Local(svc), Some(lock)))
 }
 
 fn run_doctor(store: &ProfileStore, daemon_pid: Option<u32>, socket_path: Option<&Path>) {
@@ -624,24 +675,42 @@ async fn run_tui_loop(
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
 
+    let mut dirty = true;
     while !app.should_quit {
-        guard
-            .terminal_mut()
-            .draw(|frame| ui::render(frame, &app))
-            .map_err(|e| format!("终端渲染失败：{e}"))?;
+        if dirty {
+            guard
+                .terminal_mut()
+                .draw(|frame| ui::render(frame, &app))
+                .map_err(|e| format!("终端渲染失败：{e}"))?;
+        }
+        dirty = true;
 
         tokio::select! {
             _ = tick.tick() => {
-                app.tick();
+                dirty = app.tick();
             }
             Some(bg) = bg_rx.recv() => {
                 app.apply_bg_message(bg);
             }
             ev = event_rx.recv() => {
                 match ev {
-                    Ok(app_event) => app.apply_event(app_event),
+                    Ok(app_event) => {
+                        app.apply_event(app_event);
+                        // Coalesce a burst of daemon events without starving the keyboard.
+                        for _ in 0..31 {
+                            match event_rx.try_recv() {
+                                Ok(event) => app.apply_event(event),
+                                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                                    app.snapshot = svc.fetch_snapshot().await.unwrap_or_else(|_| svc.get_snapshot());
+                                    app.clamp_selections();
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        app.snapshot = svc.get_snapshot();
+                        app.snapshot = svc.fetch_snapshot().await.unwrap_or_else(|_| svc.get_snapshot());
                         app.clamp_selections();
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => {

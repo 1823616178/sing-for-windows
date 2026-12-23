@@ -27,7 +27,7 @@ pub struct Cli {
     pub mode: Option<ModeArg>,
 
     /// 启动时覆盖本地代理监听端口（1024-65535）
-    #[arg(long)]
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
     pub port: Option<u16>,
 
     /// 子命令；省略时自动接入（或拉起）后台守护服务并进入全屏 TUI
@@ -81,7 +81,7 @@ pub enum Commands {
         allow_http: bool,
 
         /// 导入成功后立即设为当前活动配置
-        #[arg(long, default_value_t = true)]
+        #[arg(long, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true", default_value_t = true)]
         activate: bool,
     },
 

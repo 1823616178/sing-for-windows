@@ -180,6 +180,7 @@ pub(super) fn restore_login(
     store: &ProfileStore,
     index: &StoredIndex,
     summaries: &HashMap<String, ProfileSummary>,
+    cleanup: bool,
 ) -> Result<Option<String>, AppError> {
     let mut profiles: Vec<_> = index
         .profiles
@@ -199,7 +200,7 @@ pub(super) fn restore_login(
         };
         if owner.is_none() && summaries.contains_key(&profile.id) && session.valid() {
             owner = Some(profile.id.clone());
-        } else if !session.access_token.is_empty() {
+        } else if cleanup && !session.access_token.is_empty() {
             session.access_token.clear();
             session.expires_ts = 0;
             store.write_portal_session(&profile.id, &session)?;

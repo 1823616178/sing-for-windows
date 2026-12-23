@@ -203,6 +203,42 @@ pub struct InstanceLock {
 }
 
 impl InstanceLock {
+    /// Probe an existing lock without creating a directory, truncating the PID or running recovery.
+    pub fn ensure_idle(data_root: &Path) -> Result<(), AppError> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            use std::os::unix::io::AsRawFd;
+            let path = data_root.join("instance.lock");
+            reject_symlinks_or_reparse_points(&path)?;
+            let file = match fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)
+            {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(_) => {
+                    return Err(AppError::new(
+                        ErrorCode::Storage,
+                        ErrorStage::Storage,
+                        "无法读取实例锁，请检查数据目录权限",
+                    ))
+                }
+            };
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
+                return Err(AppError::new(
+                    ErrorCode::Busy,
+                    ErrorStage::Launch,
+                    "该数据目录已有后台实例，控制服务无法访问，请核对 --socket 和运行用户",
+                ));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = data_root;
+        Ok(())
+    }
+
     pub fn acquire(data_root: &Path) -> Result<Self, AppError> {
         fs::create_dir_all(data_root).map_err(|_| {
             AppError::new(

@@ -68,11 +68,76 @@ pub struct EventFrame {
     pub event: AppEvent,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub current: bool,
+    pub last: i64,
+}
+
+#[derive(Deserialize)]
+pub struct Devices {
+    pub items: Vec<Device>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SyncResult {
+    Unchanged,
+    Review,
+    Saved,
+}
+
+#[derive(Deserialize)]
+pub struct PortalOverview {
+    pub account: Account,
+}
+
+#[derive(Deserialize)]
+pub struct Account {
+    pub display_name: String,
+    pub user_name: String,
+    pub groups: Vec<String>,
+    pub limit_bytes: String,
+    pub used_bytes: String,
+    pub expires_ts: Option<i64>,
+    pub config_blocked_reason: Option<String>,
+}
+
+impl Account {
+    pub fn usage(&self) -> String {
+        match (
+            self.used_bytes.parse::<u128>(),
+            self.limit_bytes.parse::<u128>(),
+        ) {
+            (Ok(used), Ok(0)) => format!("不限（已用 {used} B）"),
+            (Ok(used), Ok(limit)) => format!(
+                "{:.1}%（{used}/{limit} B）",
+                used as f64 * 100.0 / limit as f64
+            ),
+            _ => "未知".into(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum ServiceClient {
     Local(Arc<AppService>),
     #[cfg(unix)]
     Daemon(Box<crate::daemon::DaemonClient>),
+}
+
+fn absolute_path(path: String) -> Result<String, AppError> {
+    std::path::absolute(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(|_| {
+            AppError::new(
+                chengliu_contract::ErrorCode::ValidationFailed,
+                chengliu_contract::ErrorStage::Import,
+                "无法解析本地文件路径",
+            )
+        })
 }
 
 impl ServiceClient {
@@ -148,7 +213,10 @@ impl ServiceClient {
         match self {
             Self::Local(svc) => svc.disconnect(reason).await,
             #[cfg(unix)]
-            Self::Daemon(d) => d.call_snapshot("disconnect", json!({ "reason": reason })).await,
+            Self::Daemon(d) => {
+                d.call_snapshot("disconnect", json!({ "reason": reason }))
+                    .await
+            }
         }
     }
 
@@ -252,8 +320,9 @@ impl ServiceClient {
             Self::Local(svc) => svc.update_preferences(prefs),
             #[cfg(unix)]
             Self::Daemon(d) => {
-                let updated: UserPreferences =
-                    d.call("update_preferences", json!({ "prefs": prefs })).await?;
+                let updated: UserPreferences = d
+                    .call("update_preferences", json!({ "prefs": prefs }))
+                    .await?;
                 d.refresh_cached_snapshot().await;
                 Ok(updated)
             }
@@ -265,6 +334,7 @@ impl ServiceClient {
         path: String,
         suggested_name: Option<String>,
     ) -> Result<ImportPreview, AppError> {
+        let path = absolute_path(path)?;
         match self {
             Self::Local(svc) => svc.preview_import_file(path, suggested_name),
             #[cfg(unix)]
@@ -372,15 +442,19 @@ impl ServiceClient {
     pub async fn activate_profile(
         &self,
         profile_id: String,
-        allow_http: bool,
+        disconnect_if_connected: bool,
     ) -> Result<AppSnapshot, AppError> {
         match self {
-            Self::Local(svc) => svc.activate_profile(profile_id, allow_http).await,
+            Self::Local(svc) => {
+                svc.activate_profile(profile_id, disconnect_if_connected)
+                    .await
+            }
             #[cfg(unix)]
             Self::Daemon(d) => {
+                // Keep the legacy wire key for older daemons.
                 d.call_snapshot(
                     "activate_profile",
-                    json!({ "profile_id": profile_id, "allow_http": allow_http }),
+                    json!({ "profile_id": profile_id, "allow_http": disconnect_if_connected }),
                 )
                 .await
             }
@@ -509,15 +583,63 @@ impl ServiceClient {
         }
     }
 
+    pub async fn portal_devices(&self, profile_id: String) -> Result<Devices, AppError> {
+        match self {
+            Self::Local(svc) => parse_json(
+                serde_json::to_value(svc.portal_devices(&profile_id).await?)
+                    .map_err(|_| serialize_error())?,
+            ),
+            #[cfg(unix)]
+            Self::Daemon(d) => {
+                d.call("portal_devices", json!({ "profile_id":profile_id }))
+                    .await
+            }
+        }
+    }
+
+    pub async fn revoke_device(&self, profile_id: String, device: String) -> Result<(), AppError> {
+        match self {
+            Self::Local(svc) => {
+                svc.portal_revoke_device(&profile_id, &device).await?;
+            }
+            #[cfg(unix)]
+            Self::Daemon(d) => {
+                let _: Value = d
+                    .call(
+                        "portal_revoke_device",
+                        json!({"profile_id":profile_id, "device":device}),
+                    )
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn mark_read(&self, profile_id: String) -> Result<(), AppError> {
+        match self {
+            Self::Local(svc) => {
+                svc.portal_mark_announcements_read(&profile_id, vec![], true)
+                    .await?;
+            }
+            #[cfg(unix)]
+            Self::Daemon(d) => {
+                let _: Value = d
+                    .call("portal_mark_read", json!({"profile_id":profile_id}))
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn sync_portal_config(
         &self,
         profile_id: String,
         revision: u64,
-    ) -> Result<Value, AppError> {
+    ) -> Result<SyncResult, AppError> {
         match self {
             Self::Local(svc) => {
                 let res = svc.sync_portal_config(&profile_id, revision).await?;
-                serde_json::to_value(&res).map_err(|_| serialize_error())
+                parse_json(serde_json::to_value(&res).map_err(|_| serialize_error())?)
             }
             #[cfg(unix)]
             Self::Daemon(d) => {
@@ -530,11 +652,11 @@ impl ServiceClient {
         }
     }
 
-    pub async fn portal_overview(&self, profile_id: String) -> Result<Value, AppError> {
+    pub async fn portal_overview(&self, profile_id: String) -> Result<PortalOverview, AppError> {
         match self {
             Self::Local(svc) => {
                 let res = svc.portal_overview(&profile_id).await?;
-                serde_json::to_value(&res).map_err(|_| serialize_error())
+                parse_json(serde_json::to_value(&res).map_err(|_| serialize_error())?)
             }
             #[cfg(unix)]
             Self::Daemon(d) => {
@@ -581,6 +703,7 @@ impl ServiceClient {
     }
 
     pub async fn prepare_core_offline(&self, path: String) -> Result<CoreInfo, AppError> {
+        let path = absolute_path(path)?;
         match self {
             Self::Local(svc) => svc.prepare_core_offline(path).await,
             #[cfg(unix)]

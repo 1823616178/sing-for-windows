@@ -196,6 +196,9 @@ impl AppService {
                                 (sample.is_none() || p.timestamp_ms < observed)
                                     && append_traffic(&mut inner.traffic_history, p.clone(), now)
                             });
+                            for point in &earlier_traffic {
+                                inner.traffic_totals.add_sample(point);
+                            }
                             if let Some((dl, ul)) = sample {
                                 inner.download_bps = Some(dl);
                                 inner.upload_bps = Some(ul);
@@ -204,7 +207,8 @@ impl AppService {
                                     download_bps: dl,
                                     upload_bps: ul,
                                 };
-                                if append_traffic(&mut inner.traffic_history, point, now) {
+                                if append_traffic(&mut inner.traffic_history, point.clone(), now) {
+                                    inner.traffic_totals.add_sample(&point);
                                     inner.seq += 1;
                                     tick_event = Some(AppEvent::TrafficTick {
                                         seq: inner.seq,

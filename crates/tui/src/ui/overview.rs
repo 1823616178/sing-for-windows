@@ -11,6 +11,14 @@ use ratatui::{
     Frame,
 };
 
+fn volume(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else {
+        format_rate(Some(n)).trim_end_matches("/s").to_owned()
+    }
+}
+
 pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
@@ -28,10 +36,18 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
         .split(rows[0]);
 
     let (phase_txt, phase_color) = phase_label_and_color(app.snapshot.phase);
-    let profile_name = app
-        .active_profile()
-        .map(|p| format!("{} (rev {})", p.name, p.revision))
-        .unwrap_or_else(|| "未选择配置（按 3 导入或登录）".to_string());
+    let active = app.active_profile();
+    let profile_name = match &app.snapshot.running_profile {
+        Some(r) => format!(
+            "{} r{} · 待用 r{}",
+            r.name,
+            r.revision,
+            active.map_or(0, |a| a.revision)
+        ),
+        None => active
+            .map(|p| format!("{} r{}", p.name, p.revision))
+            .unwrap_or_else(|| "按 3 导入或登录".into()),
+    };
     let active_node = app
         .snapshot
         .active_node
@@ -44,10 +60,7 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
             app.snapshot.core.target_version, app.snapshot.core.target_arch
         )
     } else {
-        format!(
-            "v{} 未安装（按 K 安装）",
-            app.snapshot.core.target_version
-        )
+        format!("v{} 未安装（按 K 安装）", app.snapshot.core.target_version)
     };
 
     let summary_lines = vec![
@@ -60,7 +73,10 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled("   时长: ", Style::default().fg(MUTED)),
-            Span::styled(format_duration(app.snapshot.elapsed_secs), Style::default().fg(TEXT)),
+            Span::styled(
+                format_duration(app.snapshot.elapsed_secs),
+                Style::default().fg(TEXT),
+            ),
         ]),
         Line::from(vec![
             Span::styled("配置  : ", Style::default().fg(MUTED)),
@@ -68,7 +84,10 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
         ]),
         Line::from(vec![
             Span::styled("节点  : ", Style::default().fg(MUTED)),
-            Span::styled(active_node, Style::default().fg(GOLD).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                active_node,
+                Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
+            ),
         ]),
         Line::from(vec![
             Span::styled("核心  : ", Style::default().fg(MUTED)),
@@ -93,11 +112,16 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
                 Style::default().fg(GOLD),
             ),
         ]),
+        Line::from(format!(
+            "累计约: ↓ {}  ↑ {}",
+            volume(app.snapshot.traffic_totals.down),
+            volume(app.snapshot.traffic_totals.up)
+        )),
         Line::from(vec![
             Span::styled("操作  : ", Style::default().fg(MUTED)),
             Span::styled(
                 if app.is_connected_or_degraded() {
-                    "[Enter/c] 断开连接   [s] 重新同步"
+                    "[c] 断开  [s] 重新同步"
                 } else if app.is_busy_connecting() {
                     "[x] 取消启动"
                 } else {
@@ -114,7 +138,16 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
                 Block::default()
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(MUTED))
-                    .title(" 连接概览 "),
+                    .title({
+                        #[cfg(unix)]
+                        let pid = app.service.daemon_pid();
+                        #[cfg(not(unix))]
+                        let pid: Option<u32> = None;
+                        pid.map_or_else(
+                            || " 连接概览 ".to_owned(),
+                            |p| format!(" 连接概览 · PID {p} "),
+                        )
+                    }),
             )
             .wrap(Wrap { trim: true }),
         top_cols[0],
@@ -124,7 +157,11 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
         ProxyMode::LocalProxy => "本地代理 (LocalProxy)",
         ProxyMode::Tun => "全局网卡 (Linux TUN)",
     };
-    let routing_label = app.effective_routing_mode().as_clash_mode();
+    let routing_label = if app.effective_proxy_mode() == ProxyMode::Tun {
+        "按配置规则"
+    } else {
+        app.effective_routing_mode().as_clash_mode()
+    };
     let port = app.effective_local_port();
     let export_cmd = format!(
         "export http_proxy=http://127.0.0.1:{port} https_proxy=http://127.0.0.1:{port} all_proxy=socks5h://127.0.0.1:{port}"
@@ -137,7 +174,14 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
         Line::from(vec![
             Span::styled("分流模式: ", Style::default().fg(MUTED)),
             Span::styled(routing_label, Style::default().fg(GOLD)),
-            Span::styled("  (按 m 切接入 / r 切分流)", Style::default().fg(MUTED)),
+            Span::styled(
+                if app.effective_proxy_mode() == ProxyMode::Tun {
+                    "  [m]换接入"
+                } else {
+                    "  [r]切换"
+                },
+                Style::default().fg(MUTED),
+            ),
         ]),
         Line::from(vec![
             Span::styled("Shell代理: ", Style::default().fg(MUTED)),
@@ -181,7 +225,7 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(MUTED))
                 .title(format!(
-                    " 实时下行速率 (最近 {}s · 当前 ↓{} ↑{}) ",
+                    " 实时下行 · 最近 {} 个采样 · ↓{} ↑{} ",
                     down_data.len(),
                     format_rate(app.snapshot.download_bps),
                     format_rate(app.snapshot.upload_bps)

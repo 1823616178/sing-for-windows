@@ -229,6 +229,12 @@ fn portal_storage_error() -> AppError {
 }
 
 impl ProfileStore {
+    /// Access paths for an offline status snapshot without provisioning or cleaning files.
+    pub fn for_inspection(root: PathBuf) -> Result<Self, AppError> {
+        reject_symlinks_or_reparse_points(&root)?;
+        Ok(Self { root })
+    }
+
     pub fn new(root: PathBuf) -> Result<Self, AppError> {
         ensure_private_dir(&root)?;
         cleanup_stale_handoff_files(&root)?;

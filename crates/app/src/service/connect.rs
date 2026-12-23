@@ -330,6 +330,7 @@ impl AppService {
                     inner.connected_since_ms = Some(now);
                     inner.elapsed_secs = 0;
                     inner.traffic_history.clear();
+                    inner.traffic_totals = Default::default();
                     inner.last_error = None;
                     // Only a ready tunnel can become a rollback target; avoid redundant SSD writes.
                     if inner

@@ -22,13 +22,15 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
         Some(LogLevel::Warn) => "WARN",
         Some(LogLevel::Error) => "ERROR",
     };
+    let paused = app.frozen_logs.is_some();
+    let source_snapshot = app.frozen_logs.as_deref().unwrap_or(&app.snapshot);
     let bar = Line::from(vec![
         Span::styled(" 视图: ", Style::default().fg(MUTED)),
         Span::styled(
             if app.show_startup_diag {
-                "启动诊断 (按 d 切运行日志)"
+                "启动诊断"
             } else {
-                "实时脱敏日志 (按 d 切启动诊断)"
+                "运行日志"
             },
             Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
         ),
@@ -36,8 +38,16 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
         Span::styled(level_label, Style::default().fg(TEXT)),
         Span::styled("  │  ", Style::default().fg(MUTED)),
         Span::styled(
-            if app.log_paused { "已暂停" } else { "实时" },
-            Style::default().fg(if app.log_paused { AMBER } else { MUTED }),
+            if paused { "已暂停" } else { "实时" },
+            Style::default().fg(if paused { AMBER } else { MUTED }),
+        ),
+        Span::styled(
+            format!(
+                "  /{}{}",
+                app.log_query,
+                if app.log_searching { "▏" } else { "" }
+            ),
+            Style::default().fg(GOLD),
         ),
     ]);
     frame.render_widget(
@@ -51,25 +61,30 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
     );
 
     let source = if app.show_startup_diag {
-        &app.snapshot.startup_diagnostics
+        &source_snapshot.startup_diagnostics
     } else {
-        &app.snapshot.logs
+        &source_snapshot.logs
     };
 
+    let query = app.log_query.to_lowercase();
     let filtered: Vec<_> = source
         .iter()
         .filter(|e| app.log_level_filter.is_none_or(|lvl| e.level == lvl))
+        .filter(|e| query.is_empty() || e.message.to_lowercase().contains(&query))
         .collect();
 
     let mut lines: Vec<Line> = Vec::new();
-    if app.show_startup_diag && !app.snapshot.recovery_items.is_empty() {
+    if app.show_startup_diag && !source_snapshot.recovery_items.is_empty() {
         lines.push(Line::from(Span::styled(
             "--- 当前未恢复残留项 ---",
             Style::default().fg(CRIMSON).add_modifier(Modifier::BOLD),
         )));
-        for item in &app.snapshot.recovery_items {
+        for item in &source_snapshot.recovery_items {
             lines.push(Line::from(Span::styled(
-                format!("[{}] {} : {}", item.category, item.identifier, item.description),
+                format!(
+                    "[{}] {} : {}",
+                    item.category, item.identifier, item.description
+                ),
                 Style::default().fg(CRIMSON),
             )));
         }
@@ -77,7 +92,7 @@ pub fn render(frame: &mut Frame, app: &TuiApp, area: Rect) {
     }
 
     let skip = app.log_scroll.min(filtered.len().saturating_sub(1));
-    for entry in filtered.iter().skip(skip) {
+    for entry in filtered.iter().skip(skip).take(rows[1].height as usize) {
         let ts = Local
             .timestamp_millis_opt(entry.timestamp_ms)
             .single()
