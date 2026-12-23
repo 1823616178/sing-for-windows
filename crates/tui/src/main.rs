@@ -1,11 +1,16 @@
 mod app;
 mod cli;
+mod client;
+mod daemon;
 mod terminal;
 mod ui;
 
 use crate::app::{BgMessage, TuiApp};
 use crate::cli::{Cli, Commands, CoreCommand, ModeArg};
+use crate::client::ServiceClient;
 use chengliu_app::{AppConfig, AppService, KernelRuntime};
+#[cfg(unix)]
+use chengliu_contract::ConnectionPhase;
 use chengliu_contract::ProxyMode;
 use chengliu_core_dist::current_manifest;
 use chengliu_linux_runtime::net_probe::check_tcp_loopback_port_available;
@@ -14,6 +19,7 @@ use chengliu_storage::ProfileStore;
 use clap::Parser;
 use crossterm::event::{Event, EventStream};
 use futures_util::StreamExt;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,31 +49,288 @@ fn build_runtime(store: ProfileStore) -> Arc<dyn KernelRuntime> {
     }
 }
 
-async fn run(cli: Cli) -> Result<(), String> {
+fn require_linux_root() -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    if cli.command.is_none() && !LinuxEnvironmentReport::probe().is_root {
+    if !LinuxEnvironmentReport::probe().is_root {
         return Err(
-            "请使用 root 权限运行澄流 Linux 终端客户端（例如：sudo chengliu-tui）"
-                .into(),
+            "请使用 root 权限运行澄流 Linux 终端客户端（例如：sudo chengliu-tui）".into(),
         );
     }
+    Ok(())
+}
 
-    let data_root = cli.data_dir.unwrap_or_else(ProfileStore::default_root);
+async fn apply_initial_prefs(
+    svc: &Arc<AppService>,
+    has_saved_prefs: bool,
+    mode: Option<ModeArg>,
+    port: Option<u16>,
+) -> Result<(), String> {
+    if mode.is_some() || port.is_some() || !has_saved_prefs {
+        let mut prefs = svc.get_snapshot().preferences;
+        if let Some(m) = mode {
+            prefs.proxy_mode = match m {
+                ModeArg::Local => ProxyMode::LocalProxy,
+                ModeArg::Tun => ProxyMode::Tun,
+            };
+        } else if !has_saved_prefs {
+            // Linux TUI runs as root and defaults to TUN on first launch.
+            prefs.proxy_mode = ProxyMode::Tun;
+        }
+        if let Some(p) = port {
+            prefs.local_proxy_port = p;
+        }
+        svc.update_preferences(prefs).map_err(|e| e.user_message)?;
+    }
+    Ok(())
+}
+
+async fn init_local_service(
+    data_root: &Path,
+    mode: Option<ModeArg>,
+    port: Option<u16>,
+    acquire_lock: bool,
+) -> Result<(Arc<AppService>, Option<InstanceLock>), String> {
     let has_saved_prefs = data_root.join("preferences.json").is_file();
-    let store = ProfileStore::new(data_root.clone()).map_err(|e| e.user_message)?;
+    let store = ProfileStore::new(data_root.to_path_buf()).map_err(|e| e.user_message)?;
+    let lock = if acquire_lock {
+        Some(InstanceLock::acquire(store.root()).map_err(|e| e.user_message)?)
+    } else {
+        None
+    };
+    let runtime = build_runtime(store.clone());
+    let svc =
+        AppService::new(store, runtime, AppConfig::default()).map_err(|e| e.user_message)?;
+    let _ = svc.inspect_recovery().await;
+    apply_initial_prefs(&svc, has_saved_prefs, mode, port).await?;
+    Ok((svc, lock))
+}
+
+fn print_status_summary(
+    snap: &chengliu_contract::AppSnapshot,
+    daemon_pid: Option<u32>,
+    json: bool,
+) {
+    if json {
+        let mut val = serde_json::to_value(snap).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert(
+                "daemon".into(),
+                serde_json::json!({
+                    "running": daemon_pid.is_some(),
+                    "pid": daemon_pid,
+                }),
+            );
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into())
+        );
+        return;
+    }
+
+    println!("澄流 TUI v{}", snap.app_version);
+    println!(
+        "后台服务: {}",
+        match daemon_pid {
+            Some(pid) => format!("运行中 (PID {pid})"),
+            None => "未运行".to_string(),
+        }
+    );
+    println!("阶段: {:?}", snap.phase);
+    println!(
+        "核心: v{} ({}) [{}]",
+        snap.core.target_version,
+        snap.core.target_arch,
+        if snap.core.verified {
+            "已就绪"
+        } else {
+            "未安装"
+        }
+    );
+    if let Some(node) = snap.active_node.as_deref() {
+        println!("当前节点: {node}");
+    }
+    if let Some(mode) = snap.active_proxy_mode {
+        println!("当前模式: {mode:?}");
+    }
+    println!("配置数: {}", snap.profiles.len());
+    if let Some(active) = snap
+        .active_profile_id
+        .as_deref()
+        .and_then(|id| snap.profiles.iter().find(|p| p.id == id))
+    {
+        println!(
+            "活动配置: {} (rev={}, 节点={}, 首选={})",
+            active.name,
+            active.revision,
+            active.node_count,
+            active.preferred_node.as_deref().unwrap_or("-")
+        );
+    }
+    if !snap.recovery_items.is_empty() {
+        println!("待恢复项: {}", snap.recovery_items.len());
+    }
+}
+
+async fn run(cli: Cli) -> Result<(), String> {
+    let data_root = cli.data_dir.unwrap_or_else(ProfileStore::default_root);
+    #[cfg(unix)]
+    let socket_path = daemon::resolve_socket_path(&data_root, cli.socket.as_deref());
 
     match cli.command {
+        Some(Commands::Daemon) => {
+            require_linux_root()?;
+            #[cfg(unix)]
+            {
+                let (svc, lock) =
+                    init_local_service(&data_root, cli.mode, cli.port, true).await?;
+                let lock = lock.expect("instance lock acquired");
+                return daemon::run_daemon(svc, data_root, socket_path, lock).await;
+            }
+            #[cfg(not(unix))]
+            {
+                return Err("后台守护服务仅支持 Linux / Unix 环境。".into());
+            }
+        }
+        Some(Commands::Connect { profile }) => {
+            require_linux_root()?;
+            #[cfg(unix)]
+            {
+                let d = daemon::ensure_daemon_running(&data_root, &socket_path, cli.mode, cli.port)
+                    .await?;
+                let client = ServiceClient::Daemon(Box::new(d));
+                let snap = client.fetch_snapshot().await.map_err(|e| e.user_message)?;
+                let target_profile = if let Some(pid) = profile {
+                    snap.profiles
+                        .iter()
+                        .find(|p| p.id == pid)
+                        .cloned()
+                        .ok_or_else(|| format!("未找到配置：{pid}"))?
+                } else {
+                    let active_id = snap
+                        .active_profile_id
+                        .as_deref()
+                        .ok_or_else(|| "尚未启用任何配置，请先导入配置或登录 SBM 账号".to_string())?;
+                    snap.profiles
+                        .iter()
+                        .find(|p| p.id == active_id)
+                        .cloned()
+                        .ok_or_else(|| "未找到当前活动配置".to_string())?
+                };
+                if !snap.core.verified {
+                    return Err("代理核心尚未就绪，请先运行 `sudo chengliu-tui core install`".into());
+                }
+                client
+                    .connect(target_profile.id.clone(), target_profile.revision)
+                    .await
+                    .map_err(|e| e.user_message)?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                loop {
+                    let cur = client.fetch_snapshot().await.map_err(|e| e.user_message)?;
+                    match cur.phase {
+                        ConnectionPhase::Connected => {
+                            println!(
+                                "已连接（后台运行中）：{} / {} ({:?})",
+                                target_profile.name,
+                                cur.active_node.as_deref().unwrap_or("-"),
+                                cur.active_proxy_mode.unwrap_or(cur.preferences.proxy_mode)
+                            );
+                            return Ok(());
+                        }
+                        ConnectionPhase::Failed | ConnectionPhase::RecoveryPending => {
+                            let msg = cur
+                                .last_error
+                                .map(|e| e.user_message)
+                                .unwrap_or_else(|| "启动失败，请运行 `sudo chengliu-tui` 查看日志".into());
+                            return Err(msg);
+                        }
+                        ConnectionPhase::Disconnected
+                            if tokio::time::Instant::now() >= deadline =>
+                        {
+                            return Err("连接已中断或超时".into());
+                        }
+                        _ => {}
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err("等待连接就绪超时，请运行 `sudo chengliu-tui status` 查看状态".into());
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = profile;
+                return Err("此命令仅支持 Linux / Unix 环境。".into());
+            }
+        }
+        Some(Commands::Disconnect) => {
+            require_linux_root()?;
+            #[cfg(unix)]
+            {
+                let Some(d) = daemon::try_connect_existing(&socket_path).await else {
+                    println!("后台守护服务未运行，当前无活动连接。");
+                    return Ok(());
+                };
+                let client = ServiceClient::Daemon(Box::new(d));
+                let after = client.disconnect(None).await.map_err(|e| e.user_message)?;
+                if !after.recovery_items.is_empty() {
+                    println!("已断开，但存在 {} 项待核查残留。", after.recovery_items.len());
+                } else {
+                    println!("已断开连接（后台守护服务仍在运行）。");
+                }
+                return Ok(());
+            }
+            #[cfg(not(unix))]
+            {
+                return Err("此命令仅支持 Linux / Unix 环境。".into());
+            }
+        }
+        Some(Commands::Stop) => {
+            require_linux_root()?;
+            #[cfg(unix)]
+            {
+                let Some(d) = daemon::try_connect_existing(&socket_path).await else {
+                    println!("后台守护服务未运行。");
+                    return Ok(());
+                };
+                let pid = d.pid();
+                let client = ServiceClient::Daemon(Box::new(d));
+                let _ = client.disconnect(None).await;
+                client.daemon_shutdown().await.map_err(|e| e.user_message)?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                while tokio::time::Instant::now() < deadline {
+                    if daemon::DaemonClient::ping(&socket_path).await.is_err() {
+                        println!("已断开连接并停止后台守护服务（PID {pid}）。");
+                        return Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                return Err("后台服务停止等待超时，请查看 daemon.log 或 `systemctl status chengliu-tui`".into());
+            }
+            #[cfg(not(unix))]
+            {
+                return Err("此命令仅支持 Linux / Unix 环境。".into());
+            }
+        }
         Some(Commands::Doctor) => {
-            run_doctor(&store);
+            let store = ProfileStore::new(data_root.clone()).map_err(|e| e.user_message)?;
+            #[cfg(unix)]
+            let daemon_pid = daemon::try_connect_existing(&socket_path)
+                .await
+                .map(|d| d.pid());
+            #[cfg(not(unix))]
+            let daemon_pid: Option<u32> = None;
+            #[cfg(unix)]
+            run_doctor(&store, daemon_pid, Some(&socket_path));
+            #[cfg(not(unix))]
+            run_doctor(&store, daemon_pid, None);
             return Ok(());
         }
         Some(Commands::Core { action }) => {
-            let runtime = build_runtime(store.clone());
-            let svc = AppService::new(store, runtime, AppConfig::default())
-                .map_err(|e| e.user_message)?;
+            let client = resolve_cli_client(&data_root, #[cfg(unix)] &socket_path).await?;
             match action {
                 CoreCommand::Inspect => {
-                    let info = svc.inspect_core();
+                    let info = client.inspect_core().await.map_err(|e| e.user_message)?;
                     println!("版本: v{} ({})", info.target_version, info.target_arch);
                     println!("已安装: {}", if info.installed { "是" } else { "否" });
                     println!("已校验: {}", if info.verified { "是" } else { "否" });
@@ -77,12 +340,16 @@ async fn run(cli: Cli) -> Result<(), String> {
                 CoreCommand::Install { offline } => {
                     let info = if let Some(path) = offline {
                         eprintln!("正在离线校验并安装 {} …", path.display());
-                        svc.prepare_core_offline(path.to_string_lossy().into_owned())
+                        client
+                            .prepare_core_offline(path.to_string_lossy().into_owned())
                             .await
                             .map_err(|e| e.user_message)?
                     } else {
                         eprintln!("正在从官方源下载并校验 sing-box 内核…");
-                        svc.prepare_core_online().await.map_err(|e| e.user_message)?
+                        client
+                            .prepare_core_online()
+                            .await
+                            .map_err(|e| e.user_message)?
                     };
                     println!(
                         "核心安装成功: v{} ({}) [SHA256={}]",
@@ -99,20 +366,21 @@ async fn run(cli: Cli) -> Result<(), String> {
             allow_http,
             activate,
         }) => {
-            let runtime = build_runtime(store.clone());
-            let svc = AppService::new(store, runtime, AppConfig::default())
-                .map_err(|e| e.user_message)?;
+            let client = resolve_cli_client(&data_root, #[cfg(unix)] &socket_path).await?;
             let preview = if let Some(path) = file {
-                svc.preview_import_file(path.to_string_lossy().into_owned(), name.clone())
+                client
+                    .preview_import_file(path.to_string_lossy().into_owned(), name.clone())
+                    .await
                     .map_err(|e| e.user_message)?
             } else if let Some(raw_url) = url {
-                svc.preview_import_url(raw_url, allow_http, name.clone())
+                client
+                    .preview_import_url(raw_url, allow_http, name.clone())
                     .await
                     .map_err(|e| e.user_message)?
             } else {
                 return Err("请指定 --file <路径> 或 --url <地址>".into());
             };
-            let staged = svc
+            let staged = client
                 .stage_rules(
                     preview.preview_id.clone(),
                     preview.raw_sha256.clone(),
@@ -121,8 +389,9 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .await
                 .map_err(|e| e.user_message)?;
             let final_name = name.unwrap_or(preview.suggested_name);
-            let sum = svc
+            let sum = client
                 .commit_profile(staged.staged_id, final_name, None, activate)
+                .await
                 .map_err(|e| e.user_message)?;
             println!(
                 "已导入配置「{}」(ID={}, rev={}, 节点={}, 内核检查={})",
@@ -135,47 +404,24 @@ async fn run(cli: Cli) -> Result<(), String> {
             return Ok(());
         }
         Some(Commands::Status { json }) => {
-            let runtime = build_runtime(store.clone());
-            let svc = AppService::new(store, runtime, AppConfig::default())
-                .map_err(|e| e.user_message)?;
-            let _ = svc.inspect_recovery().await;
-            let snap = svc.get_snapshot();
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".into())
-                );
-            } else {
-                println!("澄流 TUI v{}", snap.app_version);
-                println!("阶段: {:?}", snap.phase);
-                println!(
-                    "核心: v{} ({}) [{}]",
-                    snap.core.target_version,
-                    snap.core.target_arch,
-                    if snap.core.verified { "已就绪" } else { "未安装" }
-                );
-                println!("配置数: {}", snap.profiles.len());
-                if let Some(active) = snap
-                    .active_profile_id
-                    .as_deref()
-                    .and_then(|id| snap.profiles.iter().find(|p| p.id == id))
-                {
-                    println!(
-                        "活动配置: {} (rev={}, 节点={}, 首选={})",
-                        active.name,
-                        active.revision,
-                        active.node_count,
-                        active.preferred_node.as_deref().unwrap_or("-")
-                    );
-                }
-                if !snap.recovery_items.is_empty() {
-                    println!("待恢复项: {}", snap.recovery_items.len());
-                }
+            #[cfg(unix)]
+            if let Some(d) = daemon::try_connect_existing(&socket_path).await {
+                let pid = d.pid();
+                let snap = ServiceClient::Daemon(Box::new(d))
+                    .fetch_snapshot()
+                    .await
+                    .map_err(|e| e.user_message)?;
+                print_status_summary(&snap, Some(pid), json);
+                return Ok(());
             }
+            let (svc, _) = init_local_service(&data_root, None, None, false).await?;
+            print_status_summary(&svc.get_snapshot(), None, json);
             return Ok(());
         }
         None => {}
     }
+
+    require_linux_root()?;
 
     #[cfg(not(target_os = "linux"))]
     {
@@ -187,34 +433,65 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
     }
 
-    let _instance_lock = InstanceLock::acquire(store.root()).map_err(|e| e.user_message)?;
-    let env_report = LinuxEnvironmentReport::probe();
-    let runtime = build_runtime(store.clone());
-    let svc = AppService::new(store, runtime, AppConfig::default())
-        .map_err(|e| e.user_message)?;
-    let _ = svc.inspect_recovery().await;
-
-    if cli.mode.is_some() || cli.port.is_some() || !has_saved_prefs {
-        let mut prefs = svc.get_snapshot().preferences;
-        if let Some(m) = cli.mode {
-            prefs.proxy_mode = match m {
-                ModeArg::Local => ProxyMode::LocalProxy,
-                ModeArg::Tun => ProxyMode::Tun,
-            };
-        } else if !has_saved_prefs {
-            // Linux TUI runs as root and defaults to TUN on first launch.
-            prefs.proxy_mode = ProxyMode::Tun;
+    #[cfg(unix)]
+    {
+        let daemon_client =
+            daemon::ensure_daemon_running(&data_root, &socket_path, cli.mode, cli.port).await?;
+        let env_report = daemon_client.env_report().clone();
+        let closed_rx = daemon_client.closed_watch();
+        let service = ServiceClient::Daemon(Box::new(daemon_client));
+        let outcome = run_tui_loop(service.clone(), data_root, env_report, Some(closed_rx)).await?;
+        if outcome.daemon_lost {
+            println!("后台守护服务已退出。");
+        } else if outcome.detached {
+            let snap = service.fetch_snapshot().await.unwrap_or_else(|_| service.get_snapshot());
+            if matches!(
+                snap.phase,
+                ConnectionPhase::Connected
+                    | ConnectionPhase::Preparing
+                    | ConnectionPhase::Starting
+                    | ConnectionPhase::ControlApiLost
+            ) {
+                println!(
+                    "澄流后台服务仍在运行（状态：{:?}，节点：{}）。随时执行 `sudo chengliu-tui` 重新接入，或执行 `sudo chengliu-tui disconnect` 断开连接。",
+                    snap.phase,
+                    snap.active_node.as_deref().unwrap_or("-")
+                );
+            } else {
+                println!(
+                    "已退出界面（后台服务 PID {} 待命中）。随时执行 `sudo chengliu-tui` 重新接入，或执行 `sudo chengliu-tui stop` 停止服务。",
+                    service.daemon_pid().unwrap_or(0)
+                );
+            }
         }
-        if let Some(p) = cli.port {
-            prefs.local_proxy_port = p;
-        }
-        svc.update_preferences(prefs).map_err(|e| e.user_message)?;
+        Ok(())
     }
 
-    run_tui_loop(svc, data_root, env_report).await
+    #[cfg(not(unix))]
+    {
+        let (svc, _lock) = init_local_service(&data_root, cli.mode, cli.port, true).await?;
+        let env_report = LinuxEnvironmentReport::probe();
+        let _ = run_tui_loop(ServiceClient::Local(svc), data_root, env_report, None).await?;
+        Ok(())
+    }
 }
 
-fn run_doctor(store: &ProfileStore) {
+async fn resolve_cli_client(
+    data_root: &Path,
+    #[cfg(unix)] socket_path: &Path,
+) -> Result<ServiceClient, String> {
+    #[cfg(unix)]
+    if let Some(d) = daemon::try_connect_existing(socket_path).await {
+        return Ok(ServiceClient::Daemon(Box::new(d)));
+    }
+    let store = ProfileStore::new(data_root.to_path_buf()).map_err(|e| e.user_message)?;
+    let runtime = build_runtime(store.clone());
+    let svc =
+        AppService::new(store, runtime, AppConfig::default()).map_err(|e| e.user_message)?;
+    Ok(ServiceClient::Local(svc))
+}
+
+fn run_doctor(store: &ProfileStore, daemon_pid: Option<u32>, socket_path: Option<&Path>) {
     let report = LinuxEnvironmentReport::probe();
     let manifest = current_manifest();
     let bundled_dir = std::env::current_exe()
@@ -247,6 +524,16 @@ fn run_doctor(store: &ProfileStore) {
     );
     println!("数据目录    : {}", store.root().display());
     println!(
+        "后台服务    : {}{}",
+        match daemon_pid {
+            Some(pid) => format!("运行中 (PID {pid})"),
+            None => "未运行（执行 `sudo chengliu-tui` 时将自动拉起）".to_string(),
+        },
+        socket_path
+            .map(|p| format!(" · {}", p.display()))
+            .unwrap_or_default()
+    );
+    println!(
         "代理核心    : v{} ({}) · {}",
         core_info.target_version,
         core_info.target_arch,
@@ -267,7 +554,11 @@ fn run_doctor(store: &ProfileStore) {
     );
     println!(
         "TUN 权限    : /dev/net/tun={} · root={}",
-        if report.tun_device_exists { "存在" } else { "缺失" },
+        if report.tun_device_exists {
+            "存在"
+        } else {
+            "缺失"
+        },
         report.is_root
     );
     if report.can_start_tun() {
@@ -306,21 +597,29 @@ fn run_doctor(store: &ProfileStore) {
     );
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
+struct LoopOutcome {
+    detached: bool,
+    daemon_lost: bool,
+}
+
 async fn run_tui_loop(
-    svc: Arc<AppService>,
+    svc: ServiceClient,
     data_root: std::path::PathBuf,
     env_report: LinuxEnvironmentReport,
-) -> Result<(), String> {
+    mut daemon_closed: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<LoopOutcome, String> {
     let mut guard = terminal::TerminalGuard::enter()
         .map_err(|e| format!("无法初始化终端（请确认在 TTY/SSH/tmux 交互终端中运行）：{e}"))?;
 
     let (bg_tx, mut bg_rx) = mpsc::unbounded_channel::<BgMessage>();
-    let mut app = TuiApp::new(Arc::clone(&svc), data_root, env_report, bg_tx);
+    let mut app = TuiApp::new(svc.clone(), data_root, env_report, bg_tx);
     app.refresh_portal_background();
 
     let mut event_rx = svc.subscribe_events();
     let mut term_events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut daemon_lost = false;
     #[cfg(unix)]
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
@@ -345,14 +644,34 @@ async fn run_tui_loop(
                         app.snapshot = svc.get_snapshot();
                         app.clamp_selections();
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        daemon_lost = svc.is_daemon() && !app.exiting;
+                        break;
+                    }
                 }
+            }
+            _ = async {
+                if let Some(rx) = daemon_closed.as_mut() {
+                    let _ = rx.changed().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                if !app.exiting {
+                    daemon_lost = true;
+                }
+                break;
             }
             maybe_term = term_events.next() => {
                 match maybe_term {
                     Some(Ok(Event::Key(key))) => app.handle_key(key),
                     Some(Ok(Event::Resize(_, _))) => {}
-                    Some(Err(_)) | None => break,
+                    Some(Err(_)) | None => {
+                        if svc.is_daemon() {
+                            app.detached = true;
+                        }
+                        break;
+                    }
                     _ => {}
                 }
             }
@@ -366,11 +685,16 @@ async fn run_tui_loop(
                 #[cfg(not(unix))]
                 std::future::pending::<()>().await;
             } => {
-                app.begin_safe_exit();
+                // Closing the TUI client only detaches in daemon mode;
+                // stopping the daemon itself disconnects and cleans up TUN.
+                app.detach_or_exit();
             }
         }
     }
 
     drop(guard);
-    Ok(())
+    Ok(LoopOutcome {
+        detached: app.detached,
+        daemon_lost,
+    })
 }

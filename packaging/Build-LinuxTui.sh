@@ -222,23 +222,37 @@ with or endorsed by the sing-box authors.
 EOF
 fi
 
+if [ -f "${SCRIPT_DIR}/chengliu-tui.service" ]; then
+  install -m 0644 "${SCRIPT_DIR}/chengliu-tui.service" "${STAGE_DIR}/chengliu-tui.service"
+fi
+
 cat > "${STAGE_DIR}/README.txt" <<EOF
 澄流 (Chengliu) Linux / WSL2 终端客户端 v${VERSION} (${ARCH})
 ==========================================================
 
-1. 环境自检（推荐首次运行，可免 root 执行）：
+1. 环境自检（可免 root 执行）：
    ./chengliu-tui doctor
 
-2. 进入全屏交互式 TUI（Linux TUI 默认 TUN 模式，需要 root 权限）：
+2. 进入全屏交互式 TUI（自动拉起/接入后台守护服务，首次运行默认 TUN 模式，需 root）：
    sudo ./chengliu-tui
+   - 按 q / Ctrl+C 仅退出界面，连接继续在后台运行
+   - 按 Q（Shift+Q）断开连接并停止后台守护服务
 
-3. 非交互命令：
-   sudo ./chengliu-tui core inspect
-   sudo ./chengliu-tui core install
+3. 后台连接管理命令：
+   sudo ./chengliu-tui connect         # 通过后台服务启动连接
+   sudo ./chengliu-tui status          # 查看实时状态（支持 --json）
+   sudo ./chengliu-tui disconnect      # 断开连接（保留后台服务）
+   sudo ./chengliu-tui stop            # 断开连接并停止后台服务
+   sudo ./chengliu-tui core inspect    # 检查内核状态
+   sudo ./chengliu-tui core install    # 校验/安装内核
    sudo ./chengliu-tui import --file /path/to/config.json --activate
-   sudo ./chengliu-tui status
 
-4. 如需切换本地代理（LocalProxy）模式：
+4. 如需开机自启，可安装附带的 systemd 服务单元：
+   sudo cp chengliu-tui.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now chengliu-tui
+
+5. 如需切换本地代理（LocalProxy）模式：
    sudo ./chengliu-tui --mode local --port 3067
    export http_proxy=http://127.0.0.1:3067
    export https_proxy=http://127.0.0.1:3067

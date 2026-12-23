@@ -150,10 +150,11 @@ fn render_header(frame: &mut Frame, app: &TuiApp, area: Rect) {
         Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(MUTED))
-            .title(if app.env_report.is_wsl {
-                " WSL2 "
-            } else {
-                " Linux "
+            .title(match (app.env_report.is_wsl, app.service.is_daemon()) {
+                (true, true) => " WSL2·后台 ",
+                (true, false) => " WSL2 ",
+                (false, true) => " Linux·后台 ",
+                (false, false) => " Linux ",
             }),
     );
     frame.render_widget(status, cols[1]);
@@ -177,19 +178,19 @@ fn render_banner(frame: &mut Frame, app: &TuiApp, area: Rect) {
 fn render_footer(frame: &mut Frame, app: &TuiApp, area: Rect) {
     let hint = match app.tab {
         Tab::Overview => {
-            " [c/Enter]连接/断开  [m]切换模式  [r]分流模式  [s]同步  [R]检查恢复  [K]安装核心  [?]帮助  [q]退出 "
+            " [c/Enter]连接/断开  [m]切换模式  [r]分流  [s]同步  [?]帮助  [q]后台分离  [Q]断开停止 "
         }
         Tab::Nodes => {
-            " [j/k]移动  [Enter]切换节点  [/]搜索  [f]筛选协议  [p]单测  [P]全测  [b]测速优选  [Esc]取消  [q]退出 "
+            " [j/k]移动  [Enter]切换节点  [/]搜索  [f]协议  [p]单测  [P]全测  [b]优选  [q]分离  [Q]停止 "
         }
         Tab::Profiles => {
-            " [i]导入文件  [u]导入URL  [l]登录SBM  [Enter/a]启用  [y]同步  [A]公告  [b]回退  [d]删除  [L]登出 "
+            " [i]文件  [u]URL  [l]登录SBM  [Enter/a]启用  [y]同步  [A]公告  [b]回退  [d]删除  [q]分离 "
         }
         Tab::Logs => {
-            " [j/k]滚动  [g]顶部  [f]级别过滤  [Space]暂停  [d]启动诊断  [e]导出  [C]清空  [R]检查恢复 "
+            " [j/k]滚动  [g]顶部  [f]级别  [Space]暂停  [d]诊断  [e]导出  [C]清空  [q]分离  [Q]停止 "
         }
         Tab::Settings => {
-            " [j/k]选择  [Enter/Space]修改/执行  [X]清空当前规则列表  [K]安装核心  [U]检查更新  [?]帮助  [q]退出 "
+            " [j/k]选择  [Enter/Space]修改/执行  [X]清空规则  [K]核心  [U]更新  [q]分离  [Q]停止 "
         }
     };
     let footer = Paragraph::new(Line::from(Span::styled(hint, Style::default().fg(MUTED))))
@@ -241,7 +242,8 @@ fn render_modal(frame: &mut Frame, modal: &ModalState, area: Rect) {
                 Line::from("全局快捷键："),
                 Line::from("  1–5 / Tab / Shift+Tab : 切换页面（概览 / 节点 / 配置 / 日志 / 设置）"),
                 Line::from("  ?                     : 显示或关闭本帮助"),
-                Line::from("  q / Ctrl+C            : 安全断开并退出（断开中再按 Ctrl+C 强制退出）"),
+                Line::from("  q / Ctrl+C            : 仅退出界面，保持后台服务与连接继续运行"),
+                Line::from("  Q (Shift+Q)           : 安全断开连接并停止后台守护服务"),
                 Line::from(""),
                 Line::from("常用操作："),
                 Line::from("  概览页 : c/Enter 连接或断开 · m 切换 LocalProxy/TUN · r 热切 rule/global/direct"),
@@ -650,7 +652,15 @@ mod tests {
             has_nft: true,
             has_iptables: true,
         };
-        (TuiApp::new(svc, dir.path().to_path_buf(), report, tx), dir)
+        (
+            TuiApp::new(
+                crate::client::ServiceClient::Local(svc),
+                dir.path().to_path_buf(),
+                report,
+                tx,
+            ),
+            dir,
+        )
     }
 
     #[test]

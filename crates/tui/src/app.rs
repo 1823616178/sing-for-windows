@@ -1,4 +1,4 @@
-use chengliu_app::AppService;
+use crate::client::ServiceClient;
 use chengliu_contract::{
     AppError, AppEvent, AppMatchKind, AppRule, AppRuleTarget, AppSnapshot, ConnectionPhase,
     ImportPreview, IpRule, IpTarget, LocalProxyRoutingMode, LogLevel, NodeSummary, ProfileSummary,
@@ -7,7 +7,6 @@ use chengliu_contract::{
 use chengliu_linux_runtime::LinuxEnvironmentReport;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -187,7 +186,7 @@ pub enum BgMessage {
 }
 
 pub struct TuiApp {
-    pub service: Arc<AppService>,
+    pub service: ServiceClient,
     pub data_root: std::path::PathBuf,
     pub snapshot: AppSnapshot,
     pub env_report: LinuxEnvironmentReport,
@@ -214,6 +213,7 @@ pub struct TuiApp {
     pub toast: Option<(String, Instant)>,
     pub busy_message: Option<String>,
     pub exiting: bool,
+    pub detached: bool,
     pub should_quit: bool,
     pub bg_tx: mpsc::UnboundedSender<BgMessage>,
     last_session_id: Option<String>,
@@ -221,7 +221,7 @@ pub struct TuiApp {
 
 impl TuiApp {
     pub fn new(
-        service: Arc<AppService>,
+        service: ServiceClient,
         data_root: std::path::PathBuf,
         env_report: LinuxEnvironmentReport,
         bg_tx: mpsc::UnboundedSender<BgMessage>,
@@ -256,6 +256,7 @@ impl TuiApp {
             toast: None,
             busy_message: None,
             exiting: false,
+            detached: false,
             should_quit: false,
             bg_tx,
             last_session_id,
@@ -579,22 +580,36 @@ impl TuiApp {
         }
     }
 
-    pub fn begin_safe_exit(&mut self) {
+    pub fn detach_or_exit(&mut self) {
+        if self.service.is_daemon() {
+            // Leave background daemon and any active proxy/TUN session running.
+            self.detached = true;
+            self.should_quit = true;
+            return;
+        }
+        self.begin_stop_and_exit();
+    }
+
+    pub fn begin_stop_and_exit(&mut self) {
         if self.exiting {
             // Second Ctrl+C force exits cleanly after restoring terminal.
             self.should_quit = true;
             return;
         }
-        if !self.is_connected_or_degraded() && !self.is_busy_connecting() {
+        if !self.is_connected_or_degraded() && !self.is_busy_connecting() && !self.service.is_daemon() {
             self.should_quit = true;
             return;
         }
         self.exiting = true;
-        self.busy_message = Some("正在安全断开连接并还原网络，请稍候（再按 Ctrl+C 强制退出）…".into());
-        let svc = Arc::clone(&self.service);
+        self.busy_message = Some(if self.service.is_daemon() {
+            "正在断开连接并停止后台服务，请稍候（再按 Ctrl+C 强制退出）…".into()
+        } else {
+            "正在安全断开连接并还原网络，请稍候（再按 Ctrl+C 强制退出）…".into()
+        });
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
-            let snap = svc.get_snapshot();
+            let snap = svc.fetch_snapshot().await.unwrap_or_else(|_| svc.get_snapshot());
             if let Some(op) = snap.operation_id {
                 let _ = svc.cancel_operation(op).await;
             }
@@ -602,6 +617,7 @@ impl TuiApp {
             let _ = svc.cleanup_unused_portal_logins().await;
             match res {
                 Ok(after) if after.recovery_items.is_empty() && !after.cleanup_required => {
+                    let _ = svc.daemon_shutdown().await;
                     let _ = tx.send(BgMessage::ExitPrepared(None));
                 }
                 Ok(after) => {
@@ -627,7 +643,11 @@ impl TuiApp {
 
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            self.begin_safe_exit();
+            if self.exiting {
+                self.should_quit = true;
+            } else {
+                self.detach_or_exit();
+            }
             return;
         }
 
@@ -660,7 +680,10 @@ impl TuiApp {
 
         match key.code {
             KeyCode::Char('q') => {
-                self.begin_safe_exit();
+                self.detach_or_exit();
+            }
+            KeyCode::Char('Q') => {
+                self.begin_stop_and_exit();
             }
             KeyCode::Char('?') => {
                 self.modal = Some(ModalState::Help);
@@ -870,45 +893,73 @@ impl TuiApp {
                 self.log_scroll = 0;
             }
             KeyCode::Char('C') => {
-                match self.service.clear_logs() {
-                    Ok(_) => self.set_toast("已清空日志与启动诊断"),
-                    Err(e) => self.set_toast(format!("清空日志失败：{}", e.user_message)),
-                }
+                let svc = self.service.clone();
+                let tx = self.bg_tx.clone();
+                tokio::spawn(async move {
+                    match svc.clear_logs().await {
+                        Ok(_) => {
+                            let _ = tx.send(BgMessage::Toast("已清空日志与启动诊断".into()));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(BgMessage::Error("清空日志失败".into(), e));
+                        }
+                    }
+                });
             }
             KeyCode::Char('e') => {
-                let text = self.service.export_sanitized_logs();
-                let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
-                let path = self.data_root.join(format!("logs-export-{ts}.txt"));
-                let write_res = (|| -> std::io::Result<()> {
-                    std::fs::create_dir_all(&self.data_root)?;
-                    if chengliu_storage::reject_symlinks_or_reparse_points(&path).is_err() {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            "symlink path rejected",
-                        ));
+                let svc = self.service.clone();
+                let data_root = self.data_root.clone();
+                let tx = self.bg_tx.clone();
+                tokio::spawn(async move {
+                    let text = match svc.export_sanitized_logs().await {
+                        Ok(t) => t,
+                        Err(e) => {
+                            let _ = tx.send(BgMessage::Error("导出日志失败".into(), e));
+                            return;
+                        }
+                    };
+                    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+                    let path = data_root.join(format!("logs-export-{ts}.txt"));
+                    let write_res = (|| -> std::io::Result<()> {
+                        std::fs::create_dir_all(&data_root)?;
+                        if chengliu_storage::reject_symlinks_or_reparse_points(&path).is_err() {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::PermissionDenied,
+                                "symlink path rejected",
+                            ));
+                        }
+                        #[cfg(unix)]
+                        {
+                            use std::io::Write;
+                            use std::os::unix::fs::OpenOptionsExt;
+                            let mut f = std::fs::OpenOptions::new()
+                                .create(true)
+                                .truncate(true)
+                                .write(true)
+                                .mode(0o600)
+                                .open(&path)?;
+                            f.write_all(text.as_bytes())?;
+                        }
+                        #[cfg(not(unix))]
+                        {
+                            std::fs::write(&path, text)?;
+                        }
+                        Ok(())
+                    })();
+                    match write_res {
+                        Ok(()) => {
+                            let _ = tx.send(BgMessage::Toast(format!(
+                                "已导出脱敏日志至 {}",
+                                path.display()
+                            )));
+                        }
+                        Err(_) => {
+                            let _ = tx.send(BgMessage::Toast(
+                                "导出日志失败，请检查数据目录权限".into(),
+                            ));
+                        }
                     }
-                    #[cfg(unix)]
-                    {
-                        use std::io::Write;
-                        use std::os::unix::fs::OpenOptionsExt;
-                        let mut f = std::fs::OpenOptions::new()
-                            .create(true)
-                            .truncate(true)
-                            .write(true)
-                            .mode(0o600)
-                            .open(&path)?;
-                        f.write_all(text.as_bytes())?;
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        std::fs::write(&path, text)?;
-                    }
-                    Ok(())
-                })();
-                match write_res {
-                    Ok(()) => self.set_toast(format!("已导出脱敏日志至 {}", path.display())),
-                    Err(_) => self.set_toast("导出日志失败，请检查数据目录权限"),
-                }
+                });
             }
             KeyCode::Char('R') => self.spawn_recheck_recovery(),
             _ => {}
@@ -1135,7 +1186,10 @@ impl TuiApp {
                     } else {
                         let mut prefs = self.snapshot.preferences.clone();
                         prefs.portal_base_url = Some(base_url.trim().to_owned());
-                        let _ = self.service.update_preferences(prefs);
+                        let svc_p = self.service.clone();
+                        tokio::spawn(async move {
+                            let _ = svc_p.update_preferences(prefs).await;
+                        });
                         self.spawn_portal_login(
                             base_url.trim().to_owned(),
                             username.trim().to_owned(),
@@ -1193,9 +1247,9 @@ impl TuiApp {
                 mut selected,
             } => match key.code {
                 KeyCode::Esc => {
-                    let svc = Arc::clone(&self.service);
+                    let svc = self.service.clone();
                     tokio::spawn(async move {
-                        let _ = svc.discard_portal_login(&waiting_id).await;
+                        let _ = svc.discard_portal_login(waiting_id).await;
                     });
                     self.set_toast("已取消本次登录并撤销临时会话");
                 }
@@ -1247,9 +1301,9 @@ impl TuiApp {
             } => match key.code {
                 KeyCode::Esc => {
                     let pid = preview.preview_id.clone();
-                    let svc = Arc::clone(&self.service);
+                    let svc = self.service.clone();
                     tokio::spawn(async move {
-                        let _ = svc.discard_portal_login(&pid).await;
+                        let _ = svc.discard_portal_login(pid).await;
                     });
                 }
                 KeyCode::Enter if !staging => {
@@ -1288,13 +1342,20 @@ impl TuiApp {
                         profile_name.trim().to_owned()
                     };
                     let pid = preview.preview_id.clone();
-                    match self.service.save_preview_only(pid, final_name.clone()) {
-                        Ok(_) => {
-                            self.snapshot = self.service.get_snapshot();
-                            self.set_toast(format!("已仅保存配置「{final_name}」"));
+                    let svc = self.service.clone();
+                    let tx = self.bg_tx.clone();
+                    tokio::spawn(async move {
+                        match svc.save_preview_only(pid, final_name.clone()).await {
+                            Ok(_) => {
+                                let _ = tx.send(BgMessage::Toast(format!(
+                                    "已仅保存配置「{final_name}」"
+                                )));
+                            }
+                            Err(e) => {
+                                let _ = tx.send(BgMessage::Error("保存失败".into(), e));
+                            }
                         }
-                        Err(e) => self.set_toast(format!("保存失败：{}", e.user_message)),
-                    }
+                    });
                 }
                 KeyCode::Backspace if !staging => {
                     profile_name.pop();
@@ -1380,17 +1441,7 @@ impl TuiApp {
                             IpTarget::Direct
                         },
                     });
-                    if let Err(e) = self.service.update_preferences(prefs) {
-                        self.set_toast(format!("规则无效：{}", e.user_message));
-                        self.modal = Some(ModalState::AddIpRule {
-                            cidr,
-                            target_proxy,
-                            focus,
-                        });
-                    } else {
-                        self.snapshot = self.service.get_snapshot();
-                        self.set_toast("已添加自定义 IP 分流规则（重连后生效）");
-                    }
+                    self.save_preferences(prefs, "已添加自定义 IP 分流规则（重连后生效）");
                 }
                 KeyCode::Backspace if focus == 0 => {
                     cidr.pop();
@@ -1466,18 +1517,7 @@ impl TuiApp {
                         target,
                         label: None,
                     });
-                    if let Err(e) = self.service.update_preferences(prefs) {
-                        self.set_toast(format!("进程规则无效：{}", e.user_message));
-                        self.modal = Some(ModalState::AddAppRule {
-                            value,
-                            is_path,
-                            target,
-                            focus,
-                        });
-                    } else {
-                        self.snapshot = self.service.get_snapshot();
-                        self.set_toast("已添加进程分流规则（重连后生效）");
-                    }
+                    self.save_preferences(prefs, "已添加进程分流规则（重连后生效）");
                 }
                 KeyCode::Backspace if focus == 0 => {
                     value.pop();
@@ -1510,13 +1550,19 @@ impl TuiApp {
     }
 
     fn save_preferences(&mut self, prefs: chengliu_contract::UserPreferences, ok_msg: impl Into<String>) {
-        match self.service.update_preferences(prefs) {
-            Ok(_) => {
-                self.snapshot = self.service.get_snapshot();
-                self.set_toast(ok_msg);
+        let svc = self.service.clone();
+        let tx = self.bg_tx.clone();
+        let msg = ok_msg.into();
+        tokio::spawn(async move {
+            match svc.update_preferences(prefs).await {
+                Ok(_) => {
+                    let _ = tx.send(BgMessage::Toast(msg));
+                }
+                Err(e) => {
+                    let _ = tx.send(BgMessage::Error("保存设置失败".into(), e));
+                }
             }
-            Err(e) => self.set_toast(format!("保存设置失败：{}", e.user_message)),
-        }
+        });
     }
 
     fn toggle_proxy_mode(&mut self) {
@@ -1541,11 +1587,13 @@ impl TuiApp {
         };
         let mut prefs = self.snapshot.preferences.clone();
         prefs.local_proxy_routing_mode = next;
-        let _ = self.service.update_preferences(prefs);
-        if self.is_connected_or_degraded() && self.effective_proxy_mode() == ProxyMode::LocalProxy {
-            let svc = Arc::clone(&self.service);
-            let tx = self.bg_tx.clone();
-            tokio::spawn(async move {
+        let hot_switch = self.is_connected_or_degraded()
+            && self.effective_proxy_mode() == ProxyMode::LocalProxy;
+        let svc = self.service.clone();
+        let tx = self.bg_tx.clone();
+        tokio::spawn(async move {
+            let _ = svc.update_preferences(prefs).await;
+            if hot_switch {
                 match svc.set_routing_mode(next).await {
                     Ok(_) => {
                         let _ = tx.send(BgMessage::Toast(format!(
@@ -1557,11 +1605,13 @@ impl TuiApp {
                         let _ = tx.send(BgMessage::Error("切换分流模式失败".into(), e));
                     }
                 }
-            });
-        } else {
-            self.snapshot = self.service.get_snapshot();
-            self.set_toast(format!("默认分流模式已设为 {}", next.as_clash_mode()));
-        }
+            } else {
+                let _ = tx.send(BgMessage::Toast(format!(
+                    "默认分流模式已设为 {}",
+                    next.as_clash_mode()
+                )));
+            }
+        });
     }
 
     fn probable_node_tags(&self) -> Vec<String> {
@@ -1594,7 +1644,7 @@ impl TuiApp {
             return;
         }
         self.busy_message = Some("正在启动连接…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             match svc.connect(profile.id, profile.revision).await {
@@ -1610,7 +1660,7 @@ impl TuiApp {
 
     fn spawn_disconnect(&mut self) {
         self.busy_message = Some("正在断开连接…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             match svc.disconnect(None).await {
@@ -1628,7 +1678,7 @@ impl TuiApp {
         let Some(op) = self.snapshot.operation_id.clone() else {
             return;
         };
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             match svc.cancel_operation(op).await {
@@ -1643,7 +1693,7 @@ impl TuiApp {
     }
 
     fn spawn_resync(&mut self) {
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             match svc.resync_session().await {
@@ -1659,7 +1709,7 @@ impl TuiApp {
 
     fn spawn_recheck_recovery(&mut self) {
         self.busy_message = Some("正在核查网络恢复状态…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             match svc.recheck_recovery().await {
@@ -1688,7 +1738,7 @@ impl TuiApp {
             .or_else(|| self.active_profile().and_then(|p| p.selector_tag.clone()))
             .unwrap_or_else(|| "proxy".to_string());
         let sid = self.snapshot.session_id.clone();
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         let tag_label = member_tag.clone();
         tokio::spawn(async move {
@@ -1721,7 +1771,7 @@ impl TuiApp {
         let generation = self.probe_generation;
         self.probe_summary = Some(format!("正在测速（共 {} 个节点）…", tags.len()));
 
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             let chunks: Vec<Vec<String>> = tags
@@ -1738,12 +1788,7 @@ impl TuiApp {
                             .enumerate()
                             .map(|(k, tag)| {
                                 let delay = batch.delays.get(k).copied().flatten();
-                                let country = batch
-                                    .countries
-                                    .get(k)
-                                    .copied()
-                                    .flatten()
-                                    .map(str::to_string);
+                                let country = batch.countries.get(k).and_then(|c| c.clone());
                                 (tag, delay, country)
                             })
                             .collect();
@@ -1771,10 +1816,10 @@ impl TuiApp {
 
     fn spawn_preview_file(&mut self, file_path: String, suggested_name: Option<String>) {
         self.busy_message = Some("正在解析并安全检查本地配置…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
-            match svc.preview_import_file(file_path, suggested_name) {
+            match svc.preview_import_file(file_path, suggested_name).await {
                 Ok(preview) => {
                     let _ = tx.send(BgMessage::PreviewReady {
                         preview: Box::new(preview),
@@ -1794,7 +1839,7 @@ impl TuiApp {
         suggested_name: Option<String>,
     ) {
         self.busy_message = Some("正在拉取远程配置…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             match svc.preview_import_url(raw_url, allow_http, suggested_name).await {
@@ -1812,31 +1857,11 @@ impl TuiApp {
 
     fn spawn_portal_login(&mut self, base_url: String, user_name: String, password: String) {
         self.busy_message = Some("正在登录 SBM 账号并获取配置…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
-            match svc
-                .begin_portal_login(base_url, user_name, password, None, None, None)
-                .await
-            {
-                Ok(chengliu_app::service::LoginStep::Ready(preview)) => {
-                    let _ = tx.send(BgMessage::PreviewReady { preview });
-                }
-                Ok(chengliu_app::service::LoginStep::Waiting {
-                    waiting_id,
-                    applied,
-                    enabled,
-                    reason,
-                    servers,
-                }) => {
-                    let _ = tx.send(BgMessage::PortalWaiting {
-                        waiting_id,
-                        applied,
-                        enabled,
-                        reason,
-                        servers: servers.into_iter().collect(),
-                    });
-                }
+            match svc.begin_portal_login(base_url, user_name, password).await {
+                Ok(val) => dispatch_login_step(val, &tx, "登录失败"),
                 Err(e) => {
                     let _ = tx.send(BgMessage::Error("登录失败".into(), e));
                 }
@@ -1846,28 +1871,11 @@ impl TuiApp {
 
     fn spawn_resume_portal_login(&mut self, waiting_id: String, server: Option<String>) {
         self.busy_message = Some("正在重试获取 SBM 节点配置…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             match svc.resume_portal_login(waiting_id, server).await {
-                Ok(chengliu_app::service::LoginStep::Ready(preview)) => {
-                    let _ = tx.send(BgMessage::PreviewReady { preview });
-                }
-                Ok(chengliu_app::service::LoginStep::Waiting {
-                    waiting_id,
-                    applied,
-                    enabled,
-                    reason,
-                    servers,
-                }) => {
-                    let _ = tx.send(BgMessage::PortalWaiting {
-                        waiting_id,
-                        applied,
-                        enabled,
-                        reason,
-                        servers: servers.into_iter().collect(),
-                    });
-                }
+                Ok(val) => dispatch_login_step(val, &tx, "重试获取失败"),
                 Err(e) => {
                     let _ = tx.send(BgMessage::Error("重试获取失败".into(), e));
                 }
@@ -1877,7 +1885,7 @@ impl TuiApp {
 
     fn spawn_stage_rules(&mut self, preview_id: String, raw_sha256: String, consent_http: bool) {
         self.busy_message = Some("正在暂存分流规则并执行 sing-box check…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             match svc.stage_rules(preview_id, raw_sha256, consent_http).await {
@@ -1893,11 +1901,11 @@ impl TuiApp {
 
     fn spawn_commit_profile(&mut self, staged_id: String, profile_name: String) {
         self.busy_message = Some("正在保存并启用配置…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         let name_out = profile_name.clone();
         tokio::spawn(async move {
-            match svc.commit_profile(staged_id, profile_name, None, true) {
+            match svc.commit_profile(staged_id, profile_name, None, true).await {
                 Ok(_) => {
                     let _ = tx.send(BgMessage::ProfileCommitted(name_out));
                 }
@@ -1910,7 +1918,7 @@ impl TuiApp {
 
     fn spawn_activate_profile(&mut self, profile_id: String) {
         self.busy_message = Some("正在切换活动配置…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             match svc.activate_profile(profile_id, true).await {
@@ -1925,24 +1933,33 @@ impl TuiApp {
     }
 
     fn spawn_rollback_profile(&mut self, profile_id: String) {
-        match self.service.rollback_profile(profile_id) {
-            Ok(sum) => {
-                self.snapshot = self.service.get_snapshot();
-                self.set_toast(format!("已回退至第 {} 版", sum.revision));
+        let svc = self.service.clone();
+        let tx = self.bg_tx.clone();
+        tokio::spawn(async move {
+            match svc.rollback_profile(profile_id).await {
+                Ok(sum) => {
+                    let _ = tx.send(BgMessage::Toast(format!("已回退至第 {} 版", sum.revision)));
+                }
+                Err(e) => {
+                    let _ = tx.send(BgMessage::Error("回退失败".into(), e));
+                }
             }
-            Err(e) => self.set_toast(format!("回退失败：{}", e.user_message)),
-        }
+        });
     }
 
     fn spawn_delete_profile(&mut self, profile_id: String) {
-        match self.service.delete_profile(profile_id) {
-            Ok(_) => {
-                self.snapshot = self.service.get_snapshot();
-                self.clamp_selections();
-                self.set_toast("已删除配置");
+        let svc = self.service.clone();
+        let tx = self.bg_tx.clone();
+        tokio::spawn(async move {
+            match svc.delete_profile(profile_id).await {
+                Ok(_) => {
+                    let _ = tx.send(BgMessage::Toast("已删除配置".into()));
+                }
+                Err(e) => {
+                    let _ = tx.send(BgMessage::Error("删除失败".into(), e));
+                }
             }
-            Err(e) => self.set_toast(format!("删除失败：{}", e.user_message)),
-        }
+        });
     }
 
     fn spawn_sync_portal_or_refresh(&mut self) {
@@ -1955,10 +1972,10 @@ impl TuiApp {
                 .map(|p| p.revision)
                 .unwrap_or(1);
             self.busy_message = Some("正在同步 SBM 账号配置…".into());
-            let svc = Arc::clone(&self.service);
+            let svc = self.service.clone();
             let tx = self.bg_tx.clone();
             tokio::spawn(async move {
-                match svc.sync_portal_config(&pid, rev).await {
+                match svc.sync_portal_config(pid, rev).await {
                     Ok(res) => {
                         let text = serde_json::to_value(&res)
                             .ok()
@@ -1981,7 +1998,7 @@ impl TuiApp {
         } else if let Some(p) = self.snapshot.profiles.get(self.profile_selected).cloned() {
             if p.source_kind == chengliu_contract::ProfileSourceKind::RemoteUrl {
                 self.busy_message = Some("正在刷新远程订阅…".into());
-                let svc = Arc::clone(&self.service);
+                let svc = self.service.clone();
                 let tx = self.bg_tx.clone();
                 tokio::spawn(async move {
                     match svc.refresh_profile_preview(p.id, p.source_is_http).await {
@@ -2007,10 +2024,10 @@ impl TuiApp {
             return;
         };
         self.busy_message = Some("正在退出 SBM 账号…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
-            match svc.portal_logout(&pid).await {
+            match svc.portal_logout(pid).await {
                 Ok(_) => {
                     let _ = tx.send(BgMessage::Toast("已退出 SBM 账号并清理本地令牌".into()));
                 }
@@ -2027,23 +2044,19 @@ impl TuiApp {
         let Some(pid) = self.snapshot.portal_profile_id.clone() else {
             return;
         };
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
-            match svc.portal_overview(&pid).await {
-                Ok(ov) => {
-                    if let Ok(val) = serde_json::to_value(&ov) {
-                        let _ = tx.send(BgMessage::PortalOverview(val));
-                    }
+            match svc.portal_overview(pid.clone()).await {
+                Ok(val) => {
+                    let _ = tx.send(BgMessage::PortalOverview(val));
                 }
                 Err(e) => {
                     let _ = tx.send(BgMessage::PortalError(e.user_message));
                 }
             }
-            if let Ok(ann) = svc.portal_announcements(&pid).await {
-                if let Ok(val) = serde_json::to_value(&ann) {
-                    let _ = tx.send(BgMessage::PortalAnnouncements(val));
-                }
+            if let Ok(val) = svc.portal_announcements(pid).await {
+                let _ = tx.send(BgMessage::PortalAnnouncements(val));
             }
         });
     }
@@ -2082,7 +2095,7 @@ impl TuiApp {
 
     fn spawn_install_core_online(&mut self) {
         self.busy_message = Some("正在下载并校验官方 sing-box 内核…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             match svc.prepare_core_online().await {
@@ -2101,7 +2114,7 @@ impl TuiApp {
 
     fn spawn_check_update(&mut self) {
         self.busy_message = Some("正在检查 GitHub Releases 更新…".into());
-        let svc = Arc::clone(&self.service);
+        let svc = self.service.clone();
         let tx = self.bg_tx.clone();
         tokio::spawn(async move {
             match svc.check_app_update().await {
@@ -2119,5 +2132,55 @@ impl TuiApp {
                 }
             }
         });
+    }
+}
+
+fn dispatch_login_step(
+    val: serde_json::Value,
+    tx: &mpsc::UnboundedSender<BgMessage>,
+    err_ctx: &str,
+) {
+    if let Some(waiting_id) = val.get("waiting_id").and_then(|v| v.as_str()) {
+        let applied = val.get("applied").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let enabled = val.get("enabled").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let reason = val
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let servers = val
+            .get("servers")
+            .and_then(|v| v.as_object())
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or(k).to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let _ = tx.send(BgMessage::PortalWaiting {
+            waiting_id: waiting_id.to_string(),
+            applied,
+            enabled,
+            reason,
+            servers,
+        });
+        return;
+    }
+    match serde_json::from_value::<ImportPreview>(val) {
+        Ok(preview) => {
+            let _ = tx.send(BgMessage::PreviewReady {
+                preview: Box::new(preview),
+            });
+        }
+        Err(_) => {
+            let _ = tx.send(BgMessage::Error(
+                err_ctx.into(),
+                AppError::new(
+                    chengliu_contract::ErrorCode::Internal,
+                    chengliu_contract::ErrorStage::Internal,
+                    "无法解析 SBM 登录返回内容",
+                ),
+            ));
+        }
     }
 }

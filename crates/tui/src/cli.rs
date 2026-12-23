@@ -18,6 +18,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub data_dir: Option<PathBuf>,
 
+    /// 指定后台守护服务控制 Socket 路径（默认 /run/chengliu/control.sock 或 <data-dir>/control.sock）
+    #[arg(long, global = true)]
+    pub socket: Option<PathBuf>,
+
     /// 启动时切换代理接入模式（首次运行默认 tun；可选 local）
     #[arg(long, value_enum)]
     pub mode: Option<ModeArg>,
@@ -26,14 +30,30 @@ pub struct Cli {
     #[arg(long)]
     pub port: Option<u16>,
 
-    /// 子命令；省略时进入交互式全屏 TUI
+    /// 子命令；省略时自动接入（或拉起）后台守护服务并进入全屏 TUI
     #[command(subcommand)]
     pub command: Option<Commands>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// 检测无头 Linux / WSL2 环境、TUN 权限、Docker/SSH 排除网段、DNS 与端口可用性
+    /// 启动后台常驻守护服务（前台运行，适合 systemd 或后台托管）
+    Daemon,
+
+    /// 通过后台守护服务启动连接（默认连接当前活动配置）
+    Connect {
+        /// 指定要连接的配置 ID（省略时使用当前活动配置）
+        #[arg(long)]
+        profile: Option<String>,
+    },
+
+    /// 通过后台守护服务断开当前连接（保留后台守护服务运行）
+    Disconnect,
+
+    /// 断开连接并优雅停止后台守护服务
+    Stop,
+
+    /// 检测无头 Linux / WSL2 环境、后台服务、TUN 权限、排除网段、DNS 与端口可用性
     Doctor,
 
     /// 管理官方受控 sing-box 内核

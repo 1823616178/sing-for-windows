@@ -10,7 +10,7 @@ use std::process::Command;
 pub const DEFAULT_LINUX_TUN_INTERFACE: &str = "chengliu-tun";
 const CAP_NET_ADMIN_BIT: u64 = 12;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LinuxEnvironmentReport {
     pub os_pretty_name: String,
     pub kernel_release: String,
