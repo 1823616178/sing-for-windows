@@ -112,6 +112,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 val configPath = intent.getStringExtra(EXTRA_CONFIG_PATH)
                 val profileName = intent.getStringExtra(EXTRA_PROFILE_NAME).orEmpty()
                 val initialNode = intent.getStringExtra(EXTRA_ACTIVE_NODE).orEmpty()
+                val routingMode = intent.getStringExtra(EXTRA_ROUTING_MODE)
                 val allowBypass = intent.getBooleanExtra(EXTRA_ALLOW_BYPASS, false)
                 val excludeSelf = intent.getBooleanExtra(EXTRA_EXCLUDE_SELF, true)
                 val useWakeLock = intent.getBooleanExtra(EXTRA_WAKE_LOCK, false)
@@ -131,6 +132,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                         configPath = configPath,
                         profileName = profileName,
                         initialNode = initialNode,
+                        routingMode = routingMode,
                         allowBypass = allowBypass,
                         excludeSelf = excludeSelf,
                         useWakeLock = useWakeLock,
@@ -162,6 +164,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         configPath: String?,
         profileName: String,
         initialNode: String,
+        routingMode: String?,
         allowBypass: Boolean,
         excludeSelf: Boolean,
         useWakeLock: Boolean,
@@ -256,6 +259,10 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             server.start()
             val options = OverrideOptions()
             server.startOrReloadService(content, options)
+            // libbox restores its cached mode over default_mode. Apply an explicit
+            // app selection before publishing RUNNING or subscribing to telemetry.
+            // Saved launches (tile/boot) can still resume the last live mode.
+            if (routingMode != null) applyClashMode(routingMode)
             if (wakeLockEnabled) {
                 acquireWakeLock()
             }
@@ -831,24 +838,28 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         }
     }
 
+    private fun applyClashMode(mode: String) {
+        val activeClient = synchronized(lock) { commandClient }
+        if (activeClient != null) {
+            activeClient.setClashMode(mode)
+        } else {
+            val standalone = Libbox.newStandaloneCommandClient()
+            try {
+                standalone.setClashMode(mode)
+            } finally {
+                runCatching { standalone.disconnect() }
+            }
+        }
+        currentClashMode = mode
+    }
+
     private fun setClashModeInternal(mode: String): Map<String, Any> {
         if (currentState != STATE_RUNNING) {
             return mapOf("ok" to false, "message" to "当前未建立代理连接")
         }
         val normalized = mode.trim().lowercase()
-        val activeClient = synchronized(lock) { commandClient }
         return try {
-            if (activeClient != null) {
-                activeClient.setClashMode(normalized)
-            } else {
-                val standalone = Libbox.newStandaloneCommandClient()
-                try {
-                    standalone.setClashMode(normalized)
-                } finally {
-                    runCatching { standalone.disconnect() }
-                }
-            }
-            currentClashMode = normalized
+            applyClashMode(normalized)
             updateNotification(
                 title = "澄流 · 已连接",
                 content = connectedNotificationText(),
@@ -1008,6 +1019,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
         const val EXTRA_CONFIG_PATH = "config_path"
         const val EXTRA_PROFILE_NAME = "profile_name"
         const val EXTRA_ACTIVE_NODE = "active_node"
+        const val EXTRA_ROUTING_MODE = "routing_mode"
         const val EXTRA_ALLOW_BYPASS = "allow_bypass"
         const val EXTRA_EXCLUDE_SELF = "exclude_self"
         const val EXTRA_WAKE_LOCK = "wake_lock"
@@ -1365,6 +1377,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
             configPath: String?,
             profileName: String? = null,
             activeNode: String? = null,
+            routingMode: String? = null,
             allowBypass: Boolean = false,
             excludeSelf: Boolean = true,
             wakeLock: Boolean = false,
@@ -1396,6 +1409,7 @@ class ChengliuVpnService : VpnService(), CommandServerHandler {
                 .putExtra(EXTRA_CONFIG_PATH, configPath)
                 .putExtra(EXTRA_PROFILE_NAME, profileName.orEmpty())
                 .putExtra(EXTRA_ACTIVE_NODE, activeNode.orEmpty())
+                .putExtra(EXTRA_ROUTING_MODE, routingMode)
                 .putExtra(EXTRA_ALLOW_BYPASS, allowBypass)
                 .putExtra(EXTRA_EXCLUDE_SELF, excludeSelf)
                 .putExtra(EXTRA_WAKE_LOCK, wakeLock)

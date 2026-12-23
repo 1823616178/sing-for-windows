@@ -82,7 +82,7 @@ class MobileClientBackend extends RustClientBackend {
   List<LiveConnection> _latestConnections = const [];
   int _sessionProxyDownTotal = 0;
   int _sessionProxyUpTotal = 0;
-  bool _outletProbeInFlight = false;
+  Object? _outletProbe;
   List<String> _supportedAbis = const ['arm64-v8a'];
   int _lastNativeLogSeq = 0;
   int _localLogSeq = 1000000;
@@ -371,16 +371,12 @@ class MobileClientBackend extends RustClientBackend {
           _connectionsEvents.add(parsed);
         }
       case 'clash_mode':
+        if (_snapshot.phase != ConnectionPhase.connected) return;
         final rawMode = event['mode']?.toString();
         if (rawMode != null && rawMode.isNotEmpty) {
           final mode = LocalProxyRoutingMode.fromWire(rawMode);
           if (_snapshot.activeRoutingMode != mode) {
-            _snapshot = _replaceSnapshot(
-              activeRoutingMode: mode,
-              preferences: _snapshot.preferences.copyWith(
-                localProxyRoutingMode: mode,
-              ),
-            );
+            _applyRoutingMode(mode);
             _emitSnapshotEvent();
           }
         }
@@ -995,6 +991,7 @@ class MobileClientBackend extends RustClientBackend {
 
   void _clearLiveSessionState() {
     _ensureHeartbeat(false);
+    _outletProbe = null;
     _activeSessionId = null;
     _connectedAt = null;
     _runningProfile = null;
@@ -1070,6 +1067,23 @@ class MobileClientBackend extends RustClientBackend {
     return getSnapshot();
   }
 
+  void _applyRoutingMode(LocalProxyRoutingMode mode) {
+    final changed = _snapshot.effectiveRoutingMode != mode;
+    if (changed) _outletProbe = null;
+    _snapshot = _replaceSnapshot(
+      preferences: _snapshot.preferences.copyWith(localProxyRoutingMode: mode),
+      activeRoutingMode: mode,
+      reachability: changed ? ReachabilityState.unchecked : null,
+      outletIp: changed ? null : _snapshot.outletIp,
+      outletCountryCode: changed ? null : _snapshot.outletCountryCode,
+    );
+    if (changed &&
+        Platform.isAndroid &&
+        _snapshot.phase == ConnectionPhase.connected) {
+      unawaited(refreshOutletIp());
+    }
+  }
+
   @override
   Future<AppSnapshot> setRoutingMode(LocalProxyRoutingMode mode) async {
     if (!_initialized) await initApp();
@@ -1090,8 +1104,7 @@ class MobileClientBackend extends RustClientBackend {
       }
       _pushLog(LogLevel.info, '已实时切换分流模式为：${mode.label}');
     }
-    final prefs = _snapshot.preferences.copyWith(localProxyRoutingMode: mode);
-    _snapshot = _replaceSnapshot(preferences: prefs, activeRoutingMode: mode);
+    _applyRoutingMode(mode);
     await _persistPreferences();
     _emitSnapshotEvent();
     return _snapshot;
@@ -1263,6 +1276,7 @@ class MobileClientBackend extends RustClientBackend {
       configPath: runtimeConfigFile.path,
       profileName: record.summary.name,
       activeNode: materialized.effectiveDefaultNode,
+      routingMode: routingMode.wire,
       allowBypass: mobilePrefs.tun.allowBypass,
       excludeSelf: materialized.effectiveTunStack == MobileTunStack.gvisor.wire,
       wakeLock: mobilePrefs.system.wakeLock,
@@ -2890,23 +2904,25 @@ class MobileClientBackend extends RustClientBackend {
 
   @override
   Future<OutletIpInfo?> refreshOutletIp() async {
-    if (_snapshot.phase != ConnectionPhase.connected || _outletProbeInFlight) {
+    if (_snapshot.phase != ConnectionPhase.connected || _outletProbe != null) {
       return null;
     }
     final api = _clashApi;
     if (api == null) return null;
-    _outletProbeInFlight = true;
+    final probe = _outletProbe = Object();
     final sessionAtStart = _activeSessionId;
+    bool isCurrent() =>
+        identical(_outletProbe, probe) &&
+        _activeSessionId == sessionAtStart &&
+        _snapshot.phase == ConnectionPhase.connected;
     try {
       OutletIpInfo? info;
       if (_isAndroid && vpnBridge.isSupported) {
         info = await vpnBridge.probeOutletIp();
+        if (!isCurrent()) return null;
       }
       info ??= await api.probeOutletIp(proxyPort: _activeLocalMixedPort);
-      if (_activeSessionId != sessionAtStart ||
-          _snapshot.phase != ConnectionPhase.connected) {
-        return null;
-      }
+      if (!isCurrent()) return null;
       if (info != null) {
         _snapshot = _replaceSnapshot(
           reachability: ReachabilityState.available,
@@ -2918,7 +2934,7 @@ class MobileClientBackend extends RustClientBackend {
         final delay = _activeNode != null
             ? await api.probeDelay(_activeNode!)
             : null;
-        if (_activeSessionId != sessionAtStart) return null;
+        if (!isCurrent()) return null;
         _snapshot = _replaceSnapshot(
           reachability: delay != null
               ? ReachabilityState.available
@@ -2928,7 +2944,7 @@ class MobileClientBackend extends RustClientBackend {
       _emitSnapshotEvent();
       return info;
     } finally {
-      _outletProbeInFlight = false;
+      if (identical(_outletProbe, probe)) _outletProbe = null;
     }
   }
 

@@ -13,9 +13,11 @@ class BorderRacer extends StatefulWidget {
     required this.starting,
     required this.connected,
     this.animate = true,
+    this.fromPowerButton = false,
   });
 
   final bool starting, connected, animate;
+  final bool fromPowerButton;
 
   @override
   State<BorderRacer> createState() => _BorderRacerState();
@@ -73,6 +75,10 @@ class _BorderRacerState extends State<BorderRacer>
   @override
   void didUpdateWidget(BorderRacer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.fromPowerButton != oldWidget.fromPowerButton) {
+      _bounds = null;
+      _travel.value = 0;
+    }
     _syncTicker();
   }
 
@@ -88,11 +94,13 @@ class _BorderRacerState extends State<BorderRacer>
   }
 
   void _tick(Duration elapsed) {
+    if (widget.fromPowerButton && _head == null) return;
+    final launching = widget.fromPowerButton && _travel.value < 260;
     final delta = (elapsed - _last).inMicroseconds;
-    if (delta < (widget.starting ? 15000 : 30000)) return;
+    if (delta < (widget.starting || launching ? 15000 : 30000)) return;
     _last = elapsed;
     final dt = math.min(delta / 1e6, .08);
-    final target = widget.starting
+    final target = widget.starting || launching
         ? 460.0
         : widget.connected
         ? 235.0
@@ -131,13 +139,18 @@ class _BorderRacerState extends State<BorderRacer>
               if (size.shortestSide < 160 || _head == null) {
                 return const SizedBox.shrink();
               }
-              final scale = (size.shortestSide / 790).clamp(.74, 1.12);
+              final scale = widget.fromPowerButton
+                  ? (size.shortestSide / 390).clamp(.82, 1.0)
+                  : (size.shortestSide / 790).clamp(.74, 1.12);
               if (_bounds != size) {
                 _bounds = size;
                 final rim = (Offset.zero & size).deflate(20.5 * scale);
                 // Counter-clockwise, so the wheels always touch the outer rail.
                 final r = 50.0 * scale;
-                final track = Path()..moveTo(rim.width * .25, rim.bottom);
+                final start = widget.fromPowerButton
+                    ? rim.center.dx
+                    : rim.width * .25;
+                final track = Path()..moveTo(start, rim.bottom);
                 void bend(double x, double y, double a, double b) {
                   track.lineTo(x, y);
                   track.arcToPoint(
@@ -154,13 +167,24 @@ class _BorderRacerState extends State<BorderRacer>
                 _track = (track..close()).computeMetrics().first;
               }
               return Flow(
-                delegate: _Ride(_track!, _travel, _cursor, scale),
+                delegate: _Ride(
+                  _track!,
+                  _travel,
+                  _cursor,
+                  scale,
+                  widget.fromPowerButton,
+                ),
                 children: [
                   SizedBox(
                     width: 100,
                     height: 48,
                     child: CustomPaint(
-                      painter: _Roadster(_travel, _head!, widget.starting),
+                      painter: _Roadster(
+                        _travel,
+                        _head!,
+                        widget.starting,
+                        launch: widget.fromPowerButton,
+                      ),
                     ),
                   ),
                 ],
@@ -174,12 +198,13 @@ class _BorderRacerState extends State<BorderRacer>
 }
 
 class _Ride extends FlowDelegate {
-  _Ride(this.track, this.travel, this.cursor, this.scale)
+  _Ride(this.track, this.travel, this.cursor, this.scale, this.launch)
     : super(repaint: Listenable.merge([travel, cursor]));
   final ui.PathMetric track;
   final ValueNotifier<double> travel;
   final ValueNotifier<Offset?> cursor;
   final double scale;
+  final bool launch;
 
   @override
   BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) =>
@@ -192,13 +217,16 @@ class _Ride extends FlowDelegate {
     final distance = pointer == null
         ? 120.0
         : (location.position - pointer).distance;
+    final zoom = launch
+        ? Curves.easeOutBack.transform((travel.value / 68).clamp(0.0, 1.0))
+        : 1.0;
     context.paintChild(
       0,
       opacity: ((distance - 40) / 52).clamp(.08, 1.0),
       transform: Matrix4.identity()
         ..translateByDouble(location.position.dx, location.position.dy, 0, 1)
         ..rotateZ(-location.angle)
-        ..scaleByDouble(scale, scale, 1, 1)
+        ..scaleByDouble(scale * zoom, scale * zoom, 1, 1)
         ..translateByDouble(-57, -26, 0, 1),
     );
   }
@@ -208,14 +236,17 @@ class _Ride extends FlowDelegate {
 }
 
 class _Roadster extends CustomPainter {
-  _Roadster(this.travel, this.driver, this.boost) : super(repaint: travel);
+  _Roadster(this.travel, this.driver, this.boost, {this.launch = false})
+    : super(repaint: travel);
   final ValueNotifier<double> travel;
   final ui.FragmentShader driver;
   final bool boost;
+  final bool launch;
 
   @override
   void paint(Canvas c, Size size) {
     final d = travel.value;
+    final boosting = boost || (launch && d < 260);
     final wave = math.sin(d * .16);
     const ink = Color(0xff352338);
     Paint solid(Color color) => Paint()..color = color;
@@ -226,7 +257,7 @@ class _Roadster extends CustomPainter {
     // The tyres stay on the track while the suspended body bobs.
     c.save();
     c.translate(0, wave * .65);
-    final tip = (boost ? 3.0 : 13.0) + wave * 2;
+    final tip = (boosting ? 3.0 : 13.0) + wave * 2;
     final flame = Path()
       ..moveTo(32, 30)
       ..quadraticBezierTo(24, 26, tip, 31)
@@ -279,7 +310,7 @@ class _Roadster extends CustomPainter {
       ..setFloat(3, .04)
       ..setFloat(4, 0)
       ..setFloat(5, 0)
-      ..setFloat(6, boost ? -.13 : .045)
+      ..setFloat(6, boosting ? -.13 : .045)
       ..setFloat(7, 3)
       ..setFloat(8, 0);
     c.drawRect(const Rect.fromLTWH(0, 0, 45, 45), Paint()..shader = driver);
@@ -341,5 +372,5 @@ class _Roadster extends CustomPainter {
 
   @override
   bool shouldRepaint(_Roadster old) =>
-      driver != old.driver || boost != old.boost;
+      driver != old.driver || boost != old.boost || launch != old.launch;
 }

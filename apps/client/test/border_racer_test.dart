@@ -17,7 +17,11 @@ void main() {
       const scene = Key('scene');
       const car = Key('car');
       var clicks = 0;
-      Future<void> mount({bool starting = false, bool reduced = false}) async {
+      Future<void> mount({
+        bool starting = false,
+        bool reduced = false,
+        bool mobile = false,
+      }) async {
         await tester.pumpWidget(
           Directionality(
             textDirection: TextDirection.ltr,
@@ -39,6 +43,7 @@ void main() {
                         const Center(child: CapCat(size: 186)),
                         BorderRacer(
                           key: car,
+                          fromPowerButton: mobile,
                           starting: starting,
                           connected: false,
                         ),
@@ -92,6 +97,14 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await mount(reduced: true);
       expect(await travel(), 0);
+
+      await mount(mobile: true);
+      final origin = tester.getRect(find.byKey(scene)).bottomCenter;
+      expect(position().dx, closeTo(origin.dx, 9));
+      expect(position().dy, inInclusiveRange(origin.dy - 30, origin.dy));
+      expect(await travel(), greaterThan(70));
+      await tester.tapAt(position());
+      expect(clicks, 2);
     },
   );
 }

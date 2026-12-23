@@ -21,6 +21,10 @@ class _CompactBottomNav extends StatelessWidget {
   final OrbitCallback onPower;
   final bool hasAppUpdate;
 
+  static double heightOf(BuildContext context) =>
+      60 +
+      (MediaQuery.textScalerOf(context).scale(10.5) - 10.5).clamp(0, 60) * 1.6;
+
   String _shortPowerLabel() => switch (phase) {
     ConnectionPhase.connected || ConnectionPhase.controlApiLost => '断开',
     ConnectionPhase.preparing ||
@@ -49,13 +53,7 @@ class _CompactBottomNav extends StatelessWidget {
         child: SafeArea(
           top: false,
           child: SizedBox(
-            height:
-                60 +
-                (MediaQuery.textScalerOf(context).scale(10.5) - 10.5).clamp(
-                      0,
-                      60,
-                    ) *
-                    1.6,
+            height: heightOf(context),
             child: Row(
               children: [
                 _BottomNavTab(
@@ -70,13 +68,22 @@ class _CompactBottomNav extends StatelessWidget {
                   active: currentPage == NavPage.nodes,
                   onTap: () => onSelectPage(NavPage.nodes),
                 ),
-                _CenterPowerButton(
-                  phase: phase,
-                  powerLabel: powerLabel,
-                  shortLabel: _shortPowerLabel(),
-                  disabled: powerDisabled,
-                  starting: starting,
-                  onPower: onPower,
+                Expanded(
+                  flex: 13,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 3,
+                    ),
+                    child: ConnectionCatButton(
+                      phase: phase,
+                      powerLabel: powerLabel,
+                      shortLabel: _shortPowerLabel(),
+                      disabled: powerDisabled,
+                      starting: starting,
+                      onPower: onPower,
+                    ),
+                  ),
                 ),
                 _BottomNavTab(
                   label: '配置',
@@ -224,221 +231,6 @@ class _BottomNavTabState extends State<_BottomNavTab> {
                       ),
                     ),
                   ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _CenterPowerButton extends StatefulWidget {
-  const _CenterPowerButton({
-    required this.phase,
-    required this.powerLabel,
-    required this.shortLabel,
-    required this.disabled,
-    required this.starting,
-    required this.onPower,
-  });
-
-  final ConnectionPhase phase;
-  final String powerLabel;
-  final String shortLabel;
-  final bool disabled;
-  final bool starting;
-  final OrbitCallback onPower;
-
-  @override
-  State<_CenterPowerButton> createState() => _CenterPowerButtonState();
-}
-
-class _CenterPowerButtonState extends State<_CenterPowerButton> {
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.orbit;
-    final reduced = OrbitMotion.reduced(context);
-    final phase = widget.phase;
-    final connected = phase == ConnectionPhase.connected;
-    final busy = widget.starting || phase == ConnectionPhase.disconnecting;
-    final isWarning =
-        phase == ConnectionPhase.controlApiLost ||
-        phase == ConnectionPhase.recoveryPending;
-    final isError = phase == ConnectionPhase.failed;
-
-    final Color bgColor;
-    final Color fgColor;
-    final Color borderColor;
-    final List<BoxShadow>? shadow;
-
-    if (connected) {
-      bgColor = t.accentSecondary;
-      fgColor = t.textOnAccent;
-      borderColor = t.accentSecondary;
-      shadow = [
-        BoxShadow(
-          color: t.accentSecondary.withValues(alpha: 0.34),
-          blurRadius: 12,
-          offset: const Offset(0, 2),
-        ),
-      ];
-    } else if (busy) {
-      bgColor = phase == ConnectionPhase.disconnecting
-          ? t.surface2
-          : t.warning.withValues(alpha: 0.16);
-      fgColor = phase == ConnectionPhase.disconnecting
-          ? t.textMuted
-          : t.warning;
-      borderColor = phase == ConnectionPhase.disconnecting
-          ? t.borderControl
-          : t.warning.withValues(alpha: 0.7);
-      shadow = null;
-    } else if (isError) {
-      bgColor = t.error.withValues(alpha: 0.16);
-      fgColor = t.error;
-      borderColor = t.error.withValues(alpha: 0.7);
-      shadow = null;
-    } else if (isWarning) {
-      bgColor = t.warning.withValues(alpha: 0.16);
-      fgColor = t.warning;
-      borderColor = t.warning.withValues(alpha: 0.7);
-      shadow = null;
-    } else {
-      bgColor = t.accentPrimary;
-      fgColor = t.textOnAccent;
-      borderColor = t.accentPrimaryHover.withValues(alpha: 0.5);
-      shadow = [
-        BoxShadow(
-          color: t.accentPrimaryRing,
-          blurRadius: 10,
-          offset: const Offset(0, 2),
-        ),
-      ];
-    }
-
-    return Expanded(
-      flex: 13,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
-        child: Semantics(
-          button: true,
-          enabled: !widget.disabled,
-          label: widget.powerLabel,
-          child: Tooltip(
-            message: widget.powerLabel,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapDown: widget.disabled
-                  ? null
-                  : (_) => setState(() => _pressed = true),
-              onTapUp: widget.disabled
-                  ? null
-                  : (_) => setState(() => _pressed = false),
-              onTapCancel: () => setState(() => _pressed = false),
-              child: AnimatedScale(
-                scale: reduced ? 1.0 : (_pressed ? 0.91 : 1.0),
-                duration: OrbitMotion.durationOf(context, OrbitMotion.fast),
-                curve: OrbitMotion.out,
-                child: OrbitInkWell(
-                  key: const Key('compact-bottom-power-btn'),
-                  onTap: widget.disabled
-                      ? null
-                      : () {
-                          if (Platform.isAndroid || Platform.isIOS) {
-                            HapticFeedback.mediumImpact();
-                          }
-                          widget.onPower();
-                        },
-                  mouseCursor: widget.disabled
-                      ? SystemMouseCursors.basic
-                      : SystemMouseCursors.click,
-                  borderRadius: BorderRadius.circular(14),
-                  child: AnimatedContainer(
-                    duration: OrbitMotion.durationOf(
-                      context,
-                      OrbitMotion.normal,
-                    ),
-                    curve: OrbitMotion.out,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: bgColor,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: borderColor),
-                      boxShadow: shadow,
-                    ),
-                    child: Center(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            AnimatedSwitcher(
-                              duration: OrbitMotion.durationOf(
-                                context,
-                                OrbitMotion.fast,
-                              ),
-                              switchInCurve: OrbitMotion.out,
-                              transitionBuilder: (child, anim) =>
-                                  ScaleTransition(
-                                    scale: Tween<double>(
-                                      begin: 0.78,
-                                      end: 1.0,
-                                    ).animate(anim),
-                                    child: FadeTransition(
-                                      opacity: anim,
-                                      child: child,
-                                    ),
-                                  ),
-                              child: busy
-                                  ? SizedBox(
-                                      key: const ValueKey('busy'),
-                                      width: 17,
-                                      height: 17,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: fgColor,
-                                      ),
-                                    )
-                                  : Icon(
-                                      LucideIcons.power,
-                                      key: ValueKey(phase),
-                                      size: 18,
-                                      color: fgColor,
-                                    ),
-                            ),
-                            const SizedBox(height: 1.5),
-                            AnimatedSwitcher(
-                              duration: OrbitMotion.durationOf(
-                                context,
-                                OrbitMotion.fast,
-                              ),
-                              child: Text(
-                                widget.shortLabel,
-                                key: ValueKey(widget.shortLabel),
-                                maxLines: 1,
-                                softWrap: false,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.2,
-                                  color: fgColor,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
                 ),
               ),
             ),

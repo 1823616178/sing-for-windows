@@ -19,6 +19,7 @@ import '../state/node_probe_controller.dart';
 import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
 import 'cap_cat.dart';
+import 'connection_cat_button.dart';
 import 'border_racer.dart';
 import 'announcement_widgets.dart';
 import 'import_dialogs.dart';
@@ -659,7 +660,19 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                     ],
                   ),
 
-                  if (!mobilePlatform)
+                  if (mobilePlatform &&
+                      !welcomeMode &&
+                      !OrbitMotion.reduced(context) &&
+                      (starting || snap.phase == ConnectionPhase.connected))
+                    Positioned.fill(
+                      bottom: _CompactBottomNav.heightOf(context),
+                      child: BorderRacer(
+                        fromPowerButton: true,
+                        starting: starting,
+                        connected: snap.phase == ConnectionPhase.connected,
+                      ),
+                    )
+                  else if (!mobilePlatform)
                     Positioned.fill(
                       child: BorderRacer(
                         animate: widget.enableWindowChrome,

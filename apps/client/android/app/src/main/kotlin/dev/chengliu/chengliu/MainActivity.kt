@@ -65,6 +65,7 @@ class MainActivity : FlutterActivity() {
                             configPath = configPath,
                             profileName = profileName,
                             activeNode = activeNode,
+                            routingMode = call.argument<String>("routingMode"),
                             allowBypass = allowBypass,
                             excludeSelf = excludeSelf,
                             wakeLock = wakeLock,

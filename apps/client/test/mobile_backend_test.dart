@@ -795,6 +795,7 @@ void main() {
             {'tag': 'local', 'type': 'udp', 'server': '223.5.5.5'},
           ],
           'rules': [],
+          'final': 'remote',
         },
         'outbounds': [
           {
@@ -971,6 +972,34 @@ void main() {
         packageName: 'com.openai.chatgpt',
       );
       expect(globalDiag.outbound, 'proxy');
+      expect(
+        diagnoseMaterializedRoute(
+          cfg,
+          clashMode: 'global',
+          domain: 'sub.internal.corp.com',
+        ).outbound,
+        'direct',
+      );
+      expect(
+        diagnoseMaterializedRoute(
+          cfg,
+          clashMode: 'global',
+          ip: '203.0.113.10',
+        ).outbound,
+        'direct',
+      );
+      expect(dnsRules.first['domain_suffix'], contains('internal.corp.com'));
+      expect(dnsRules.first['server'], 'local');
+      expect(dnsRules[1]['clash_mode'], 'global');
+      expect(dnsRules[1]['server'], 'remote');
+      expect(
+        diagnoseMaterializedRoute(
+          cfg,
+          clashMode: 'global',
+          domain: 'doubleclick.net',
+        ).outbound,
+        'proxy',
+      );
     },
   );
 
@@ -1061,6 +1090,66 @@ void main() {
         reloaded.snapshot(enabled: true, retentionDays: 7).byApp,
         isEmpty,
       );
+    },
+  );
+
+  test(
+    'Android reconnect honors the offline mode and ignores stale outlet probes',
+    () async {
+      final storage = await Directory.systemTemp.createTemp('chengliu-mode-');
+      addTearDown(() => storage.delete(recursive: true));
+      final bridge = _FakeAndroidVpnBridge();
+      final backend = MobileClientBackend(
+        platformLabel: 'Android',
+        vpnBridge: bridge,
+        storageDirectory: storage,
+      );
+      await backend.initApp();
+      final preview = await backend.previewImportFile(
+        p.absolute('..', '..', 'tests', 'fixtures', 'valid_minimal.json'),
+      );
+      final staged = await backend.stageRules(
+        preview.previewId,
+        consentRawSha256: preview.rawSha256,
+        consentHttpRules: true,
+      );
+      final saved = await backend.commitProfile(
+        staged.stagedId,
+        profileName: '模式测试',
+        activate: true,
+      );
+      await backend.connect(saved.id, saved.revision);
+      addTearDown(() async => backend.disconnect());
+      await backend.setRoutingMode(LocalProxyRoutingMode.direct);
+      await backend.disconnect();
+      await backend.setRoutingMode(LocalProxyRoutingMode.rule);
+      expect(bridge.lastClashMode, 'direct');
+      await backend.connect(saved.id, saved.revision);
+      expect(bridge.lastClashMode, 'rule');
+      expect(
+        (await backend.getSnapshot()).effectiveRoutingMode,
+        LocalProxyRoutingMode.rule,
+      );
+
+      const proxy = OutletIpInfo(ip: '192.0.2.1', countryCode: 'HK');
+      const direct = OutletIpInfo(ip: '192.0.2.2', countryCode: 'CN');
+      bridge.outlet = Future.value(proxy);
+      await backend.refreshOutletIp();
+      expect((await backend.getSnapshot()).outletIp, proxy.ip);
+      final slow = Completer<OutletIpInfo?>();
+      bridge.outlet = slow.future;
+      final previous = backend.refreshOutletIp();
+      final switched = await backend.setRoutingMode(LocalProxyRoutingMode.direct);
+      expect(switched.outletIp, isNull);
+      expect(switched.outletCountryCode, isNull);
+      expect(switched.reachability, ReachabilityState.unchecked);
+      bridge.outlet = Future.value(direct);
+      expect(await backend.refreshOutletIp(), direct);
+      slow.complete(proxy);
+      expect(await previous, isNull);
+      final current = await backend.getSnapshot();
+      expect(current.outletIp, direct.ip);
+      expect(current.outletCountryCode, direct.countryCode);
     },
   );
 
@@ -1499,6 +1588,7 @@ class _FakeAndroidVpnBridge extends AndroidVpnBridge {
   String? lastSelectedNode;
   String? lastInstalledApk;
   String? lastClashMode;
+  Future<OutletIpInfo?>? outlet;
   int resetNetworkCount = 0;
   bool connectionsWatching = false;
   bool? lastAppForeground;
@@ -1521,6 +1611,7 @@ class _FakeAndroidVpnBridge extends AndroidVpnBridge {
     'supportedAbis': ['arm64-v8a', 'armeabi-v7a'],
     'activeGroup': activeGroup,
     'activeNode': activeNode,
+    'clashMode': lastClashMode ?? 'rule',
   });
 
   void emitNativeEvent(Map<String, dynamic> event) {
@@ -1563,6 +1654,7 @@ class _FakeAndroidVpnBridge extends AndroidVpnBridge {
     String? configPath,
     String? profileName,
     String? activeNode,
+    String? routingMode,
     bool allowBypass = false,
     bool excludeSelf = true,
     bool wakeLock = false,
@@ -1571,6 +1663,7 @@ class _FakeAndroidVpnBridge extends AndroidVpnBridge {
     List<String> allowedAutomationPackages = const [],
   }) async {
     lastStartedConfigPath = configPath;
+    lastClashMode = routingMode ?? lastClashMode;
     lastExcludeSelf = excludeSelf;
     _status = _buildStatus(
       state: 'running',
@@ -1586,8 +1679,18 @@ class _FakeAndroidVpnBridge extends AndroidVpnBridge {
     String mode,
   ) async {
     lastClashMode = mode;
+    _status = _buildStatus(
+      state: _status.state,
+      message: _status.message,
+      vpnPermission: _status.vpnPermission,
+      activeGroup: _status.activeGroup,
+      activeNode: _status.activeNode,
+    );
     return (ok: true, mode: mode, message: null);
   }
+
+  @override
+  Future<OutletIpInfo?> probeOutletIp() async => outlet;
 
   @override
   Future<({bool ok, String? message})> resetNetwork() async {

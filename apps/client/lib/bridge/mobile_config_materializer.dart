@@ -332,13 +332,13 @@ MobileMaterializedConfig materializeAndroidRuntimeConfig(
     if (ipRouting.rules.isNotEmpty) {
       _applyIpRouting(root, selectorTag, ipRouting);
     }
-    _applyMobileDiversionAndWhitelist(
+    _applyMobileDiversion(
       root,
       selectorTag: selectorTag,
       allOutboundTags: allOutboundTags,
       mobileSettings: mobileSettings,
     );
-    _injectMobileClashModeRules(root, selectorTag);
+    _injectMobileClashModeRules(root, selectorTag, mobileSettings);
   }
 
   // 8. Inject isolated cache_file and authenticated loopback Clash API.
@@ -991,7 +991,7 @@ void _applyIpRouting(
   route['rules'] = rules;
 }
 
-void _applyMobileDiversionAndWhitelist(
+void _applyMobileDiversion(
   Map<String, dynamic> root, {
   required String selectorTag,
   required Set<String> allOutboundTags,
@@ -1005,31 +1005,6 @@ void _applyMobileDiversionAndWhitelist(
   final injectedRules = <Map<String, dynamic>>[];
   final directDnsDomains = <String>[];
   final directDnsPackages = <String>[];
-
-  // 1. Local direct whitelist (domains + IPs, works offline for all profiles).
-  final validDomains = mobileSettings.localWhitelistDomains
-      .map(normalizeDomainEntry)
-      .whereType<String>()
-      .toSet()
-      .toList(growable: false);
-  if (validDomains.isNotEmpty) {
-    injectedRules.add(<String, dynamic>{
-      'domain_suffix': validDomains,
-      'outbound': directTag,
-    });
-    directDnsDomains.addAll(validDomains);
-  }
-  final validIps = mobileSettings.localWhitelistIps
-      .map(normalizeIpCidr)
-      .whereType<String>()
-      .toSet()
-      .toList(growable: false);
-  if (validIps.isNotEmpty) {
-    injectedRules.add(<String, dynamic>{
-      'ip_cidr': validIps,
-      'outbound': directTag,
-    });
-  }
 
   Map<String, dynamic> targetFields(MobileRuleAction action, String? nodeTag) {
     return switch (action) {
@@ -1045,7 +1020,7 @@ void _applyMobileDiversionAndWhitelist(
     };
   }
 
-  // 2. User custom multi-dimensional diversion rules.
+  // User custom multi-dimensional diversion rules.
   for (final rule in mobileSettings.customRules) {
     if (!rule.enabled || !rule.hasMatcher) continue;
     final target = targetFields(rule.action, rule.outboundTag);
@@ -1080,7 +1055,7 @@ void _applyMobileDiversionAndWhitelist(
     }
   }
 
-  // 3. Enabled built-in offline diversion presets (OR across domain/IP/package).
+  // Enabled built-in offline diversion presets (OR across domain/IP/package).
   for (final presetId in mobileSettings.enabledPresets) {
     final preset = findMobilePresetRule(presetId);
     if (preset == null) continue;
@@ -1120,7 +1095,7 @@ void _applyMobileDiversionAndWhitelist(
     route['rules'] = rules;
   }
 
-  // Split DNS for local direct whitelist & direct custom/preset domains/packages.
+  // Split DNS for direct custom/preset domains/packages in rule mode.
   if ((directDnsDomains.isNotEmpty || directDnsPackages.isNotEmpty) &&
       directDns != null &&
       root['dns'] is Map) {
@@ -1154,6 +1129,7 @@ void _applyMobileDiversionAndWhitelist(
 void _injectMobileClashModeRules(
   Map<String, dynamic> root,
   String selectorTag,
+  MobileProxySettings mobileSettings,
 ) {
   final outbounds = _mapList(root['outbounds']);
   root['outbounds'] = outbounds;
@@ -1181,6 +1157,24 @@ void _injectMobileClashModeRules(
   var insertAt = 0;
   while (insertAt < rules.length && _isLeadingInfraRouteRule(rules[insertAt])) {
     insertAt++;
+  }
+  // Local whitelist entries take precedence even in global mode. Custom
+  // rules and presets stay below the mode overrides.
+  final domains = mobileSettings.localWhitelistDomains
+      .map(normalizeDomainEntry)
+      .whereType<String>()
+      .toSet()
+      .toList(growable: false);
+  final ips = mobileSettings.localWhitelistIps
+      .map(normalizeIpCidr)
+      .whereType<String>()
+      .toSet()
+      .toList(growable: false);
+  if (domains.isNotEmpty) {
+    rules.insert(insertAt++, {'domain_suffix': domains, 'outbound': directTag});
+  }
+  if (ips.isNotEmpty) {
+    rules.insert(insertAt++, {'ip_cidr': ips, 'outbound': directTag});
   }
   if (!hasCatchall('global', selectorTag)) {
     rules.insert(insertAt, <String, dynamic>{
@@ -1217,6 +1211,12 @@ void _injectMobileClashModeRules(
       while (dnsInsertAt < dnsRules.length &&
           _isLeadingInfraDnsRule(dnsRules[dnsInsertAt])) {
         dnsInsertAt++;
+      }
+      if (domains.isNotEmpty && directDns != null) {
+        dnsRules.insert(dnsInsertAt++, {
+          'domain_suffix': domains,
+          'server': directDns,
+        });
       }
       bool hasDnsCatchall(String mode, String server) => dnsRules.any(
         (r) =>
