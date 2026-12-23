@@ -121,15 +121,6 @@ flowchart TB
 
 ## 打包与发布流水线
 
-- **Linux 原生打包**：
-  ```bash
-  ./packaging/Build-LinuxTui.sh --arch amd64
-  # 跨发行版静态二进制（需安装 musl-tools 与 rustup target x86_64-unknown-linux-musl）：
-  ./packaging/Build-LinuxTui.sh --arch amd64 --target x86_64-unknown-linux-musl
-  ```
-- **Windows 通过 WSL2 打包 Linux TUI**：
-  ```powershell
-  pwsh -NoProfile -File packaging/Build-LinuxTui.ps1 -Arch amd64 -WslDistro Ubuntu-26.04
-  ```
-- **产物输出**：`dist/Chengliu-TUI-<version>-linux-<arch>.tar.gz`（含 `chengliu-tui`、随包官方已校验 `sing-box-<core>-linux-<arch>.tar.gz`、`THIRD_PARTY_SING_BOX_LICENSE.txt` 与 `README.txt`）以及独立校验清单 `dist/SHA256SUMS-linux.txt`（与 Windows `dist/SHA256SUMS.txt` 互不冲突）。
-- **CI 流水线**：[`.github/workflows/linux.yml`](../.github/workflows/linux.yml) 在每次 Push / PR 上运行全量 Linux `clippy`、单测、7 组跨平台集成测试与 `x86_64-unknown-linux-musl` 静态打包冒烟验证。
+[Linux 工作流](../.github/workflows/linux.yml) 在 GitHub 的 Ubuntu runner 上执行 clippy、单元测试和集成测试，使用 musl 构建 x86-64 静态 TUI，再解压运行 doctor、core inspect 和摘要校验。分支、PR 或手动运行可以从 Actions 下载测试工件。
+
+[版本标签工作流](../.github/workflows/release.yml) 复用同一构建，验证通过后将 `dist/Chengliu-TUI-<version>-linux-amd64.tar.gz` 和 `dist/SHA256SUMS-linux.txt` 一同发布。压缩包包含 chengliu-tui、已校验的官方 sing-box、第三方许可证与 README。发布入口见 [发版说明](07-windows-updates.md)，本机无需 WSL 打包环境。

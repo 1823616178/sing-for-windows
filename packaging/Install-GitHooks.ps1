@@ -12,8 +12,8 @@ try {
         return
     }
     git config core.hooksPath .githooks
-    Write-Host '==> Enabled automatic Windows release Git hook (core.hooksPath = .githooks).' -ForegroundColor Green
-    Write-Host '    Pushing a version tag builds Windows installers and uploads them to GitHub Releases.'
+    Write-Host '==> Enabled release tag validation (core.hooksPath = .githooks).' -ForegroundColor Green
+    Write-Host '    GitHub Actions handles all packaging and publishing after the push.'
 } finally {
     Pop-Location
 }

@@ -1,33 +1,15 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [string]$Version = '',
     [ValidateSet('patch', 'minor', 'major')]
     [string]$Bump = 'patch',
     [string]$Remote = 'github',
     [string]$Notes = '',
-    [string]$Formats = 'Desktop',
-    [switch]$SkipTests,
-    [switch]$SkipCoreUpdateCheck,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. "$PSScriptRoot/InstallerFormats.ps1"
-$selected = @(Get-ChengliuFormats $Formats)
-
-function Add-PathIfExists([string]$Dir) {
-    if ($Dir -and (Test-Path -LiteralPath $Dir)) {
-        $parts = $env:PATH -split ';'
-        if ($parts -notcontains $Dir) {
-            $env:PATH = "$Dir;$env:PATH"
-        }
-    }
-}
-
-Add-PathIfExists (Join-Path $env:USERPROFILE '.cargo\bin')
-Add-PathIfExists (Join-Path $env:USERPROFILE '.dotnet\tools')
-
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
@@ -41,6 +23,7 @@ try {
     }
 
     $branch = (git rev-parse --abbrev-ref HEAD).Trim()
+    if ($branch -eq 'HEAD') { throw 'Check out a branch before releasing.' }
     if ($branch -ne 'main') {
         Write-Warning "Releasing from branch '$branch' (not 'main')."
     }
@@ -58,10 +41,10 @@ try {
     $curPatch = [int]$Matches[4]
     $currentVer = "$curMajor.$curMinor.$curPatch"
 
-    $curBuild = 1
-    if ($pubspecText -match '(?m)^version:\s*\d+\.\d+\.\d+\+(\d+)\s*$') {
-        $curBuild = [int]$Matches[1]
+    if ($pubspecText -notmatch '(?m)^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$' -or $Matches[1] -cne $currentVer) {
+        throw "Flutter version must match $currentVer and have a build number."
     }
+    $curBuild = [int]$Matches[2]
     $nextBuild = $curBuild + 1
 
     if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -89,15 +72,10 @@ try {
 
     Write-Host "==> Preparing release $tag (current: v$currentVer, pubspec build: +$nextBuild)" -ForegroundColor Cyan
     if ($DryRun) {
-        if (-not $SkipCoreUpdateCheck) {
-            & (Join-Path $PSScriptRoot 'Sync-SingBoxCore.ps1') -CheckOnly
-        }
         Write-Host "[DryRun] $currentVer -> $nextVer (+$nextBuild) | $branch -> $Remote | $tag"
-        Write-Host "计划执行 sing-box 更新检查、版本同步、测试、打包与助手校验、提交、推送、发布和 GitHub latest 核验。"
-        Write-Host "预计生成未签名的 MSI、独立 Setup.exe、Portable.zip（均内置官方 sing-box 核心）和 SHA256SUMS.txt。本次未修改或发布任何文件。"
+        Write-Host '本地只同步版本和推送分支、标签。GitHub Actions 负责测试、构建 Windows x64 三种格式、Linux TUI 和 Android，校验后统一发布。'
         return
     }
-
     $remoteUrl = git remote get-url --push $Remote
     if ($LASTEXITCODE -ne 0 -or $remoteUrl -notmatch '^(https://github\.com/|git@github\.com:)1823616178/sing-for-windows(?:\.git)?/?$') {
         throw 'Select the GitHub remote for 1823616178/sing-for-windows with -Remote.'
@@ -106,18 +84,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "无法查询远端 $Remote 的版本标签。" }
     if ($remoteTag) { throw "远端已存在 $tag，请使用新版本号。" }
 
-    # 0. Check for upstream sing-box updates and cache the verified official ZIP before compiling.
-    $coreSyncParams = @{ PassThru = $true }
-    if ($SkipCoreUpdateCheck) {
-        $coreSyncParams.SkipUpdateCheck = $true
-    } else {
-        $coreSyncParams.UpdateManifest = $true
-    }
-    $coreMeta = & (Join-Path $PSScriptRoot 'Sync-SingBoxCore.ps1') @coreSyncParams
-    if ($LASTEXITCODE -ne 0 -or -not $coreMeta) {
-        throw 'Failed to verify or update sing-box core manifest.'
-    }
-    Write-Host "==> Bundling verified sing-box v$($coreMeta.Version) ($($coreMeta.ZipName))" -ForegroundColor Cyan
+    $cargo = Get-Command cargo -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $cargoExe = if ($cargo) { $cargo.Source } else { Join-Path $HOME '.cargo/bin/cargo.exe' }
+    if (!(Test-Path -LiteralPath $cargoExe -PathType Leaf)) { throw 'Install Cargo to synchronize Cargo.lock.' }
 
     # 1. Bump Cargo.toml and pubspec.yaml, and sync Cargo.lock workspace version.
     $utf8NoBom = [Text.UTF8Encoding]::new($false)
@@ -137,67 +106,26 @@ try {
     )
     [IO.File]::WriteAllText($pubspecPath, $updatedPubspec, $utf8NoBom)
 
-    & cargo update --workspace --offline
+    & $cargoExe update --workspace --offline
     if ($LASTEXITCODE -ne 0) { throw 'Failed to synchronize Cargo.lock with new workspace version.' }
 
-    # 2. Run full verification suite before committing.
-    if (-not $SkipTests) {
-        Write-Host '==> Running Rust clippy and tests...' -ForegroundColor Cyan
-        & cargo clippy --workspace --locked --all-targets -- -D warnings
-        if ($LASTEXITCODE -ne 0) { throw 'cargo clippy failed.' }
-        & cargo test --workspace --lib --locked
-        if ($LASTEXITCODE -ne 0) { throw 'cargo lib tests failed.' }
-        & cargo test --locked --test update --test m1_acceptance --test session_regression --test portal --test proxy_modes --test bundled_core
-        if ($LASTEXITCODE -ne 0) { throw 'cargo integration tests failed.' }
+    & $cargoExe metadata --format-version 1 --no-deps --locked --offline | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Cargo.lock validation failed.' }
 
-        Write-Host '==> Running Flutter analyze and tests...' -ForegroundColor Cyan
-        Push-Location (Join-Path $root 'apps/client')
-        try {
-            & flutter analyze --no-pub
-            if ($LASTEXITCODE -ne 0) { throw 'flutter analyze failed.' }
-            & flutter test --no-pub
-            if ($LASTEXITCODE -ne 0) { throw 'flutter test failed.' }
-        } finally {
-            Pop-Location
-        }
-    }
-
-    # 3. Build Release & MSI installer BEFORE creating commit/tag so build failures never pollute git history.
-    Write-Host "==> Building Windows installers for $tag..." -ForegroundColor Cyan
-    $buildArgs = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'Build-MsiInstaller.ps1'), '-Version', $nextVer, '-InstallWix', '-SkipCoreUpdateCheck')
-    $buildArgs += @('-Formats', ($selected -join ','), '-InstallTools')
-    & pwsh @buildArgs
-    if ($LASTEXITCODE -ne 0) { throw 'Windows installer build failed.' }
-
-    $releaseFiles = @(Get-ChengliuReleaseFiles -Directory "$root/dist" -Version $nextVer)
-
-    # 4. Commit version bump (and core manifest update if sing-box upgraded) & create tag.
-    git add Cargo.toml Cargo.lock apps/client/pubspec.yaml crates/core_dist/core-manifest.json
+    git add -- Cargo.toml Cargo.lock apps/client/pubspec.yaml
     if ($LASTEXITCODE -ne 0) { throw 'git add failed.' }
     git commit -m "chore(release): $tag"
     if ($LASTEXITCODE -ne 0) { throw 'git commit failed.' }
 
-    git tag -a $tag -m "Release $tag"
+    $tagArgs = @('tag', '-a', $tag, '-m', "Release $tag")
+    if ($Notes.Trim()) { $tagArgs += @('-m', $Notes) }
+    & git @tagArgs
     if ($LASTEXITCODE -ne 0) { throw 'git tag failed.' }
 
-    # 5. Push branch and tag (--no-verify avoids double MSI build by pre-push hook).
-    Write-Host "==> Pushing $branch and $tag to $Remote..." -ForegroundColor Cyan
-    git push --atomic --no-verify $Remote $branch $tag
+    git push --atomic $Remote "refs/heads/$branch" "refs/tags/$tag"
     if ($LASTEXITCODE -ne 0) { throw 'git push failed.' }
-
-    # 6. Publish every verified installer and the checksum list.
-    $coreNote = "- 内置官方代理核心：SagerNet/sing-box v$($coreMeta.Version)（GPLv3，源码：https://github.com/SagerNet/sing-box/tree/v$($coreMeta.Version)），开箱即用无需单独下载。"
-    $releaseBody = if ([string]::IsNullOrWhiteSpace($Notes)) {
-        $coreNote
-    } elseif ($Notes -notlike "*sing-box v$($coreMeta.Version)*") {
-        "$Notes`n$coreNote"
-    } else {
-        $Notes
-    }
-    & "$PSScriptRoot/Publish-GitHubRelease.ps1" -Tag $tag -Body $releaseBody
-
-    Write-Host "==> Release $tag completed successfully!" -ForegroundColor Green
-    $releaseFiles | ForEach-Object { Write-Host "    $_" }
+    Write-Host "已推送 $tag。构建、发布和 latest 核验进度见 GitHub Actions。"
+    Write-Host "https://github.com/1823616178/sing-for-windows/actions/workflows/release.yml"
 } finally {
     Pop-Location
 }

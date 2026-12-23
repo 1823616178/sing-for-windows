@@ -1,18 +1,15 @@
 #!/usr/bin/env sh
-# Auto-build Windows installers and upload to GitHub Releases on a version tag push.
-# Normal branch pushes pass through immediately with zero overhead.
-# Bypass anytime with: git push --no-verify  OR  SKIP_AUTO_MSI=1 git push ...
-
-if [ "${SKIP_AUTO_MSI:-0}" = "1" ] || [ "${CHENGLIU_AUTO_MSI_ACTIVE:-0}" = "1" ]; then
-  exit 0
-fi
-
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-if command -v pwsh >/dev/null 2>&1; then
-  exec pwsh -NoProfile -File "$REPO_ROOT/packaging/Invoke-AutoMsiHook.ps1" -RemoteName "$1" -RemoteUrl "$2"
-elif command -v powershell.exe >/dev/null 2>&1; then
-  exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$REPO_ROOT/packaging/Invoke-AutoMsiHook.ps1" -RemoteName "$1" -RemoteUrl "$2"
-else
-  echo "[pre-push] PowerShell not found; skipping automatic Windows packaging." >&2
-  exit 0
-fi
+# Only inspect the tagged revision. GitHub Actions builds and publishes.
+while read -r local_ref oid remote_ref remote_oid; do
+  case "$remote_ref" in refs/tags/v*) ;; *) continue ;; esac
+  [ "$local_ref" = "(delete)" ] && continue
+  version=$(git show "$oid^{commit}:Cargo.toml" | awk '
+    /^\[workspace\.package\]/ { pkg=1; next }
+    /^\[/ { pkg=0 }
+    pkg && /^version[[:space:]]*=/ { split($0, a, "\""); print a[2]; exit }
+  ')
+  if [ -z "$version" ] || [ "$remote_ref" != "refs/tags/v$version" ]; then
+    echo "Release tag must match the workspace version: v$version" >&2
+    exit 1
+  fi
+done

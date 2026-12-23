@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Chengliu - Windows x64 Installers and GitHub Release
+title Chengliu - Push version to GitHub Actions
 where.exe pwsh.exe >nul 2>&1
 if errorlevel 1 (
     echo PowerShell 7 is required. Install it with: winget install Microsoft.PowerShell

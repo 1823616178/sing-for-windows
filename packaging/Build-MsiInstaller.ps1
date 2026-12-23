@@ -12,6 +12,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($env:GITHUB_ACTIONS -ne 'true') {
+    throw 'Run Chengliu release in GitHub Actions to build Windows packages.'
+}
 
 function Add-PathIfExists([string]$Dir) {
     if ($Dir -and (Test-Path -LiteralPath $Dir)) {

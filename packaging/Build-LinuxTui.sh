@@ -73,6 +73,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ "${GITHUB_ACTIONS:-}" != true ]; then
+  echo "Run Chengliu release in GitHub Actions to build Linux packages." >&2
+  exit 1
+fi
+
 if [ -z "${ARCH}" ]; then
   case "$(uname -m)" in
     x86_64|amd64) ARCH="amd64" ;;

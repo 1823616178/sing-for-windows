@@ -27,60 +27,20 @@ Setup 使用单独的程序目录和 `chengliu.setup` 标记。Setup 和 MSI 沿
 
 本项目不再使用代码签名证书或读取本机签名配置。Windows 可能提示未知发布者。发布前校验主程序内嵌的助手 SHA-256、微软 VC++ 运行库来源、MSI 内容和 ZIP 中每个文件的摘要。ZIP 与独立 Setup 共用已校验的应用目录，均不包含 MSI。
 
-### 方式一　双击「build.cmd」（推荐）
+### 用 GitHub Actions 发布
 
-先提交本次要发布的改动，确保 `git status --short` 没有输出。在 Windows 上双击项目根目录的 [build.cmd](../build.cmd)，默认递增修订号，并将当前分支和新标签推送到 `github`，上传到 GitHub Releases。需要 PowerShell 7。新克隆的仓库若将 GitHub 远端命名为 `origin`，请传入 `-Remote origin`。双击运行会在结束时保留窗口，方便查看结果。
-
-也可以在项目根目录用 PowerShell 运行以下命令。预演允许工作区有改动，只显示计划，不构建、不推送、不上传。
+在干净工作区双击 [build.cmd](../build.cmd) 递增修订号，或选用下列命令。发起发布只需要 Git、PowerShell 7 和已缓存工作区依赖索引的 Cargo。默认远端为 `github`，使用同仓库的 `origin` 时加 `-Remote origin`。
 
 ```powershell
-.\build.cmd -DryRun
-.\build.cmd -Version 0.3.0 -Notes "新增脱敏日志导出"
+# 只预览版本和推送目标
+pwsh -NoProfile -File packaging/Release-Version.ps1 -DryRun
+# 递增修订号并发布
+pwsh -NoProfile -File packaging/Release-Version.ps1 -Bump patch -Notes "本次更新说明"
 ```
 
-正式发布使用下方同一套 PowerShell 脚本。
+1. 本机同步 Cargo.toml、Cargo.lock 和 Flutter 版本及构建号，提交后将分支和带说明的版本标签一次推送。可选的 pre-push 钩子只核对标签与工作区版本。脚本退出成功表示推送成功，最终结果看 [Chengliu release](https://github.com/1823616178/sing-for-windows/actions/workflows/release.yml)。
+2. [标签工作流](../.github/workflows/release.yml) 并行运行 Windows、Linux 和 Android 构建。Windows runner 执行 Rust、Flutter 测试及安装验证。Android 需要仓库的四个签名 Secrets。手动运行工作流仅生成 Actions 工件。
+3. 三个平台全部成功后，发布任务下载同一次运行的工件，按平台检查文件名和摘要，上传至同一个 GitHub Release 草稿。全部附件匹配后公开，随后从匿名 latest 接口核验版本、大小与 SHA-256。
+4. 遇到临时网络错误，在原工作流中重跑失败任务，避免重建已上传文件。草稿同名文件若摘要不同会中止发布。代码变更另发新版本，不移动已有标签。
 
-```powershell
-# 自动递增修订号（如 0.2.0 -> 0.2.1）并全自动完成测试、打包与发布
-pwsh -NoProfile -File packaging/Release-Version.ps1 -Bump patch
-
-# 或指定目标版本号与更新说明
-pwsh -NoProfile -File packaging/Release-Version.ps1 -Version 0.3.0 -Notes "新增某某功能"
-```
-
-脚本会同步更新 `Cargo.toml`、`Cargo.lock` 与 `apps/client/pubspec.yaml`，运行 Rust 和 Flutter 检查，生成三个发行文件与 `dist/SHA256SUMS.txt`。提交版本号前，脚本会从 MSI 解包核对主程序、助手和桥接库，并检查主程序内置的助手 SHA-256。通过后推送分支与标签，复用 Windows Git 凭据管理器中已保存的 GitHub 令牌，先创建草稿并上传文件，确认各附件摘要一致后公开发布。
-
-上传后脚本会通过客户端使用的 `latest` 接口检查标签、全部安装文件和校验清单的 SHA-256。如果只有最后的核验失败，请保留本地 `dist`，用实际发布的标签单独重试核验，避免再次升版。
-
-```powershell
-pwsh -NoProfile -File packaging/Publish-GitHubRelease.ps1 -Tag vX.Y.Z -VerifyOnly
-```
-
-### 方式二：推版本标签时由 Git `pre-push` Hook 自动打包并上传
-
-首次克隆仓库后执行一次开启 Hook（本工作区已启用）：
-
-```powershell
-pwsh -NoProfile -File packaging/Install-GitHooks.ps1
-```
-
-开启后：
-- 日常 `git push github main`：**直接秒推，零额外耗时**。
-- 推送版本标签时，`.githooks/pre-push` 先在本地构建并校验三种桌面发行文件，失败时阻止推送。通过后推送标签，上传清单中列出的全部安装文件和清单，并核对正式版的 `latest`。
-- 如需临时跳过自动打包，使用 `git push --no-verify` 或设置 `SKIP_AUTO_MSI=1`。
-
-## GitHub Actions 验证
-
-推送代码、提交 PR 或手动运行 [Windows checks](../.github/workflows/windows.yml) 时，Windows Runner 会核对 Rust 和 Flutter 版本，运行静态检查、单元测试、真实内核的无 TUN 集成测试，并验证客户端内嵌的助手 SHA-256。
-
-推送 `vX.Y.Z` 标签时，标签必须与项目版本一致。版本标签和手动运行会构建未签名的 Setup、Portable ZIP 和 MSI，核对校验清单后上传到该次工作流的 Artifacts。客户端更新以 GitHub Releases 为准。
-
-## 单独手动打包 / 发布命令
-
-```powershell
-# 手动同步版本后，在本地构建三种桌面发行文件和校验清单
-pwsh -NoProfile -File packaging/Build-MsiInstaller.ps1 -InstallWix -InstallTools
-
-# 仅发布已打包产物到 GitHub Releases（自动读取 Git 凭据管理器，或通过 $env:GH_TOKEN 指定）
-pwsh -NoProfile -File packaging/Publish-GitHubRelease.ps1 -Tag vX.Y.Z
-```
+当前 Windows 三种格式均面向 x86-64。32 位 Windows 的依赖和验证步骤见 [x86 移植评估](09-windows-x86.md)。
