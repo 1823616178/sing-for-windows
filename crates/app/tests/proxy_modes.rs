@@ -3,7 +3,7 @@ use chengliu_contract::{
     ConnectionPhase, ErrorCode, LocalProxyRoutingMode, ProxyMode, UserPreferences,
     DEFAULT_LOCAL_PROXY_PORT,
 };
-use chengliu_windows_runtime::ProfileStore;
+use chengliu_storage::ProfileStore;
 use std::sync::Arc;
 use tokio::time::{sleep, timeout, Duration};
 
@@ -97,7 +97,8 @@ async fn app_routing_snapshot_tracks_the_session_independently_of_saved_edits() 
     });
     prefs.app_routing.fallback = Some(IpTarget::Direct);
     let saved = svc.update_preferences(prefs).unwrap();
-    assert_eq!(saved.app_routing.rules[0].value, "chrome.exe");
+    let expected_name = if cfg!(windows) { "chrome.exe" } else { "chrome" };
+    assert_eq!(saved.app_routing.rules[0].value, expected_name);
 
     svc.connect(id, 1).await.unwrap();
     wait_connected(&svc).await;
@@ -386,7 +387,14 @@ async fn cancel_during_tun_authorization_prevents_start() {
     *rt.start_delay_ms.lock().unwrap() = 150;
     let op = svc.connect(id, 1).await.unwrap();
     tokio::task::yield_now().await;
-    assert_eq!(svc.get_snapshot().phase, ConnectionPhase::AwaitingElevation);
+    if cfg!(windows) {
+        assert_eq!(svc.get_snapshot().phase, ConnectionPhase::AwaitingElevation);
+    } else {
+        assert!(matches!(
+            svc.get_snapshot().phase,
+            ConnectionPhase::Preparing | ConnectionPhase::Starting
+        ));
+    }
     let cancelled = svc.cancel_operation(op).await.unwrap();
     assert_eq!(cancelled.phase, ConnectionPhase::Disconnected);
     assert!(cancelled.startup_diagnostics.is_empty());

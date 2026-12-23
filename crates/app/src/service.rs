@@ -19,7 +19,7 @@ use chengliu_domain::{
     redact_text, redact_url_for_display, AnalyzedConfig, RuntimeMaterializePlan,
     SessionCoordinator, MAX_CONFIG_BYTES,
 };
-use chengliu_windows_runtime::{
+use chengliu_storage::{
     EphemeralHandoffFile, ProfileRevisionRecord, ProfileStore, StoredIndex, StoredProfileRecord,
 };
 use chrono::Utc;
@@ -135,7 +135,7 @@ struct AppInner {
     recovery_checked_at_ms: Option<i64>,
     app_version: String,
     app_update: AppUpdateInfo,
-    tun_service_installed: bool,
+    capabilities: PlatformCapabilities,
     previews: HashMap<String, Arc<PendingPreview>>,
     waiting_login: Option<portal::WaitingLogin>,
     pending_portal_revocations: Vec<portal::Session>,
@@ -275,7 +275,7 @@ impl AppService {
             core.installed = true;
             core.verified = true;
             core.installed_version = Some(manifest.version.to_string());
-            core.installed_arch = Some(format!("windows/{}", manifest.arch));
+            core.installed_arch = Some(manifest.platform_arch());
         }
 
         let app_version = cfg
@@ -286,7 +286,7 @@ impl AppService {
         let (events, _) = broadcast::channel(256);
         let failures = store.load_startup_failures();
         let startup_diagnostics = logs::restore_failures(&failures);
-        let tun_service_installed = runtime.tun_service_installed();
+        let capabilities = runtime.platform_capabilities();
         let mut inner = AppInner {
             seq: 1 + failures.len() as u64,
             control_epoch: 0,
@@ -321,7 +321,7 @@ impl AppService {
             recovery_checked_at_ms: None,
             app_version: app_version.clone(),
             app_update: AppUpdateInfo::idle(app_version, release_page_url),
-            tun_service_installed,
+            capabilities,
             previews: HashMap::new(),
             waiting_login: None,
             pending_portal_revocations: Vec::new(),
@@ -379,6 +379,7 @@ mod core;
 mod geo;
 mod monitor;
 mod portal;
+pub use portal::LoginStep;
 mod preview;
 mod profiles;
 mod reset;
@@ -442,15 +443,22 @@ impl AppService {
     pub async fn list_windows_apps(
         &self,
     ) -> Result<Vec<chengliu_contract::WindowsAppEntry>, AppError> {
-        tokio::task::spawn_blocking(chengliu_windows_runtime::discover_windows_apps)
-            .await
-            .map_err(|_| {
-                AppError::new(
-                    ErrorCode::Internal,
-                    ErrorStage::Internal,
-                    "扫描本机软件列表失败",
-                )
-            })
+        #[cfg(windows)]
+        {
+            tokio::task::spawn_blocking(chengliu_windows_runtime::discover_windows_apps)
+                .await
+                .map_err(|_| {
+                    AppError::new(
+                        ErrorCode::Internal,
+                        ErrorStage::Internal,
+                        "扫描本机软件列表失败",
+                    )
+                })
+        }
+        #[cfg(not(windows))]
+        {
+            self.runtime.list_local_apps().await
+        }
     }
 }
 mod logs;

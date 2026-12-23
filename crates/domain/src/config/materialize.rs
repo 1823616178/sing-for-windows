@@ -7,8 +7,10 @@ const SYNTH_TUN_IPV4_CANDIDATES: &[&str] = &[
     "172.19.0.1/30",
     "172.19.254.1/30",
     "198.18.0.1/30",
+    "198.18.254.1/30",
     "172.31.254.1/30",
     "10.254.254.1/30",
+    "10.253.253.1/30",
 ];
 pub const TUN_IPV6_SKIPPED_NO_HOST_ROUTE_TAG: &str = "ipv6-skipped-no-host-route";
 
@@ -384,10 +386,32 @@ pub fn materialize_runtime_config(
                                             Value::String("gvisor".to_string()),
                                         );
                                     }
-                                    for &linux_key in LINUX_ONLY_TUN_FIELDS {
-                                        if obj.remove(linux_key).is_some() {
-                                            stripped_fields
-                                                .push(format!("inbounds[{i}].{linux_key}"));
+                                    if cfg!(windows) {
+                                        for &linux_key in LINUX_ONLY_TUN_FIELDS {
+                                            if obj.remove(linux_key).is_some() {
+                                                stripped_fields
+                                                    .push(format!("inbounds[{i}].{linux_key}"));
+                                            }
+                                        }
+                                    } else {
+                                        // On Linux (including WSL2 without nftables/iptables), strip
+                                        // Android-only fields and auto_redirect hooks that require nftables.
+                                        for &unsupported_key in &[
+                                            "auto_redirect",
+                                            "auto_redirect_input_mark",
+                                            "auto_redirect_output_mark",
+                                            "auto_redirect_reset_mark",
+                                            "auto_redirect_nfqueue",
+                                            "auto_redirect_iproute2_fallback_rule_index",
+                                            "include_android_user",
+                                            "include_package",
+                                            "exclude_package",
+                                            "platform",
+                                        ] {
+                                            if obj.remove(unsupported_key).is_some() {
+                                                stripped_fields
+                                                    .push(format!("inbounds[{i}].{unsupported_key}"));
+                                            }
                                         }
                                     }
                                     if let Some(ref iface) = plan.tun_interface_override {
@@ -400,11 +424,16 @@ pub fn materialize_runtime_config(
                             }
                         }
                     } else {
-                        // Synthesize a safe Windows TUN inbound (inspired by Karing's Windows defaults).
+                        // Synthesize a safe platform TUN inbound (<= 15 bytes IFNAMSIZ on Linux).
+                        let default_iface = if cfg!(windows) {
+                            "ChengliuTun"
+                        } else {
+                            "chengliu-tun"
+                        };
                         let iface = plan
                             .tun_interface_override
                             .clone()
-                            .unwrap_or_else(|| "ChengliuTun".to_string());
+                            .unwrap_or_else(|| default_iface.to_string());
                         let mut tun = Map::new();
                         tun.insert("type".to_string(), Value::String("tun".to_string()));
                         tun.insert("tag".to_string(), Value::String(primary_tag));

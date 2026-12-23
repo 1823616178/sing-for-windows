@@ -364,8 +364,15 @@ impl AppService {
             let mode = inner
                 .active_proxy_mode
                 .unwrap_or(inner.preferences.proxy_mode);
+            let platform_name = if cfg!(windows) {
+                "Windows"
+            } else if cfg!(target_os = "linux") {
+                "Linux"
+            } else {
+                std::env::consts::OS
+            };
             let header = format!(
-                "# 澄流脱敏运行摘要 | 客户端 v{} | Windows {}\n\
+                "# 澄流脱敏运行摘要 | 客户端 v{} | {platform_name} {}\n\
                  生成时间 {}\n目标内核 sing-box v{} | 校验通过 {}\n\
                  代理模式 {mode:?} | 连接状态 {:?}\n\n\
                  ## 最近运行事件（{} 条，最新在前）\n",

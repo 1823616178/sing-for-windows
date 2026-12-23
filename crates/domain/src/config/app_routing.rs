@@ -16,6 +16,11 @@ const PROTECTED_PROCESS_NAMES: &[&str] = &[
     "sing-box.exe",
     "chengliu-helper.exe",
     "chengliu.exe",
+    "chengliu-tui.exe",
+    "sing-box",
+    "chengliu-tui",
+    "chengliu-linux-helper",
+    "chengliu",
 ];
 
 fn invalid(message: impl Into<String>) -> AppError {
@@ -31,7 +36,11 @@ fn extract_exe_name_lower(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
-fn normalize_process_name(raw: &str, index: usize) -> Result<String, AppError> {
+fn normalize_process_name_for_platform(
+    raw: &str,
+    index: usize,
+    is_windows: bool,
+) -> Result<String, AppError> {
     let trimmed = raw.trim().trim_matches('"').trim();
     if trimmed.is_empty() || trimmed.len() > 255 {
         return Err(invalid(format!("第 {} 条软件规则的进程名无效", index + 1)));
@@ -43,15 +52,16 @@ fn normalize_process_name(raw: &str, index: usize) -> Result<String, AppError> {
                 '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
             )
     }) {
+        let example = if is_windows { "chrome.exe" } else { "curl" };
         return Err(invalid(format!(
-            "第 {} 条软件规则的进程名包含非法字符，请仅填写可执行文件名（如 chrome.exe）",
+            "第 {} 条软件规则的进程名包含非法字符，请仅填写可执行文件名（如 {example}）",
             index + 1
         )));
     }
-    let normalized = if trimmed.contains('.') {
-        trimmed.to_owned()
-    } else {
+    let normalized = if is_windows && !trimmed.contains('.') {
         format!("{trimmed}.exe")
+    } else {
+        trimmed.to_owned()
     };
     if is_protected_executable(&normalized.to_ascii_lowercase()) {
         return Err(invalid(format!(
@@ -61,7 +71,11 @@ fn normalize_process_name(raw: &str, index: usize) -> Result<String, AppError> {
     Ok(normalized)
 }
 
-fn normalize_process_path(raw: &str, index: usize) -> Result<String, AppError> {
+fn normalize_process_path_for_platform(
+    raw: &str,
+    index: usize,
+    is_windows: bool,
+) -> Result<String, AppError> {
     let trimmed = raw.trim().trim_matches('"').trim();
     if trimmed.is_empty() || trimmed.len() > 512 {
         return Err(invalid(format!("第 {} 条软件规则的程序路径无效", index + 1)));
@@ -75,37 +89,67 @@ fn normalize_process_path(raw: &str, index: usize) -> Result<String, AppError> {
             index + 1
         )));
     }
-    let normalized = trimmed.replace('/', "\\");
-    let bytes = normalized.as_bytes();
-    let is_drive_abs = bytes.len() >= 4
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && bytes[2] == b'\\';
-    let is_unc_abs = normalized.starts_with(r"\\") && normalized.len() >= 5;
-    if !is_drive_abs && !is_unc_abs {
-        return Err(invalid(format!(
-            "第 {} 条软件规则需要使用完整绝对路径（例如 C:\\Program Files\\...\\app.exe）",
-            index + 1
-        )));
+    if is_windows {
+        let normalized = trimmed.replace('/', "\\");
+        let bytes = normalized.as_bytes();
+        let is_drive_abs = bytes.len() >= 4
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\';
+        let is_unc_abs = normalized.starts_with(r"\\") && normalized.len() >= 5;
+        if !is_drive_abs && !is_unc_abs {
+            return Err(invalid(format!(
+                "第 {} 条软件规则需要使用完整绝对路径（例如 C:\\Program Files\\...\\app.exe）",
+                index + 1
+            )));
+        }
+        let file_name = extract_exe_name_lower(&normalized);
+        if file_name.is_empty() || !file_name.to_ascii_lowercase().ends_with(".exe") {
+            return Err(invalid(format!(
+                "第 {} 条软件规则的程序路径必须指向 .exe 可执行文件",
+                index + 1
+            )));
+        }
+        if is_protected_executable(&file_name.to_ascii_lowercase()) {
+            return Err(invalid(format!(
+                "不能将澄流核心进程（{file_name}）加入软件分流规则，以免造成回环或断联"
+            )));
+        }
+        Ok(normalized)
+    } else {
+        if !trimmed.starts_with('/') || trimmed.contains('\\') {
+            return Err(invalid(format!(
+                "第 {} 条软件规则需要使用完整绝对路径（例如 /usr/bin/curl）",
+                index + 1
+            )));
+        }
+        if trimmed.split('/').any(|seg| seg == "..") {
+            return Err(invalid(format!(
+                "第 {} 条软件规则的程序路径不能包含 `..`",
+                index + 1
+            )));
+        }
+        let file_name = extract_exe_name_lower(trimmed);
+        if file_name.is_empty() {
+            return Err(invalid(format!(
+                "第 {} 条软件规则的程序路径必须指向具体可执行文件",
+                index + 1
+            )));
+        }
+        if is_protected_executable(&file_name.to_ascii_lowercase()) {
+            return Err(invalid(format!(
+                "不能将澄流核心进程（{file_name}）加入软件分流规则，以免造成回环或断联"
+            )));
+        }
+        Ok(trimmed.to_owned())
     }
-    let file_name = extract_exe_name_lower(&normalized);
-    if file_name.is_empty() || !file_name.to_ascii_lowercase().ends_with(".exe") {
-        return Err(invalid(format!(
-            "第 {} 条软件规则的程序路径必须指向 .exe 可执行文件",
-            index + 1
-        )));
-    }
-    if is_protected_executable(&file_name.to_ascii_lowercase()) {
-        return Err(invalid(format!(
-            "不能将澄流核心进程（{file_name}）加入软件分流规则，以免造成回环或断联"
-        )));
-    }
-    Ok(normalized)
 }
 
-/// Validate and normalize Windows per-app routing preferences at both the UI
-/// preference boundary and the elevated helper trust boundary.
-pub fn normalize_app_routing(input: &AppRouting) -> Result<AppRouting, AppError> {
+/// Validate and normalize per-app routing preferences for a specific platform.
+pub fn normalize_app_routing_for_platform(
+    input: &AppRouting,
+    is_windows: bool,
+) -> Result<AppRouting, AppError> {
     if input.rules.len() > MAX_APP_RULES {
         return Err(invalid(format!(
             "最多可添加 {MAX_APP_RULES} 条软件分流规则"
@@ -119,10 +163,21 @@ pub fn normalize_app_routing(input: &AppRouting) -> Result<AppRouting, AppError>
     let mut rules = Vec::with_capacity(input.rules.len());
     for (i, rule) in input.rules.iter().enumerate() {
         let value = match rule.match_kind {
-            AppMatchKind::ProcessName => normalize_process_name(&rule.value, i)?,
-            AppMatchKind::ProcessPath => normalize_process_path(&rule.value, i)?,
+            AppMatchKind::ProcessName => {
+                normalize_process_name_for_platform(&rule.value, i, is_windows)?
+            }
+            AppMatchKind::ProcessPath => {
+                normalize_process_path_for_platform(&rule.value, i, is_windows)?
+            }
         };
-        let key = (rule.match_kind, value.to_ascii_lowercase());
+        let key = (
+            rule.match_kind,
+            if is_windows {
+                value.to_ascii_lowercase()
+            } else {
+                value.clone()
+            },
+        );
         if !seen.insert(key) {
             return Err(invalid(format!("第 {} 条软件规则与已有规则重复", i + 1)));
         }
@@ -144,6 +199,12 @@ pub fn normalize_app_routing(input: &AppRouting) -> Result<AppRouting, AppError>
         rules,
         fallback: input.fallback,
     })
+}
+
+/// Validate and normalize per-app routing preferences at both the UI
+/// preference boundary and the runtime trust boundary.
+pub fn normalize_app_routing(input: &AppRouting) -> Result<AppRouting, AppError> {
+    normalize_app_routing_for_platform(input, cfg!(windows))
 }
 
 pub(super) fn apply(
@@ -313,23 +374,26 @@ mod tests {
 
     #[test]
     fn normalizes_names_paths_and_rejects_invalid_or_protected_rules() {
-        let normalized = normalize_app_routing(&AppRouting {
-            rules: vec![
-                AppRule {
-                    value: " chrome ".into(),
-                    match_kind: AppMatchKind::ProcessName,
-                    target: AppRuleTarget::Proxy,
-                    label: Some(" Google Chrome ".into()),
-                },
-                AppRule {
-                    value: "\"C:/Program Files/WeChat/WeChat.exe\"".into(),
-                    match_kind: AppMatchKind::ProcessPath,
-                    target: AppRuleTarget::Direct,
-                    label: None,
-                },
-            ],
-            fallback: Some(IpTarget::Direct),
-        })
+        let normalized = normalize_app_routing_for_platform(
+            &AppRouting {
+                rules: vec![
+                    AppRule {
+                        value: " chrome ".into(),
+                        match_kind: AppMatchKind::ProcessName,
+                        target: AppRuleTarget::Proxy,
+                        label: Some(" Google Chrome ".into()),
+                    },
+                    AppRule {
+                        value: "\"C:/Program Files/WeChat/WeChat.exe\"".into(),
+                        match_kind: AppMatchKind::ProcessPath,
+                        target: AppRuleTarget::Direct,
+                        label: None,
+                    },
+                ],
+                fallback: Some(IpTarget::Direct),
+            },
+            true,
+        )
         .unwrap();
 
         assert_eq!(normalized.rules[0].value, "chrome.exe");
@@ -341,36 +405,42 @@ mod tests {
 
         // Protected Chengliu / sing-box processes must be rejected.
         for bad in ["sing-box.exe", "CHENGLIU-HELPER.EXE", "chengliu.exe"] {
-            assert!(normalize_app_routing(&AppRouting {
-                rules: vec![AppRule {
-                    value: bad.into(),
-                    match_kind: AppMatchKind::ProcessName,
-                    target: AppRuleTarget::Block,
-                    label: None,
-                }],
-                fallback: None,
-            })
+            assert!(normalize_app_routing_for_platform(
+                &AppRouting {
+                    rules: vec![AppRule {
+                        value: bad.into(),
+                        match_kind: AppMatchKind::ProcessName,
+                        target: AppRuleTarget::Block,
+                        label: None,
+                    }],
+                    fallback: None,
+                },
+                true,
+            )
             .is_err());
         }
 
-        // Case-insensitive duplicates rejected.
-        assert!(normalize_app_routing(&AppRouting {
-            rules: vec![
-                AppRule {
-                    value: "WeChat.exe".into(),
-                    match_kind: AppMatchKind::ProcessName,
-                    target: AppRuleTarget::Direct,
-                    label: None,
-                },
-                AppRule {
-                    value: "wechat.exe".into(),
-                    match_kind: AppMatchKind::ProcessName,
-                    target: AppRuleTarget::Proxy,
-                    label: None,
-                },
-            ],
-            fallback: None,
-        })
+        // Case-insensitive duplicates rejected on Windows.
+        assert!(normalize_app_routing_for_platform(
+            &AppRouting {
+                rules: vec![
+                    AppRule {
+                        value: "WeChat.exe".into(),
+                        match_kind: AppMatchKind::ProcessName,
+                        target: AppRuleTarget::Direct,
+                        label: None,
+                    },
+                    AppRule {
+                        value: "wechat.exe".into(),
+                        match_kind: AppMatchKind::ProcessName,
+                        target: AppRuleTarget::Proxy,
+                        label: None,
+                    },
+                ],
+                fallback: None,
+            },
+            true,
+        )
         .is_err());
 
         // Fallback without rules rejected.
@@ -381,15 +451,80 @@ mod tests {
         .is_err());
 
         // Relative process_path rejected.
-        assert!(normalize_app_routing(&AppRouting {
-            rules: vec![AppRule {
-                value: r"WeChat\WeChat.exe".into(),
-                match_kind: AppMatchKind::ProcessPath,
-                target: AppRuleTarget::Direct,
-                label: None,
-            }],
-            fallback: None,
-        })
+        assert!(normalize_app_routing_for_platform(
+            &AppRouting {
+                rules: vec![AppRule {
+                    value: r"WeChat\WeChat.exe".into(),
+                    match_kind: AppMatchKind::ProcessPath,
+                    target: AppRuleTarget::Direct,
+                    label: None,
+                }],
+                fallback: None,
+            },
+            true,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn normalizes_linux_process_names_and_paths() {
+        let normalized = normalize_app_routing_for_platform(
+            &AppRouting {
+                rules: vec![
+                    AppRule {
+                        value: " curl ".into(),
+                        match_kind: AppMatchKind::ProcessName,
+                        target: AppRuleTarget::Proxy,
+                        label: None,
+                    },
+                    AppRule {
+                        value: "/usr/bin/python3".into(),
+                        match_kind: AppMatchKind::ProcessPath,
+                        target: AppRuleTarget::Direct,
+                        label: Some("Python".into()),
+                    },
+                ],
+                fallback: None,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(normalized.rules[0].value, "curl");
+        assert_eq!(normalized.rules[1].value, "/usr/bin/python3");
+
+        for bad in ["sing-box", "chengliu-tui", "/usr/bin/sing-box"] {
+            let kind = if bad.starts_with('/') {
+                AppMatchKind::ProcessPath
+            } else {
+                AppMatchKind::ProcessName
+            };
+            assert!(normalize_app_routing_for_platform(
+                &AppRouting {
+                    rules: vec![AppRule {
+                        value: bad.into(),
+                        match_kind: kind,
+                        target: AppRuleTarget::Block,
+                        label: None,
+                    }],
+                    fallback: None,
+                },
+                false,
+            )
+            .is_err());
+        }
+
+        assert!(normalize_app_routing_for_platform(
+            &AppRouting {
+                rules: vec![AppRule {
+                    value: "/usr/bin/../bin/curl".into(),
+                    match_kind: AppMatchKind::ProcessPath,
+                    target: AppRuleTarget::Direct,
+                    label: None,
+                }],
+                fallback: None,
+            },
+            false,
+        )
         .is_err());
     }
 }

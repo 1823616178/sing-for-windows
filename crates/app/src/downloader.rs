@@ -4,7 +4,7 @@ use chengliu_domain::{
     is_forbidden_ip, validate_redirect_with_trusted_origin,
     validate_url_syntax_with_trusted_origin,
 };
-use chengliu_windows_runtime::ProfileStore;
+use chengliu_storage::ProfileStore;
 use futures_util::StreamExt;
 use std::net::SocketAddr;
 use std::path::PathBuf;

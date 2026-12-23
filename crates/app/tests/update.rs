@@ -1,6 +1,7 @@
 use chengliu_app::{AppConfig, AppService, FakeKernelRuntime};
 use chengliu_contract::{ErrorCode, UpdateCheckStatus};
-use chengliu_windows_runtime::ProfileStore;
+use chengliu_storage::ProfileStore;
+#[cfg(windows)]
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tempfile::tempdir;
@@ -54,12 +55,14 @@ async fn spawn_mock_github_server(
     format!("http://{addr}/repos/1823616178/sing-for-windows")
 }
 
+#[cfg(windows)]
 fn synthetic_msi_bytes() -> Vec<u8> {
     let mut bytes = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
     bytes.extend_from_slice(&[0x42; 16 * 1024]);
     bytes
 }
 
+#[cfg(windows)]
 #[tokio::test]
 #[ignore = "post-release check: downloads the public GitHub MSI without running it"]
 async fn github_latest_matches_local_release() {
@@ -119,6 +122,7 @@ async fn empty_github_releases_reports_up_to_date() {
     assert!(info.latest_version.is_none());
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn detects_new_github_release_downloads_and_verifies_msi() {
     let msi_bytes = synthetic_msi_bytes();
@@ -201,6 +205,7 @@ async fn detects_new_github_release_downloads_and_verifies_msi() {
     assert_eq!(rechecked.downloaded_path.as_deref(), Some(saved_path));
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn missing_release_sha256_blocks_cached_and_fresh_downloads() {
     let msi_bytes = synthetic_msi_bytes();
@@ -243,6 +248,7 @@ async fn missing_release_sha256_blocks_cached_and_fresh_downloads() {
     assert_eq!(err.code, ErrorCode::UpdateIntegrityFailed);
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn rejects_tampered_sha256_and_non_msi_payload() {
     let bad_payload = b"<html>login page</html>".to_vec();
@@ -301,4 +307,48 @@ async fn rejects_tampered_sha256_and_non_msi_payload() {
     svc.check_app_update().await.unwrap();
     let err = svc.download_app_update().await.unwrap_err();
     assert_eq!(err.code, ErrorCode::UpdateIntegrityFailed);
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn linux_detects_new_github_release_without_msi_download() {
+    let release_json = serde_json::json!({
+        "id": "1002",
+        "tag_name": "v1.9.0",
+        "name": "澄流 v1.9.0",
+        "body": "Linux TUI release notes",
+        "draft": false,
+        "prerelease": false,
+        "assets": []
+    });
+    let base = spawn_mock_github_server(vec![(
+        "/repos/1823616178/sing-for-windows/releases/latest".into(),
+        200,
+        "application/json",
+        serde_json::to_vec(&release_json).unwrap(),
+    )])
+    .await;
+
+    let dir = tempdir().unwrap();
+    let store = ProfileStore::new(dir.path().to_path_buf()).unwrap();
+    let svc = AppService::new(
+        store,
+        Arc::new(FakeKernelRuntime::default()),
+        AppConfig {
+            allow_loopback_urls_for_tests: true,
+            update_repo_url: Some(base),
+            current_app_version_override: Some("1.0.9".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let checked = svc.check_app_update().await.unwrap();
+    assert_eq!(checked.status, UpdateCheckStatus::UpdateAvailable);
+    assert_eq!(checked.latest_version.as_deref(), Some("1.9.0"));
+    assert_eq!(checked.release_tag.as_deref(), Some("v1.9.0"));
+    assert_eq!(checked.release_notes.as_deref(), Some("Linux TUI release notes"));
+
+    let err = svc.download_app_update().await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::UpdateLaunchFailed);
 }

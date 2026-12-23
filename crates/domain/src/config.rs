@@ -1210,7 +1210,11 @@ mod tests {
             .unwrap();
         assert!(preserved_excludes.iter().any(|entry| entry == "192.0.2.0/24"));
         assert!(preserved_excludes.iter().any(|entry| entry == "172.27.88.0/30"));
-        assert!(parsed["inbounds"][0].get("iproute2_table_index").is_none());
+        if cfg!(windows) {
+            assert!(parsed["inbounds"][0].get("iproute2_table_index").is_none());
+        } else {
+            assert!(parsed["inbounds"][0].get("iproute2_table_index").is_some());
+        }
         assert!(parsed["inbounds"][0].get("auto_redirect").is_none());
         assert_eq!(parsed["route"]["rule_set"][0]["type"], "local");
         assert!(parsed["route"]["rule_set"][0].get("url").is_none());
@@ -1556,7 +1560,12 @@ mod tests {
         let parsed: Value = serde_json::from_str(&mat_tun.json_text).unwrap();
         assert_eq!(parsed["inbounds"][0]["type"], "tun");
         assert_eq!(parsed["inbounds"][0]["tag"], "mixed-in");
-        assert_eq!(parsed["inbounds"][0]["interface_name"], "ChengliuTun");
+        let expected_iface = if cfg!(windows) {
+            "ChengliuTun"
+        } else {
+            "chengliu-tun"
+        };
+        assert_eq!(parsed["inbounds"][0]["interface_name"], expected_iface);
         assert_eq!(parsed["inbounds"][0]["auto_route"], true);
         assert_eq!(parsed["inbounds"][0]["strict_route"], true);
         assert_eq!(parsed["inbounds"][0]["address"].as_array().unwrap().len(), 2);

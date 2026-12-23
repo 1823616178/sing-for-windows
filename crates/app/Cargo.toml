@@ -9,7 +9,7 @@ async-trait.workspace = true
 chengliu-contract = { path = "../contract" }
 chengliu-core-dist = { path = "../core_dist" }
 chengliu-domain = { path = "../domain" }
-chengliu-windows-runtime = { path = "../windows_runtime" }
+chengliu-storage = { path = "../storage" }
 chrono.workspace = true
 futures-util.workspace = true
 hex.workspace = true
@@ -21,6 +21,9 @@ tokio.workspace = true
 url.workspace = true
 utopia-geo = "0.1.0"
 uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+chengliu-windows-runtime = { path = "../windows_runtime" }
 
 [dev-dependencies]
 tempfile.workspace = true

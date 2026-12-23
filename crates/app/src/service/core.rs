@@ -10,7 +10,7 @@ impl AppService {
             info.installed = true;
             info.verified = true;
             info.installed_version = Some(manifest.version.to_string());
-            info.installed_arch = Some(format!("windows/{}", manifest.arch));
+            info.installed_arch = Some(manifest.platform_arch());
         }
         let mut inner = self.inner.lock().unwrap();
         inner.core = info.clone();
@@ -107,12 +107,12 @@ impl AppService {
         let bundled = self.find_bundled_core_zip(manifest).is_some();
         let info = CoreInfo {
             target_version: manifest.version.to_string(),
-            target_arch: format!("windows/{}", manifest.arch),
+            target_arch: manifest.platform_arch(),
             installed: true,
             verified: true,
             bundled,
             installed_version: Some(verified.version.clone()),
-            installed_arch: Some(format!("windows/{}", verified.arch)),
+            installed_arch: Some(format!("{}/{}", manifest.os, verified.arch)),
             exe_sha256: verified.exe_sha256,
             zip_sha256: verified.zip_sha256,
             source_url: manifest.download_url.to_string(),

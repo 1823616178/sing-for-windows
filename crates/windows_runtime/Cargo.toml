@@ -8,6 +8,7 @@ license.workspace = true
 chengliu-contract = { path = "../contract" }
 chengliu-core-dist = { path = "../core_dist" }
 chengliu-domain = { path = "../domain" }
+chengliu-storage = { path = "../storage" }
 chengliu-windows-helper = { path = "../windows_helper" }
 chrono.workspace = true
 hex.workspace = true

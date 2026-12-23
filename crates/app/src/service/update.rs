@@ -318,6 +318,17 @@ fn sanitize_release_notes(raw: &str) -> Option<String> {
     }
 }
 
+fn supports_msi_update_channel() -> bool {
+    #[cfg(windows)]
+    {
+        chengliu_windows_runtime::supports_msi_update()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 fn require_msi_channel(allowed: bool) -> Result<(), AppError> {
     if allowed {
         Ok(())
@@ -560,7 +571,7 @@ impl AppService {
         let latest_canonical = latest_ver.canonical();
         let has_update = latest_ver > current_ver;
 
-        let allow_msi = chengliu_windows_runtime::supports_msi_update();
+        let allow_msi = supports_msi_update_channel();
         let selected_msi = if allow_msi { select_msi_asset(&release.assets) } else { None };
         let asset_name = selected_msi.and_then(|a| sanitize_asset_filename(&a.name));
         let asset_download_url = selected_msi
@@ -778,7 +789,7 @@ impl AppService {
     /// Download the MSI installer for the latest checked release, verify OLE magic & SHA-256,
     /// and save it in `%LOCALAPPDATA%\Chengliu\staging\updates\`.
     pub async fn download_app_update(&self) -> Result<AppUpdateInfo, AppError> {
-        require_msi_channel(chengliu_windows_runtime::supports_msi_update())?;
+        require_msi_channel(supports_msi_update_channel())?;
         let snapshot_info = self.inner.lock().unwrap().app_update.clone();
         if !matches!(
             snapshot_info.status,
@@ -951,7 +962,7 @@ impl AppService {
 
     /// Re-verify the downloaded MSI inside `store.updates_dir()` and launch `msiexec.exe /i`.
     pub fn launch_app_update_installer(&self) -> Result<String, AppError> {
-        require_msi_channel(chengliu_windows_runtime::supports_msi_update())?;
+        require_msi_channel(supports_msi_update_channel())?;
         let _permit = self.lifecycle.try_lock().map_err(|_| lifecycle_busy())?;
         let info = {
             let inner = self.inner.lock().unwrap();

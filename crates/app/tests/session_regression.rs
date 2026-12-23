@@ -1,6 +1,6 @@
 use chengliu_app::{AppConfig, AppService, FakeKernelRuntime};
 use chengliu_contract::{ConnectionPhase, RecoveryItem};
-use chengliu_windows_runtime::ProfileStore;
+use chengliu_storage::ProfileStore;
 use std::sync::Arc;
 use tokio::time::{sleep, timeout, Duration};
 
@@ -263,6 +263,7 @@ async fn live_revision_is_pinned_until_disconnect() {
     assert_eq!(stopped.profiles[0].revision, 2);
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn failed_index_commit_keeps_old_revision_and_candidate() {
     use std::os::windows::fs::OpenOptionsExt;

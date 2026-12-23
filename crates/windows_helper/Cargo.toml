@@ -9,6 +9,7 @@ name = "chengliu-helper"
 path = "src/main.rs"
 
 [dependencies]
+chengliu-clash-api = { path = "../clash_api" }
 chengliu-contract = { path = "../contract" }
 chengliu-core-dist = { path = "../core_dist" }
 chengliu-domain = { path = "../domain" }

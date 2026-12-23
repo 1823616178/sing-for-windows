@@ -97,7 +97,8 @@ impl AppService {
         let (core_verified, exe_path) = {
             let inner = self.inner.lock().unwrap();
             let manifest = current_manifest();
-            let exe = version_install_dir(&self.store.cores_dir(), manifest).join("sing-box.exe");
+            let exe = version_install_dir(&self.store.cores_dir(), manifest)
+                .join(manifest.binary_name);
             (inner.core.verified, exe)
         };
 

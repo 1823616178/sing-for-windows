@@ -725,6 +725,18 @@ impl PlatformCapabilities {
             tun_service_installed: false,
         }
     }
+
+    pub fn linux_tui(supports_tun: bool) -> Self {
+        Self {
+            supports_tun,
+            supports_local_proxy: true,
+            supports_live_select: true,
+            supports_traffic: true,
+            can_install_core: true,
+            supports_tray: false,
+            tun_service_installed: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

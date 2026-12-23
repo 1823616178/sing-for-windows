@@ -1,6 +1,6 @@
 use chengliu_app::{AppConfig, AppService, FakeKernelRuntime};
 use chengliu_contract::{AppError, ConnectionPhase, ErrorCode, ErrorStage};
-use chengliu_windows_runtime::ProfileStore;
+use chengliu_storage::ProfileStore;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -441,15 +441,29 @@ async fn w01_w02_r01_p01_connect_cancel_switch_rollback_and_secret_redaction() {
         assert!(!haystack.contains(secret_marker_pw), "password leaked!");
         assert!(!haystack.contains(secret_marker_uuid), "uuid leaked!");
     }
-    // Even the stored DPAPI blob on disk must not contain plaintext markers
-    let dpapi_blob = std::fs::read(
-        dir.path()
+    #[cfg(windows)]
+    {
+        // Even the stored DPAPI blob on disk must not contain plaintext markers
+        let dpapi_blob = std::fs::read(
+            dir.path()
+                .join("profiles")
+                .join(&p.id)
+                .join("rev-1.raw.dpapi"),
+        )
+        .unwrap();
+        assert!(!String::from_utf8_lossy(&dpapi_blob).contains(secret_marker_pw));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let raw_path = dir
+            .path()
             .join("profiles")
             .join(&p.id)
-            .join("rev-1.raw.dpapi"),
-    )
-    .unwrap();
-    assert!(!String::from_utf8_lossy(&dpapi_blob).contains(secret_marker_pw));
+            .join("rev-1.raw.secret");
+        let mode = std::fs::metadata(&raw_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
 }
 
 #[tokio::test]

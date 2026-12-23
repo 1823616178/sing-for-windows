@@ -1,7 +1,7 @@
 use chengliu_app::{AppConfig, AppService, FakeKernelRuntime};
 use chengliu_contract::ConnectionPhase;
 use chengliu_core_dist::{current_manifest, version_install_dir};
-use chengliu_windows_runtime::ProfileStore;
+use chengliu_storage::ProfileStore;
 use std::path::PathBuf;
 use std::sync::Arc;
 

@@ -304,8 +304,12 @@ if (-not $SkipUpdateCheck) {
         $tagRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/SagerNet/sing-box/releases/tags/$latestTag" -Headers $headers -TimeoutSec 20
         $amd64Name = "sing-box-$latestVer-windows-amd64.zip"
         $arm64Name = "sing-box-$latestVer-windows-arm64.zip"
+        $linuxAmd64Name = "sing-box-$latestVer-linux-amd64.tar.gz"
+        $linuxArm64Name = "sing-box-$latestVer-linux-arm64.tar.gz"
         $amd64Asset = @($tagRelease.assets | Where-Object { $_.name -ceq $amd64Name })
         $arm64Asset = @($tagRelease.assets | Where-Object { $_.name -ceq $arm64Name })
+        $linuxAmd64Asset = @($tagRelease.assets | Where-Object { $_.name -ceq $linuxAmd64Name })
+        $linuxArm64Asset = @($tagRelease.assets | Where-Object { $_.name -ceq $linuxArm64Name })
         if ($amd64Asset.Count -ne 1) {
             throw "Expected exactly one asset named '$amd64Name' in sing-box $latestTag"
         }
@@ -321,6 +325,22 @@ if (-not $SkipUpdateCheck) {
         $arm64Sha = Get-AssetSha256 $arm64
         if (-not $arm64Sha) {
             throw "GitHub release metadata for $arm64Name is missing a valid SHA-256 digest."
+        }
+        if ($linuxAmd64Asset.Count -ne 1) {
+            throw "Expected exactly one asset named '$linuxAmd64Name' in sing-box $latestTag"
+        }
+        $linuxAmd64 = $linuxAmd64Asset[0]
+        $linuxAmd64Sha = Get-AssetSha256 $linuxAmd64
+        if (-not $linuxAmd64Sha) {
+            throw "GitHub release metadata for $linuxAmd64Name is missing a valid SHA-256 digest."
+        }
+        if ($linuxArm64Asset.Count -ne 1) {
+            throw "Expected exactly one asset named '$linuxArm64Name' in sing-box $latestTag"
+        }
+        $linuxArm64 = $linuxArm64Asset[0]
+        $linuxArm64Sha = Get-AssetSha256 $linuxArm64
+        if (-not $linuxArm64Sha) {
+            throw "GitHub release metadata for $linuxArm64Name is missing a valid SHA-256 digest."
         }
 
         if ($UpdateManifest) {
@@ -344,13 +364,15 @@ if (-not $SkipUpdateCheck) {
                 -SampleConfigPath $sampleConfig
 
             $nextManifest = [ordered]@{
-                version             = $latestVer
-                source_repo         = [string]$manifest.source_repo
-                license             = [string]$manifest.license
-                allowed_files       = @($manifest.allowed_files)
-                required_files      = @($manifest.required_files)
-                required_build_tags = @($manifest.required_build_tags)
-                amd64               = [ordered]@{
+                version              = $latestVer
+                source_repo          = [string]$manifest.source_repo
+                license              = [string]$manifest.license
+                allowed_files        = @($manifest.allowed_files)
+                required_files       = @($manifest.required_files)
+                linux_allowed_files  = @($manifest.linux_allowed_files)
+                linux_required_files = @($manifest.linux_required_files)
+                required_build_tags  = @($manifest.required_build_tags)
+                amd64                = [ordered]@{
                     arch           = 'amd64'
                     zip_name       = $amd64Name
                     download_url   = [string]$amd64.browser_download_url
@@ -358,12 +380,28 @@ if (-not $SkipUpdateCheck) {
                     zip_sha256     = $amd64Sha
                     exe_sha256     = $verifiedInfo.ExeSha256
                 }
-                arm64               = [ordered]@{
+                arm64                = [ordered]@{
                     arch           = 'arm64'
                     zip_name       = $arm64Name
                     download_url   = [string]$arm64.browser_download_url
                     zip_size_bytes = [long]$arm64.size
                     zip_sha256     = $arm64Sha
+                    exe_sha256     = $null
+                }
+                linux_amd64          = [ordered]@{
+                    arch           = 'amd64'
+                    zip_name       = $linuxAmd64Name
+                    download_url   = [string]$linuxAmd64.browser_download_url
+                    zip_size_bytes = [long]$linuxAmd64.size
+                    zip_sha256     = $linuxAmd64Sha
+                    exe_sha256     = $null
+                }
+                linux_arm64          = [ordered]@{
+                    arch           = 'arm64'
+                    zip_name       = $linuxArm64Name
+                    download_url   = [string]$linuxArm64.browser_download_url
+                    zip_size_bytes = [long]$linuxArm64.size
+                    zip_sha256     = $linuxArm64Sha
                     exe_sha256     = $null
                 }
             }

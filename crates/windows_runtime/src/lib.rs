@@ -13,18 +13,11 @@ pub use elevation::{
 pub use pipe_client::HelperPipeClient;
 pub use chengliu_windows_helper::session::purge_profile_caches_in_dir;
 pub use chengliu_windows_helper::win_sec::ensure_supported_windows10;
+pub use chengliu_storage::portable_data_dir;
 pub use storage::{
     EphemeralHandoffFile, ProfileRevisionRecord, ProfileStore, StoredIndex, StoredProfileRecord,
 };
 pub use win_apps::discover_windows_apps;
-
-// The marker lives beside the executable, independent of the working directory.
-fn portable_data_dir(directory: &std::path::Path) -> Option<std::path::PathBuf> {
-    directory
-        .join("chengliu.portable")
-        .is_file()
-        .then(|| directory.join("ChengliuData"))
-}
 
 fn uses_msi_channel(directory: &std::path::Path) -> bool {
     ["chengliu.portable", "chengliu.setup"]

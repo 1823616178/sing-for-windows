@@ -1,0 +1,93 @@
+name: Linux TUI checks & package
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-tui-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  linux-tui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl-tools for static Linux TUI builds
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Clippy across Linux workspace crates
+        run: |
+          cargo clippy --locked \
+            -p chengliu-contract \
+            -p chengliu-domain \
+            -p chengliu-clash-api \
+            -p chengliu-storage \
+            -p chengliu-core-dist \
+            -p chengliu-app \
+            -p chengliu-linux-runtime \
+            -p chengliu-tui \
+            --all-targets -- -D warnings
+
+      - name: Run Linux unit and cross-platform integration tests
+        run: |
+          cargo test --locked \
+            -p chengliu-contract \
+            -p chengliu-domain \
+            -p chengliu-clash-api \
+            -p chengliu-storage \
+            -p chengliu-core-dist \
+            -p chengliu-app \
+            -p chengliu-linux-runtime \
+            -p chengliu-tui \
+            --lib
+          cargo test --locked -p chengliu-app \
+            --test m1_acceptance \
+            --test session_regression \
+            --test portal \
+            --test proxy_modes \
+            --test update \
+            --test bundled_core \
+            --test reset_all_data
+
+      - name: Package static Linux x86_64 TUI bundle (musl + bundled sing-box)
+        run: |
+          chmod +x packaging/Build-LinuxTui.sh
+          ./packaging/Build-LinuxTui.sh \
+            --arch amd64 \
+            --target x86_64-unknown-linux-musl \
+            --skip-tests
+
+      - name: Smoke-test packaged binary
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          tar -xzf dist/Chengliu-TUI-*-linux-amd64.tar.gz -C "$tmp"
+          bin="$(find "$tmp" -maxdepth 2 -name chengliu-tui -type f | head -n 1)"
+          "$bin" --version
+          "$bin" --data-dir "$tmp/data" doctor
+          "$bin" --data-dir "$tmp/data" core inspect
+          (cd dist && sha256sum -c SHA256SUMS-linux.txt)
+
+      - name: Upload Linux TUI bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chengliu-tui-linux-amd64
+          if-no-files-found: error
+          path: |
+            dist/Chengliu-TUI-*-linux-amd64.tar.gz
+            dist/SHA256SUMS-linux.txt

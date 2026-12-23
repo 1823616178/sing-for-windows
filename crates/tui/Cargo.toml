@@ -1,0 +1,28 @@
+[package]
+name = "chengliu-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "chengliu-tui"
+path = "src/main.rs"
+
+[dependencies]
+chengliu-app = { path = "../app" }
+chengliu-contract = { path = "../contract" }
+chengliu-core-dist = { path = "../core_dist" }
+chengliu-domain = { path = "../domain" }
+chengliu-linux-runtime = { path = "../linux_runtime" }
+chengliu-storage = { path = "../storage" }
+chrono.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+futures-util.workspace = true
+ratatui.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

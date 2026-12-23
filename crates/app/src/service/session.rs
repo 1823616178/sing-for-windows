@@ -562,7 +562,7 @@ impl AppService {
         let service_installed = self.runtime.tun_service_installed_async().await;
         {
             let mut inner = self.inner.lock().unwrap();
-            inner.tun_service_installed = service_installed;
+            inner.capabilities.tun_service_installed = service_installed;
             inner.recovery_items = items;
             inner.recovery_checked_at_ms = Some(checked_at_ms);
             inner.coordinator.mark_recovery_pending(pending);

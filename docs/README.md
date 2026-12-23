@@ -10,6 +10,7 @@
 | --- | --- |
 | 节点延迟、优选与意外退出重连 | [06 · 节点操作](./06-sbm-portal.md#节点测速优选与重连) |
 | 构建可自动更新的 Windows 安装包 | [07 · 打包与更新](./07-windows-updates.md) |
+| Linux 无头与 WSL2 终端版（TUI）设计与任务规划 | [08 · Linux TUI 设计](./08-linux-tui.md) · [实施计划](./superpowers/plans/2026-12-23-linux-tui.md) |
 | 注册和登录 SBM、查看公告与流量、管理设备、同步节点 | [06 · 用户门户接入](./06-sbm-portal.md) |
 | 用户能做什么、首版做到哪里 | [01 · 产品和功能](./01-product.md) |
 | Flutter、Rust、Windows 提权进程如何配合，手机怎么接 | [02 · 架构与技术选型](./02-architecture.md) |

@@ -1,3 +1,5 @@
+#![cfg(windows)]
+
 use chengliu_app::{AppConfig, AppService};
 use chengliu_contract::{ConnectionPhase, ErrorCode, LocalProxyRoutingMode, UserPreferences};
 use chengliu_windows_runtime::ProfileStore;

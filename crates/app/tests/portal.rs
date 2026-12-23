@@ -1,6 +1,6 @@
 use chengliu_app::{AppConfig, AppService, FakeKernelRuntime};
 use chengliu_contract::{ErrorCode, ProfileSourceKind};
-use chengliu_windows_runtime::ProfileStore;
+use chengliu_storage::ProfileStore;
 use serde_json::json;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -646,15 +646,32 @@ async fn login_preview_commit_restart_refresh_and_reauthenticate() {
         .commit_profile(staged.staged_id, "Desktop".into(), None, true)
         .unwrap();
     drop(svc);
-    let blob = dir
-        .path()
-        .join("profiles")
-        .join(&profile.id)
-        .join("portal.dpapi");
-    for path in [blob, dir.path().join("index.json")] {
-        let bytes = std::fs::read(path).unwrap();
-        assert!(!String::from_utf8_lossy(&bytes).contains(TOKEN));
-        assert!(!String::from_utf8_lossy(&bytes).contains(" test "));
+    #[cfg(windows)]
+    {
+        let blob = dir
+            .path()
+            .join("profiles")
+            .join(&profile.id)
+            .join("portal.dpapi");
+        for path in [blob, dir.path().join("index.json")] {
+            let bytes = std::fs::read(path).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains(TOKEN));
+            assert!(!String::from_utf8_lossy(&bytes).contains(" test "));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let portal_file = dir
+            .path()
+            .join("profiles")
+            .join(&profile.id)
+            .join("portal.secret");
+        let mode = std::fs::metadata(&portal_file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let index_bytes = std::fs::read(dir.path().join("index.json")).unwrap();
+        assert!(!String::from_utf8_lossy(&index_bytes).contains(TOKEN));
+        assert!(!String::from_utf8_lossy(&index_bytes).contains(" test "));
     }
     let svc = service(&dir);
     let id = profile.id;

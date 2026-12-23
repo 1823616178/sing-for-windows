@@ -92,7 +92,10 @@ impl AppService {
                 ProxyMode::Tun if service_ready => {
                     "正在通过后台服务开启全局网卡（TUN）连接…"
                 }
-                ProxyMode::Tun => "正在申请管理员权限并开启全局网卡（TUN）连接…",
+                ProxyMode::Tun if cfg!(windows) => {
+                    "正在申请管理员权限并开启全局网卡（TUN）连接…"
+                }
+                ProxyMode::Tun => "正在开启全局网卡（TUN）连接…",
                 ProxyMode::LocalProxy => "正在启动本地代理连接…",
             },
         );
@@ -246,8 +249,11 @@ impl AppService {
         let ip_routing = args.ip_routing.clone();
         let app_routing = args.app_routing.clone();
 
-        // Advance to AwaitingElevation only when TUN mode needs interactive UAC elevation.
-        if args.proxy_mode == ProxyMode::Tun && !self.runtime.tun_service_installed_async().await {
+        // Advance to AwaitingElevation only when Windows TUN mode needs interactive UAC elevation.
+        if cfg!(windows)
+            && args.proxy_mode == ProxyMode::Tun
+            && !self.runtime.tun_service_installed_async().await
+        {
             {
                 let mut inner = self.inner.lock().unwrap();
                 if inner.coordinator.advance_to_elevation(&op_id).is_err() {

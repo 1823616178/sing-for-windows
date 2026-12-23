@@ -2,7 +2,7 @@ use chengliu_app::{AppConfig, AppService, FakeKernelRuntime};
 use chengliu_contract::{
     ConnectionPhase, ProxyMode, RecoveryItem, UpdateCheckStatus, UserPreferences,
 };
-use chengliu_windows_runtime::ProfileStore;
+use chengliu_storage::ProfileStore;
 use serde_json::json;
 use std::sync::Arc;
 use tempfile::TempDir;

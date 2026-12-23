@@ -4,7 +4,24 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 const API: &str = "/api/v1/portal";
+// Real SBM portals expose `"windows-tun"` as their sing-box TUN+selector export format;
+// `materialize_runtime_config` adapts it safely for both Linux LocalProxy and Linux TUN.
 const CONFIG: &str = "config?format=windows-tun&protocols=tuic,vless,hysteria2";
+
+fn portal_device_name() -> &'static str {
+    #[cfg(windows)]
+    {
+        "澄流 Windows"
+    }
+    #[cfg(not(windows))]
+    {
+        if std::env::var_os("WSL_DISTRO_NAME").is_some() {
+            "澄流 WSL TUI"
+        } else {
+            "澄流 Linux TUI"
+        }
+    }
+}
 
 mod account;
 mod activity;
@@ -301,9 +318,15 @@ impl Portal<'_> {
         if !status.enabled {
             return Err(error("账号登录服务尚未开启，请联系管理员"));
         }
-        if !status.auth_modes.iter().any(|s| s == "bearer")
-            || !status.config_formats.iter().any(|s| s == "windows-tun")
-        {
+        let format_supported = if cfg!(windows) {
+            status.config_formats.iter().any(|s| s == "windows-tun")
+        } else {
+            status
+                .config_formats
+                .iter()
+                .any(|s| s == "tun" || s == "windows-tun")
+        };
+        if !status.auth_modes.iter().any(|s| s == "bearer") || !format_supported {
             return Err(error(
                 "当前服务器版本过旧，暂不支持本客户端，请联系管理员升级",
             ));
@@ -314,7 +337,7 @@ impl Portal<'_> {
     async fn login(&self, name: &str, password: &str) -> Result<Session, AppError> {
         self.check_status().await?;
         let request = self.client.post(self.endpoint("login")).json(&serde_json::json!({
-            "name": name, "password": password, "auth_mode": "bearer", "device_name": "澄流 Windows"
+            "name": name, "password": password, "auth_mode": "bearer", "device_name": portal_device_name()
         }));
         let bytes = read_json(request, false).await?;
         self.decode_session(name, &bytes)

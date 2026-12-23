@@ -184,9 +184,6 @@ pub(super) fn build_snapshot(inner: &AppInner) -> AppSnapshot {
         app_version: inner.app_version.clone(),
         app_update: inner.app_update.clone(),
         preferences: inner.preferences.clone(),
-        capabilities: PlatformCapabilities {
-            tun_service_installed: inner.tun_service_installed,
-            ..PlatformCapabilities::windows_desktop()
-        },
+        capabilities: inner.capabilities.clone(),
     }
 }

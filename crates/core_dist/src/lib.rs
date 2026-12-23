@@ -1,5 +1,6 @@
 use chengliu_contract::{AppError, CoreInfo, ErrorCode, ErrorStage};
 use chengliu_domain::redact_text;
+use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -15,15 +16,17 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Maximum downloaded ZIP size (64 MiB).
+/// Maximum downloaded archive size (64 MiB).
 pub const MAX_CORE_ZIP_BYTES: u64 = 64 * 1024 * 1024;
-/// Maximum total extracted size (200 MiB) to defend against zip bombs.
+/// Maximum total extracted size (200 MiB) to defend against archive bombs.
 pub const MAX_CORE_EXTRACTED_BYTES: u64 = 200 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct TrustedCoreRelease {
     pub version: &'static str,
+    pub os: &'static str,
     pub arch: &'static str,
+    pub binary_name: &'static str,
     pub zip_name: &'static str,
     pub download_url: &'static str,
     pub zip_size_bytes: u64,
@@ -34,23 +37,53 @@ pub struct TrustedCoreRelease {
     pub required_build_tags: &'static [&'static str],
 }
 
-/// Subdirectory next to the packaged desktop executable containing the verified official core ZIP.
+impl TrustedCoreRelease {
+    pub fn platform_arch(&self) -> String {
+        format!("{}/{}", self.os, self.arch)
+    }
+
+    pub fn is_tar_gz(&self) -> bool {
+        self.zip_name.ends_with(".tar.gz")
+    }
+}
+
+/// Subdirectory next to the packaged executable containing the verified official core archive.
 pub const BUNDLED_CORE_DIR_NAME: &str = "bundled";
 
 include!(concat!(env!("OUT_DIR"), "/core_manifest.rs"));
 
 pub fn current_manifest() -> &'static TrustedCoreRelease {
-    if cfg!(target_arch = "aarch64") {
-        &CURRENT_WINDOWS_ARM64
-    } else {
-        &CURRENT_WINDOWS_AMD64
+    #[cfg(target_os = "linux")]
+    {
+        if cfg!(target_arch = "aarch64") {
+            &CURRENT_LINUX_ARM64
+        } else {
+            &CURRENT_LINUX_AMD64
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if cfg!(target_arch = "aarch64") {
+            &CURRENT_WINDOWS_ARM64
+        } else {
+            &CURRENT_WINDOWS_AMD64
+        }
     }
 }
 
+pub fn core_binary_name() -> &'static str {
+    current_manifest().binary_name
+}
+
 pub fn manifest_for(version: &str, arch: &str) -> Result<&'static TrustedCoreRelease, AppError> {
+    #[cfg(target_os = "linux")]
+    let (amd64, arm64) = (&CURRENT_LINUX_AMD64, &CURRENT_LINUX_ARM64);
+    #[cfg(not(target_os = "linux"))]
+    let (amd64, arm64) = (&CURRENT_WINDOWS_AMD64, &CURRENT_WINDOWS_ARM64);
+
     match arch {
-        "amd64" if version == CURRENT_WINDOWS_AMD64.version => Ok(&CURRENT_WINDOWS_AMD64),
-        "arm64" if version == CURRENT_WINDOWS_ARM64.version => Ok(&CURRENT_WINDOWS_ARM64),
+        "amd64" if version == amd64.version => Ok(amd64),
+        "arm64" if version == arm64.version => Ok(arm64),
         "amd64" | "arm64" => Err(AppError::new(
             ErrorCode::CoreVersionMismatch,
             ErrorStage::Core,
@@ -90,7 +123,7 @@ pub fn default_bundled_core_dir() -> Option<PathBuf> {
         .and_then(|exe| exe.parent().map(|dir| dir.join(BUNDLED_CORE_DIR_NAME)))
 }
 
-/// Locate the unmodified official core ZIP bundled alongside the application,
+/// Locate the unmodified official core archive bundled alongside the application,
 /// rejecting symlinks/reparse points and unexpected file sizes.
 pub fn find_bundled_core_zip(manifest: &TrustedCoreRelease, bundled_dir: &Path) -> Option<PathBuf> {
     if bundled_dir.as_os_str().is_empty() || is_reparse_point(bundled_dir) {
@@ -110,9 +143,10 @@ pub fn find_bundled_core_zip(manifest: &TrustedCoreRelease, bundled_dir: &Path) 
     Some(zip_path)
 }
 
-/// Best-effort removal of superseded `sing-box-*-windows-*` directories under `base_dir`.
+/// Best-effort removal of superseded `sing-box-*-<os>-*` directories under `base_dir`.
 pub fn cleanup_other_core_versions(base_dir: &Path, keep: &TrustedCoreRelease) {
-    let keep_name = format!("sing-box-{}-windows-{}", keep.version, keep.arch);
+    let keep_name = format!("sing-box-{}-{}-{}", keep.version, keep.os, keep.arch);
+    let os_marker = format!("-{}-", keep.os);
     let Ok(entries) = fs::read_dir(base_dir) else {
         return;
     };
@@ -122,7 +156,7 @@ pub fn cleanup_other_core_versions(base_dir: &Path, keep: &TrustedCoreRelease) {
             continue;
         };
         if name_str == keep_name
-            || !(name_str.starts_with("sing-box-") && name_str.contains("-windows-"))
+            || !(name_str.starts_with("sing-box-") && name_str.contains(&os_marker))
         {
             continue;
         }
@@ -136,8 +170,9 @@ pub fn cleanup_other_core_versions(base_dir: &Path, keep: &TrustedCoreRelease) {
     }
 }
 
-/// Best-effort removal of superseded `sing-box-*-windows-*.zip` staging files.
+/// Best-effort removal of superseded `sing-box-*-<os>-*` staging archives.
 pub fn cleanup_other_staged_zips(staging_dir: &Path, keep: &TrustedCoreRelease) {
+    let os_marker = format!("-{}-", keep.os);
     let Ok(entries) = fs::read_dir(staging_dir) else {
         return;
     };
@@ -150,8 +185,12 @@ pub fn cleanup_other_staged_zips(staging_dir: &Path, keep: &TrustedCoreRelease) 
             continue;
         }
         let is_core_archive = name_str.starts_with("sing-box-")
-            && name_str.contains("-windows-")
-            && (name_str.ends_with(".zip") || name_str.ends_with(".zip.part"));
+            && name_str.contains(&os_marker)
+            && (name_str.ends_with(".zip")
+                || name_str.ends_with(".zip.part")
+                || name_str.ends_with(".tar.gz")
+                || name_str.ends_with(".tar.gz.part")
+                || name_str.ends_with(".part"));
         if !is_core_archive {
             continue;
         }
@@ -188,7 +227,7 @@ pub fn inspect_core_with_bundled(
     bundled_dir: Option<&Path>,
 ) -> CoreInfo {
     let install_dir = version_install_dir(base_dir, manifest);
-    let exe_path = install_dir.join("sing-box.exe");
+    let exe_path = install_dir.join(manifest.binary_name);
     let installed = exe_path.is_file();
     let bundled = bundled_dir
         .and_then(|dir| find_bundled_core_zip(manifest, dir))
@@ -202,14 +241,14 @@ pub fn inspect_core_with_bundled(
 
     CoreInfo {
         target_version: manifest.version.to_string(),
-        target_arch: format!("windows/{}", manifest.arch),
+        target_arch: manifest.platform_arch(),
         installed,
         verified: verified_info.is_some(),
         bundled,
         installed_version: verified_info.as_ref().map(|v| v.version.clone()),
         installed_arch: verified_info
             .as_ref()
-            .map(|v| format!("windows/{}", v.arch)),
+            .map(|v| format!("{}/{}", manifest.os, v.arch)),
         exe_sha256: verified_info
             .as_ref()
             .map(|v| v.exe_sha256.clone())
@@ -218,14 +257,15 @@ pub fn inspect_core_with_bundled(
         zip_sha256: manifest.zip_sha256.to_string(),
         source_url: manifest.download_url.to_string(),
         download_size_bytes: manifest.zip_size_bytes,
-        build_tags: verified_info
-            .map(|v| v.build_tags)
-            .unwrap_or_default(),
+        build_tags: verified_info.map(|v| v.build_tags).unwrap_or_default(),
     }
 }
 
 pub fn version_install_dir(base_dir: &Path, manifest: &TrustedCoreRelease) -> PathBuf {
-    base_dir.join(format!("sing-box-{}-windows-{}", manifest.version, manifest.arch))
+    base_dir.join(format!(
+        "sing-box-{}-{}-{}",
+        manifest.version, manifest.os, manifest.arch
+    ))
 }
 
 /// Compute SHA-256 hex digest of a file in streaming chunks.
@@ -257,7 +297,7 @@ pub fn sha256_file(path: &Path) -> Result<(String, u64), AppError> {
     Ok((hex::encode(hasher.finalize()), total))
 }
 
-/// Download the official release ZIP via HTTPS to a `.part` file, verifying size and SHA-256.
+/// Download the official release archive via HTTPS to a `.part` file, verifying size and SHA-256.
 pub async fn download_official_zip<F>(
     manifest: &TrustedCoreRelease,
     dest_zip: &Path,
@@ -284,7 +324,9 @@ where
         })?;
     }
 
-    let part_path = dest_zip.with_extension("zip.part");
+    let mut part_os = dest_zip.as_os_str().to_os_string();
+    part_os.push(".part");
+    let part_path = PathBuf::from(part_os);
     let _ = fs::remove_file(&part_path);
 
     let client = reqwest::Client::builder()
@@ -407,15 +449,14 @@ where
     Ok(dest_zip.to_path_buf())
 }
 
-/// Strictly verify an official ZIP package against the trusted manifest and extract
-/// only whitelisted files into `base_dir/sing-box-<ver>-windows-<arch>/`.
-/// Works identically for online downloads and offline user-selected ZIPs.
+/// Strictly verify an official archive (`.zip` on Windows or `.tar.gz` on Linux) against the
+/// trusted manifest and extract only whitelisted files into `base_dir/sing-box-<ver>-<os>-<arch>/`.
 pub fn verify_and_extract_zip(
     manifest: &TrustedCoreRelease,
-    zip_path: &Path,
+    archive_path: &Path,
     base_dir: &Path,
 ) -> Result<VerifiedCoreInstall, AppError> {
-    let (actual_zip_sha, actual_size) = sha256_file(zip_path)?;
+    let (actual_zip_sha, actual_size) = sha256_file(archive_path)?;
     if actual_size > MAX_CORE_ZIP_BYTES {
         return Err(AppError::new(
             ErrorCode::InputTooLarge,
@@ -431,18 +472,134 @@ pub fn verify_and_extract_zip(
         ));
     }
 
-    extract_whitelisted_entries(manifest, zip_path, base_dir, &actual_zip_sha)
+    extract_whitelisted_entries(manifest, archive_path, base_dir, &actual_zip_sha)
 }
 
-/// Internal extraction helper separated so unit tests can also exercise archive security
-/// rules directly with synthetic manifests.
-pub fn extract_whitelisted_entries(
+fn validate_archive_entry_path(
+    raw_name: &str,
+    expected_prefix: &str,
+    is_dir: bool,
+) -> Result<Option<String>, AppError> {
+    if raw_name.contains('\\') || raw_name.starts_with('/') {
+        return Err(AppError::new(
+            ErrorCode::CoreIntegrityFailed,
+            ErrorStage::Core,
+            "压缩包包含非法绝对路径或反斜杠路径，已拒绝",
+        ));
+    }
+
+    let path = Path::new(raw_name);
+    let mut normal_parts: Vec<String> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(os) => normal_parts.push(os.to_string_lossy().into_owned()),
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(AppError::new(
+                    ErrorCode::CoreIntegrityFailed,
+                    ErrorStage::Core,
+                    "检测到归档路径穿越，已拒绝解压",
+                ));
+            }
+            Component::CurDir => {}
+        }
+    }
+
+    if is_dir {
+        if normal_parts.len() == 1 && normal_parts[0] == expected_prefix {
+            return Ok(None);
+        }
+        return Err(AppError::new(
+            ErrorCode::CoreIntegrityFailed,
+            ErrorStage::Core,
+            "压缩包包含清单以外的子目录，已拒绝",
+        ));
+    }
+
+    let leaf_name = match normal_parts.as_slice() {
+        [dir, file] if dir == expected_prefix => file.clone(),
+        [file] => file.clone(),
+        _ => {
+            return Err(AppError::new(
+                ErrorCode::CoreIntegrityFailed,
+                ErrorStage::Core,
+                "压缩包层级结构与官方清单不一致，已拒绝",
+            ));
+        }
+    };
+    Ok(Some(leaf_name))
+}
+
+fn write_bounded_file(
+    reader: &mut dyn Read,
+    out_path: &Path,
+    total_extracted: &mut u64,
+    make_executable: bool,
+) -> Result<(), AppError> {
+    let mut out_file = File::create(out_path).map_err(|_| {
+        AppError::new(
+            ErrorCode::Storage,
+            ErrorStage::Core,
+            "无法写入解压后的内核文件",
+        )
+    })?;
+
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf).map_err(|_| {
+            AppError::new(
+                ErrorCode::CoreIntegrityFailed,
+                ErrorStage::Core,
+                "解压内核文件时出错",
+            )
+        })?;
+        if n == 0 {
+            break;
+        }
+        *total_extracted = total_extracted.saturating_add(n as u64);
+        if *total_extracted > MAX_CORE_EXTRACTED_BYTES {
+            return Err(AppError::new(
+                ErrorCode::InputTooLarge,
+                ErrorStage::Core,
+                "内核解压总量超过安全上限，已中止",
+            ));
+        }
+        out_file.write_all(&buf[..n]).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Core,
+                "写入内核解压数据时失败",
+            )
+        })?;
+    }
+    out_file
+        .flush()
+        .map_err(|_| AppError::new(ErrorCode::Storage, ErrorStage::Core, "落盘内核文件失败"))?;
+    drop(out_file);
+
+    #[cfg(unix)]
+    if make_executable {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(out_path, fs::Permissions::from_mode(0o755)).map_err(|_| {
+            AppError::new(
+                ErrorCode::Storage,
+                ErrorStage::Core,
+                "无法设置内核可执行权限",
+            )
+        })?;
+    }
+    #[cfg(not(unix))]
+    let _ = make_executable;
+
+    Ok(())
+}
+
+fn extract_zip_into_staging(
     manifest: &TrustedCoreRelease,
-    zip_path: &Path,
-    base_dir: &Path,
-    verified_zip_sha: &str,
-) -> Result<VerifiedCoreInstall, AppError> {
-    let file = File::open(zip_path).map_err(|_| {
+    archive_path: &Path,
+    staging_dir: &Path,
+    expected_prefix: &str,
+) -> Result<HashSet<String>, AppError> {
+    let file = File::open(archive_path).map_err(|_| {
         AppError::new(
             ErrorCode::CoreIntegrityFailed,
             ErrorStage::Core,
@@ -457,9 +614,156 @@ pub fn extract_whitelisted_entries(
         )
     })?;
 
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut total_extracted: u64 = 0;
+
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|_| {
+            AppError::new(
+                ErrorCode::CoreIntegrityFailed,
+                ErrorStage::Core,
+                "读取压缩包条目失败",
+            )
+        })?;
+
+        if let Some(mode) = entry.unix_mode() {
+            if (mode & 0o170000) == 0o120000 {
+                return Err(AppError::new(
+                    ErrorCode::CoreIntegrityFailed,
+                    ErrorStage::Core,
+                    "压缩包包含符号链接，已拒绝解压",
+                ));
+            }
+        }
+
+        let raw_name = entry.name().to_string();
+        let Some(leaf_name) =
+            validate_archive_entry_path(&raw_name, expected_prefix, entry.is_dir())?
+        else {
+            continue;
+        };
+
+        if !manifest.allowed_files.contains(&leaf_name.as_str()) {
+            return Err(AppError::new(
+                ErrorCode::CoreIntegrityFailed,
+                ErrorStage::Core,
+                format!("压缩包包含非清单允许文件 `{leaf_name}`，已拒绝"),
+            ));
+        }
+        if !seen_names.insert(leaf_name.clone()) {
+            return Err(AppError::new(
+                ErrorCode::CoreIntegrityFailed,
+                ErrorStage::Core,
+                format!("压缩包存在重复条目 `{leaf_name}`，已拒绝"),
+            ));
+        }
+
+        let out_path = staging_dir.join(&leaf_name);
+        let is_bin = leaf_name == manifest.binary_name;
+        write_bounded_file(&mut entry, &out_path, &mut total_extracted, is_bin)?;
+    }
+
+    Ok(seen_names)
+}
+
+fn extract_tar_gz_into_staging(
+    manifest: &TrustedCoreRelease,
+    archive_path: &Path,
+    staging_dir: &Path,
+    expected_prefix: &str,
+) -> Result<HashSet<String>, AppError> {
+    let file = File::open(archive_path).map_err(|_| {
+        AppError::new(
+            ErrorCode::CoreIntegrityFailed,
+            ErrorStage::Core,
+            "无法打开内核压缩包",
+        )
+    })?;
+    let decoder = GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    let entries = archive.entries().map_err(|_| {
+        AppError::new(
+            ErrorCode::CoreIntegrityFailed,
+            ErrorStage::Core,
+            "内核压缩包格式损坏或不是有效的 tar.gz",
+        )
+    })?;
+
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut total_extracted: u64 = 0;
+
+    for entry_res in entries {
+        let mut entry = entry_res.map_err(|_| {
+            AppError::new(
+                ErrorCode::CoreIntegrityFailed,
+                ErrorStage::Core,
+                "读取 tar.gz 压缩包条目失败",
+            )
+        })?;
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_symlink() || entry_type.is_hard_link() {
+            return Err(AppError::new(
+                ErrorCode::CoreIntegrityFailed,
+                ErrorStage::Core,
+                "压缩包包含符号链接或硬链接，已拒绝解压",
+            ));
+        }
+        if !entry_type.is_file() && !entry_type.is_dir() {
+            return Err(AppError::new(
+                ErrorCode::CoreIntegrityFailed,
+                ErrorStage::Core,
+                "压缩包包含非常规文件条目，已拒绝解压",
+            ));
+        }
+
+        let raw_bytes = entry.path_bytes();
+        let raw_name = std::str::from_utf8(raw_bytes.as_ref()).map_err(|_| {
+            AppError::new(
+                ErrorCode::CoreIntegrityFailed,
+                ErrorStage::Core,
+                "压缩包条目名不是有效 UTF-8，已拒绝解压",
+            )
+        })?;
+        let Some(leaf_name) =
+            validate_archive_entry_path(raw_name, expected_prefix, entry_type.is_dir())?
+        else {
+            continue;
+        };
+
+        if !manifest.allowed_files.contains(&leaf_name.as_str()) {
+            return Err(AppError::new(
+                ErrorCode::CoreIntegrityFailed,
+                ErrorStage::Core,
+                format!("压缩包包含非清单允许文件 `{leaf_name}`，已拒绝"),
+            ));
+        }
+        if !seen_names.insert(leaf_name.clone()) {
+            return Err(AppError::new(
+                ErrorCode::CoreIntegrityFailed,
+                ErrorStage::Core,
+                format!("压缩包存在重复条目 `{leaf_name}`，已拒绝"),
+            ));
+        }
+
+        let out_path = staging_dir.join(&leaf_name);
+        let is_bin = leaf_name == manifest.binary_name;
+        write_bounded_file(&mut entry, &out_path, &mut total_extracted, is_bin)?;
+    }
+
+    Ok(seen_names)
+}
+
+/// Internal extraction helper separated so unit tests can also exercise archive security
+/// rules directly with synthetic manifests.
+pub fn extract_whitelisted_entries(
+    manifest: &TrustedCoreRelease,
+    archive_path: &Path,
+    base_dir: &Path,
+    verified_zip_sha: &str,
+) -> Result<VerifiedCoreInstall, AppError> {
     let expected_prefix = format!(
-        "sing-box-{}-windows-{}",
-        manifest.version, manifest.arch
+        "sing-box-{}-{}-{}",
+        manifest.version, manifest.os, manifest.arch
     );
 
     fs::create_dir_all(base_dir).map_err(|_| {
@@ -471,8 +775,9 @@ pub fn extract_whitelisted_entries(
     })?;
 
     let staging_dir = base_dir.join(format!(
-        ".staging-{}-{}-{}",
+        ".staging-{}-{}-{}-{}",
         manifest.version,
+        manifest.os,
         manifest.arch,
         std::process::id()
     ));
@@ -485,138 +790,12 @@ pub fn extract_whitelisted_entries(
         )
     })?;
 
-    let mut seen_names: HashSet<String> = HashSet::new();
-    let mut total_extracted: u64 = 0;
-
     let result: Result<(), AppError> = (|| {
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(|_| {
-                AppError::new(
-                    ErrorCode::CoreIntegrityFailed,
-                    ErrorStage::Core,
-                    "读取压缩包条目失败",
-                )
-            })?;
-
-            // Reject symbolic links (POSIX S_IFLNK = 0o120000).
-            if let Some(mode) = entry.unix_mode() {
-                if (mode & 0o170000) == 0o120000 {
-                    return Err(AppError::new(
-                        ErrorCode::CoreIntegrityFailed,
-                        ErrorStage::Core,
-                        "压缩包包含符号链接，已拒绝解压",
-                    ));
-                }
-            }
-
-            let raw_name = entry.name().to_string();
-            if raw_name.contains('\\') || raw_name.starts_with('/') {
-                return Err(AppError::new(
-                    ErrorCode::CoreIntegrityFailed,
-                    ErrorStage::Core,
-                    "压缩包包含非法绝对路径或反斜杠路径，已拒绝",
-                ));
-            }
-
-            let path = Path::new(&raw_name);
-            let mut normal_parts: Vec<String> = Vec::new();
-            for comp in path.components() {
-                match comp {
-                    Component::Normal(os) => normal_parts.push(os.to_string_lossy().into_owned()),
-                    Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                        return Err(AppError::new(
-                            ErrorCode::CoreIntegrityFailed,
-                            ErrorStage::Core,
-                            "检测到归档路径穿越，已拒绝解压",
-                        ));
-                    }
-                    Component::CurDir => {}
-                }
-            }
-
-            if entry.is_dir() {
-                // Only allow the expected single top-level directory.
-                if normal_parts.len() == 1 && normal_parts[0] == expected_prefix {
-                    continue;
-                }
-                return Err(AppError::new(
-                    ErrorCode::CoreIntegrityFailed,
-                    ErrorStage::Core,
-                    "压缩包包含清单以外的子目录，已拒绝",
-                ));
-            }
-
-            // Entry must be either `<expected_prefix>/<file>` or `<file>`.
-            let leaf_name = match normal_parts.as_slice() {
-                [dir, file] if dir == &expected_prefix => file.clone(),
-                [file] => file.clone(),
-                _ => {
-                    return Err(AppError::new(
-                        ErrorCode::CoreIntegrityFailed,
-                        ErrorStage::Core,
-                        "压缩包层级结构与官方清单不一致，已拒绝",
-                    ));
-                }
-            };
-
-            if !manifest.allowed_files.contains(&leaf_name.as_str()) {
-                return Err(AppError::new(
-                    ErrorCode::CoreIntegrityFailed,
-                    ErrorStage::Core,
-                    format!("压缩包包含非清单允许文件 `{leaf_name}`，已拒绝"),
-                ));
-            }
-
-            if !seen_names.insert(leaf_name.clone()) {
-                return Err(AppError::new(
-                    ErrorCode::CoreIntegrityFailed,
-                    ErrorStage::Core,
-                    format!("压缩包存在重复条目 `{leaf_name}`，已拒绝"),
-                ));
-            }
-
-            let out_path = staging_dir.join(&leaf_name);
-            let mut out_file = File::create(&out_path).map_err(|_| {
-                AppError::new(
-                    ErrorCode::Storage,
-                    ErrorStage::Core,
-                    "无法写入解压后的内核文件",
-                )
-            })?;
-
-            let mut buf = [0u8; 64 * 1024];
-            loop {
-                let n = entry.read(&mut buf).map_err(|_| {
-                    AppError::new(
-                        ErrorCode::CoreIntegrityFailed,
-                        ErrorStage::Core,
-                        "解压内核文件时出错",
-                    )
-                })?;
-                if n == 0 {
-                    break;
-                }
-                total_extracted = total_extracted.saturating_add(n as u64);
-                if total_extracted > MAX_CORE_EXTRACTED_BYTES {
-                    return Err(AppError::new(
-                        ErrorCode::InputTooLarge,
-                        ErrorStage::Core,
-                        "内核解压总量超过安全上限，已中止",
-                    ));
-                }
-                out_file.write_all(&buf[..n]).map_err(|_| {
-                    AppError::new(
-                        ErrorCode::Storage,
-                        ErrorStage::Core,
-                        "写入内核解压数据时失败",
-                    )
-                })?;
-            }
-            out_file.flush().map_err(|_| {
-                AppError::new(ErrorCode::Storage, ErrorStage::Core, "落盘内核文件失败")
-            })?;
-        }
-
+        let seen_names = if manifest.is_tar_gz() {
+            extract_tar_gz_into_staging(manifest, archive_path, &staging_dir, &expected_prefix)?
+        } else {
+            extract_zip_into_staging(manifest, archive_path, &staging_dir, &expected_prefix)?
+        };
         for req in manifest.required_files {
             if !seen_names.contains(*req) {
                 return Err(AppError::new(
@@ -634,8 +813,7 @@ pub fn extract_whitelisted_entries(
         return Err(e);
     }
 
-    // Verify sing-box.exe hash before finalizing.
-    let staged_exe = staging_dir.join("sing-box.exe");
+    let staged_exe = staging_dir.join(manifest.binary_name);
     let (exe_sha, _) = sha256_file(&staged_exe)?;
     if let Some(expected_exe_sha) = manifest.exe_sha256 {
         if exe_sha != expected_exe_sha {
@@ -643,7 +821,7 @@ pub fn extract_whitelisted_entries(
             return Err(AppError::new(
                 ErrorCode::CoreIntegrityFailed,
                 ErrorStage::Core,
-                "解压出的 sing-box.exe 摘要与受信清单不一致，已删除",
+                format!("解压出的 {} 摘要与受信清单不一致，已删除", manifest.binary_name),
             ));
         }
     }
@@ -673,7 +851,7 @@ pub fn extract_whitelisted_entries(
         version: verified.version,
         arch: verified.arch,
         install_dir: final_dir.clone(),
-        exe_path: final_dir.join("sing-box.exe"),
+        exe_path: final_dir.join(manifest.binary_name),
         exe_sha256: verified.exe_sha256,
         zip_sha256: verified_zip_sha.to_string(),
         build_tags: verified.build_tags,
@@ -688,17 +866,17 @@ pub struct VerifiedBinaryInfo {
     pub build_tags: Vec<String>,
 }
 
-/// Verify an installed `sing-box.exe` by SHA-256 and by running `sing-box.exe version`.
+/// Verify an installed `sing-box` binary by SHA-256 and by running `sing-box version`.
 pub fn verify_installed_binary(
     manifest: &TrustedCoreRelease,
     install_dir: &Path,
 ) -> Result<VerifiedBinaryInfo, AppError> {
-    let exe_path = install_dir.join("sing-box.exe");
+    let exe_path = install_dir.join(manifest.binary_name);
     if !exe_path.is_file() {
         return Err(AppError::new(
             ErrorCode::CoreMissing,
             ErrorStage::Core,
-            "未找到 sing-box.exe",
+            format!("未找到 {}", manifest.binary_name),
         ));
     }
 
@@ -708,23 +886,21 @@ pub fn verify_installed_binary(
             return Err(AppError::new(
                 ErrorCode::CoreIntegrityFailed,
                 ErrorStage::Core,
-                "本地 sing-box.exe 摘要与清单不一致，可能已被修改",
+                format!("本地 {} 摘要与清单不一致，可能已被修改", manifest.binary_name),
             ));
         }
     }
 
     let mut cmd = Command::new(&exe_path);
-    cmd.arg("version")
-        .current_dir(install_dir)
-        .env_clear();
-    if let Ok(sr) = std::env::var("SYSTEMROOT") {
-        cmd.env("SYSTEMROOT", sr);
-    }
-    if let Ok(wd) = std::env::var("WINDIR") {
-        cmd.env("WINDIR", wd);
-    }
+    cmd.arg("version").current_dir(install_dir).env_clear();
     #[cfg(windows)]
     {
+        if let Ok(sr) = std::env::var("SYSTEMROOT") {
+            cmd.env("SYSTEMROOT", sr);
+        }
+        if let Ok(wd) = std::env::var("WINDIR") {
+            cmd.env("WINDIR", wd);
+        }
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
@@ -732,7 +908,7 @@ pub fn verify_installed_binary(
         AppError::new(
             ErrorCode::CoreIntegrityFailed,
             ErrorStage::Core,
-            "无法运行 sing-box.exe version 进行版本核验",
+            format!("无法运行 {} version 进行版本核验", manifest.binary_name),
         )
     })?;
 
@@ -740,7 +916,7 @@ pub fn verify_installed_binary(
         return Err(AppError::new(
             ErrorCode::CoreIntegrityFailed,
             ErrorStage::Core,
-            "sing-box.exe version 返回非零退出码",
+            format!("{} version 返回非零退出码", manifest.binary_name),
         ));
     }
 
@@ -753,13 +929,10 @@ fn parse_and_verify_version_output(
     stdout: &str,
     exe_sha256: String,
 ) -> Result<VerifiedBinaryInfo, AppError> {
-    // Expected format:
-    // sing-box version 1.14.9
-    // Environment: go1.x windows/amd64
-    // Tags: with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,...
     let mut found_version: Option<String> = None;
     let mut found_arch: Option<String> = None;
     let mut build_tags: Vec<String> = Vec::new();
+    let os_prefix = format!("{}/", manifest.os);
 
     for line in stdout.lines() {
         let trimmed = line.trim();
@@ -767,7 +940,7 @@ fn parse_and_verify_version_output(
             found_version = Some(rest.trim().to_string());
         } else if let Some(rest) = trimmed.strip_prefix("Environment:") {
             for tok in rest.split_whitespace() {
-                if let Some(arch) = tok.strip_prefix("windows/") {
+                if let Some(arch) = tok.strip_prefix(&os_prefix) {
                     found_arch = Some(arch.to_string());
                 }
             }
@@ -806,7 +979,10 @@ fn parse_and_verify_version_output(
         return Err(AppError::new(
             ErrorCode::CoreArchMismatch,
             ErrorStage::Core,
-            format!("内核架构不匹配：期望 windows/{}，实际 windows/{}", manifest.arch, arch),
+            format!(
+                "内核架构不匹配：期望 {}/{}，实际 {}/{}",
+                manifest.os, manifest.arch, manifest.os, arch
+            ),
         ));
     }
 
@@ -828,7 +1004,7 @@ fn parse_and_verify_version_output(
     })
 }
 
-/// Run `sing-box.exe check -c <config_path>` in a restricted subprocess and return sanitized error on failure.
+/// Run `sing-box check -c <config_path>` in a restricted subprocess and return sanitized error on failure.
 pub fn run_kernel_check(exe_path: &Path, config_path: &Path) -> Result<(), AppError> {
     let work_dir = exe_path.parent().unwrap_or_else(|| Path::new("."));
     let mut cmd = Command::new(exe_path);
@@ -837,14 +1013,14 @@ pub fn run_kernel_check(exe_path: &Path, config_path: &Path) -> Result<(), AppEr
         .arg(config_path)
         .current_dir(work_dir)
         .env_clear();
-    if let Ok(sr) = std::env::var("SYSTEMROOT") {
-        cmd.env("SYSTEMROOT", sr);
-    }
-    if let Ok(wd) = std::env::var("WINDIR") {
-        cmd.env("WINDIR", wd);
-    }
     #[cfg(windows)]
     {
+        if let Ok(sr) = std::env::var("SYSTEMROOT") {
+            cmd.env("SYSTEMROOT", sr);
+        }
+        if let Ok(wd) = std::env::var("WINDIR") {
+            cmd.env("WINDIR", wd);
+        }
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
@@ -852,7 +1028,7 @@ pub fn run_kernel_check(exe_path: &Path, config_path: &Path) -> Result<(), AppEr
         AppError::new(
             ErrorCode::KernelCheckFailed,
             ErrorStage::Check,
-            "无法启动 sing-box.exe 执行配置检查",
+            "无法启动 sing-box 执行配置检查",
         )
     })?;
 
@@ -880,7 +1056,6 @@ pub fn run_kernel_check(exe_path: &Path, config_path: &Path) -> Result<(), AppEr
     Ok(())
 }
 
-/// Helper to create a test-only zip file (used in unit tests).
 #[cfg(test)]
 fn make_zip(path: &Path, entries: &[(&str, &[u8])]) -> std::io::Result<()> {
     let f = File::create(path)?;
@@ -895,6 +1070,31 @@ fn make_zip(path: &Path, entries: &[(&str, &[u8])]) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
+fn make_tar_gz(path: &Path, entries: &[(&str, &[u8], bool)]) -> std::io::Result<()> {
+    let f = File::create(path)?;
+    let enc = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+    let mut builder = tar::Builder::new(enc);
+    for (name, data, is_symlink) in entries {
+        let mut header = tar::Header::new_gnu();
+        if *is_symlink {
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mode(0o777);
+            builder.append_link(&mut header, *name, "/etc/passwd")?;
+        } else {
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, *name, *data)?;
+        }
+    }
+    let enc = builder.into_inner()?;
+    enc.finish()?;
+    Ok(())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -904,20 +1104,17 @@ mod tests {
         let manifest = &CURRENT_WINDOWS_AMD64;
         let prefix = format!("sing-box-{}-windows-{}", manifest.version, manifest.arch);
 
-        // 1. Wrong hash rejected by verify_and_extract_zip
         let fake_zip = dir.path().join("fake.zip");
         make_zip(&fake_zip, &[("sing-box.exe", b"not real")]).unwrap();
         let err = verify_and_extract_zip(manifest, &fake_zip, dir.path()).unwrap_err();
         assert_eq!(err.code, ErrorCode::CoreIntegrityFailed);
 
-        // 2. Zip-slip traversal rejected even with matching zip hash
         let slip_zip = dir.path().join("slip.zip");
         make_zip(&slip_zip, &[("../evil.exe", b"boom")]).unwrap();
         let (sha, _) = sha256_file(&slip_zip).unwrap();
         let err = extract_whitelisted_entries(manifest, &slip_zip, dir.path(), &sha).unwrap_err();
         assert_eq!(err.code, ErrorCode::CoreIntegrityFailed);
 
-        // 3. Unlisted DLL rejected
         let extra_zip = dir.path().join("extra.zip");
         let exe_entry = format!("{prefix}/sing-box.exe");
         let evil_entry = format!("{prefix}/evil.dll");
@@ -937,14 +1134,61 @@ mod tests {
     }
 
     #[test]
-    fn parses_official_version_output() {
-        let manifest = &CURRENT_WINDOWS_AMD64;
-        let sample = format!(
+    fn k01_linux_tar_gz_rejects_symlinks_traversal_and_unlisted_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = &CURRENT_LINUX_AMD64;
+        let prefix = format!("sing-box-{}-linux-{}", manifest.version, manifest.arch);
+
+        // 1. Symlink rejected
+        let sym_tar = dir.path().join("sym.tar.gz");
+        make_tar_gz(
+            &sym_tar,
+            &[(&format!("{prefix}/sing-box"), b"", true)],
+        )
+        .unwrap();
+        let (sha, _) = sha256_file(&sym_tar).unwrap();
+        let err = extract_whitelisted_entries(manifest, &sym_tar, dir.path(), &sha).unwrap_err();
+        assert_eq!(err.code, ErrorCode::CoreIntegrityFailed);
+
+        // 2. Unlisted file rejected
+        let extra_tar = dir.path().join("extra.tar.gz");
+        make_tar_gz(
+            &extra_tar,
+            &[
+                (&format!("{prefix}/sing-box"), b"bin", false),
+                (&format!("{prefix}/LICENSE"), b"lic", false),
+                (&format!("{prefix}/evil.so"), b"bad", false),
+            ],
+        )
+        .unwrap();
+        let (sha, _) = sha256_file(&extra_tar).unwrap();
+        let err = extract_whitelisted_entries(manifest, &extra_tar, dir.path(), &sha).unwrap_err();
+        assert_eq!(err.code, ErrorCode::CoreIntegrityFailed);
+
+        // 3. Wrong archive hash rejected
+        let err = verify_and_extract_zip(manifest, &extra_tar, dir.path()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::CoreIntegrityFailed);
+    }
+
+    #[test]
+    fn parses_official_version_output_for_windows_and_linux() {
+        let win = &CURRENT_WINDOWS_AMD64;
+        let sample_win = format!(
             "sing-box version {}\n\nEnvironment: go1.24.0 windows/amd64\nTags: with_gvisor,with_quic,with_clash_api,with_utls\n",
-            manifest.version
+            win.version
         );
-        let info = parse_and_verify_version_output(manifest, &sample, "abc".to_string()).unwrap();
-        assert_eq!(info.version, manifest.version);
+        let info = parse_and_verify_version_output(win, &sample_win, "abc".to_string()).unwrap();
+        assert_eq!(info.version, win.version);
+        assert_eq!(info.arch, "amd64");
+
+        let linux = &CURRENT_LINUX_AMD64;
+        let sample_linux = format!(
+            "sing-box version {}\n\nEnvironment: go1.24.0 linux/amd64\nTags: with_gvisor,with_quic,with_clash_api,with_utls\n",
+            linux.version
+        );
+        let info =
+            parse_and_verify_version_output(linux, &sample_linux, "def".to_string()).unwrap();
+        assert_eq!(info.version, linux.version);
         assert_eq!(info.arch, "amd64");
         assert!(info.build_tags.iter().any(|t| t == "with_clash_api"));
     }
@@ -954,7 +1198,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manifest = TrustedCoreRelease {
             version: "1.14.99",
+            os: "windows",
             arch: "amd64",
+            binary_name: "sing-box.exe",
             zip_name: "sing-box-1.14.99-windows-amd64.zip",
             download_url: "https://example.invalid/sing-box-1.14.99-windows-amd64.zip",
             zip_size_bytes: 5,
@@ -968,10 +1214,10 @@ mod tests {
         let bundled = dir.path().join("bundled");
         fs::create_dir_all(&bundled).unwrap();
         let zip_path = bundled.join(manifest.zip_name);
-        fs::write(&zip_path, b"1234").unwrap(); // wrong size
+        fs::write(&zip_path, b"1234").unwrap();
         assert!(find_bundled_core_zip(&manifest, &bundled).is_none());
 
-        fs::write(&zip_path, b"12345").unwrap(); // exact size
+        fs::write(&zip_path, b"12345").unwrap();
         assert_eq!(
             find_bundled_core_zip(&manifest, &bundled).as_deref(),
             Some(zip_path.as_path())

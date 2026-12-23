@@ -1,17 +1,26 @@
 use async_trait::async_trait;
+#[cfg(windows)]
+use chengliu_contract::{HelperRequest, HelperResponse};
 use chengliu_contract::{
-    AppError, ErrorCode, ErrorStage, HelperRequest, HelperResponse, KernelErrorKind,
-    LocalProxyRoutingMode, ProxyMode, RecoveryItem, StagedRuleFile,
+    AppError, ErrorCode, ErrorStage, KernelErrorKind, LocalProxyRoutingMode, PlatformCapabilities,
+    ProxyMode, RecoveryItem, StagedRuleFile, WindowsAppEntry,
 };
+#[cfg(windows)]
 use chengliu_core_dist::run_kernel_check;
+#[cfg(windows)]
+use chengliu_storage::ProfileStore;
+#[cfg(windows)]
 use chengliu_windows_runtime::{
     is_tun_service_available, launch_helper_with_privilege, try_connect_tun_service,
-    HelperLaunchMode, LaunchedHelper, ProfileStore,
+    HelperLaunchMode, LaunchedHelper,
 };
 use chrono::Utc;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use std::sync::Arc;
+use std::sync::Mutex;
 
 #[derive(Debug, Clone)]
 pub struct StartSessionArgs {
@@ -169,10 +178,32 @@ pub trait KernelRuntime: Send + Sync {
     /// Best-effort purge of per-profile caches in the protected helper root without
     /// triggering UAC elevation.
     async fn purge_protected_caches(&self, _profile_ids: &[String]) {}
+
+    /// Capabilities advertised by this platform runtime to the snapshot.
+    fn platform_capabilities(&self) -> PlatformCapabilities {
+        #[cfg(windows)]
+        {
+            PlatformCapabilities {
+                tun_service_installed: self.tun_service_installed(),
+                ..PlatformCapabilities::windows_desktop()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            PlatformCapabilities::linux_tui(false)
+        }
+    }
+
+    /// Optional local application/process discovery for Per-App routing pickers.
+    async fn list_local_apps(&self) -> Result<Vec<WindowsAppEntry>, AppError> {
+        Ok(Vec::new())
+    }
 }
 
+#[cfg(windows)]
 struct PriorityGuard(Arc<AtomicUsize>);
 
+#[cfg(windows)]
 impl PriorityGuard {
     fn acquire(counter: &Arc<AtomicUsize>) -> Self {
         counter.fetch_add(1, Ordering::AcqRel);
@@ -180,6 +211,7 @@ impl PriorityGuard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for PriorityGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
@@ -187,6 +219,7 @@ impl Drop for PriorityGuard {
 }
 
 /// Production Windows runtime managing the short-lived elevated helper over a restricted Named Pipe.
+#[cfg(windows)]
 pub struct WindowsKernelRuntime {
     mode: HelperLaunchMode,
     store: ProfileStore,
@@ -194,6 +227,7 @@ pub struct WindowsKernelRuntime {
     priority_waiters: Arc<AtomicUsize>,
 }
 
+#[cfg(windows)]
 impl WindowsKernelRuntime {
     pub fn new(mode: HelperLaunchMode, store: ProfileStore) -> Self {
         Self {
@@ -307,6 +341,7 @@ impl WindowsKernelRuntime {
     }
 }
 
+#[cfg(windows)]
 fn tun_recovery_item() -> RecoveryItem {
     RecoveryItem {
         category: "tun_ledger".to_string(),
@@ -325,6 +360,7 @@ fn stale_session() -> AppError {
     )
 }
 
+#[cfg(windows)]
 fn start_on_same_helper(
     request: &HelperRequest,
     staged: Option<StagedCore>,
@@ -357,6 +393,7 @@ fn start_on_same_helper(
     }
 }
 
+#[cfg(windows)]
 #[async_trait]
 impl KernelRuntime for WindowsKernelRuntime {
     async fn check_config(
@@ -1235,5 +1272,15 @@ impl KernelRuntime for FakeKernelRuntime {
             Utc::now().timestamp_millis(),
             residual,
         ))
+    }
+
+    async fn list_local_apps(&self) -> Result<Vec<chengliu_contract::WindowsAppEntry>, AppError> {
+        Ok(vec![chengliu_contract::WindowsAppEntry {
+            display_name: "curl".into(),
+            process_name: "curl".into(),
+            process_path: Some("/usr/bin/curl".into()),
+            running: true,
+            is_system: false,
+        }])
     }
 }
