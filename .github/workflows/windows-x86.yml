@@ -105,16 +105,17 @@ jobs:
           ./packaging/Set-HelperDigest.ps1 -BundleDirectory $bundle -RunnerFileName 'chengliu-win32.exe'
           ./packaging/Set-HelperDigest.ps1 -BundleDirectory $bundle -RunnerFileName 'chengliu-win32.exe' -VerifyOnly
 
-          $readme = @"
-澄流 Windows 32 位（x86）第一阶段预览版（未签名，非正式发行资产）
-
-- 适用架构：32 位 Windows x86（或 64 位 Windows 的 WoW64 兼容层）。程序为 Win32 原生界面，不依赖 Flutter。
-- 当前范围：仅支持系统代理模式（本地 HTTP/混合代理端口），TUN 未在 32 位环境验证并在客户端内禁用。
-- 自带内核：内置官方 sing-box windows/386 压缩包（首次启动自动校验 SHA-256、版本与架构并安装；也可点“安装/更新内核”重新安装）。
-- 功能：导入订阅 URL、导入/拖入 sing-box JSON 配置文件、切换配置与节点、规则/全局/直连实时切换、连接与断开、托盘菜单（显示/连接/退出）。
-- 退出说明：点主窗口右上角 X 仅隐藏到系统托盘；完全退出请使用托盘右键菜单“退出”，退出前会自动断开并恢复 Windows 系统代理。
-- 验证状态：已在 GitHub Windows x64 runner 的 WoW64 下通过真内核系统代理冒烟与崩溃恢复测试，尚未在真实 32 位 Windows 系统/虚拟机中验证。
-"@
+          $readmeLines = @(
+            '澄流 Windows 32 位（x86）第一阶段预览版（未签名，非正式发行资产）'
+            ''
+            '- 适用架构：32 位 Windows x86（或 64 位 Windows 的 WoW64 兼容层）。程序为 Win32 原生界面，不依赖 Flutter。'
+            '- 当前范围：仅支持系统代理模式（本地 HTTP/混合代理端口），TUN 未在 32 位环境验证并在客户端内禁用。'
+            '- 自带内核：内置官方 sing-box windows/386 压缩包（首次启动自动校验 SHA-256、版本与架构并安装；也可点“安装/更新内核”重新安装）。'
+            '- 功能：导入订阅 URL、导入/拖入 sing-box JSON 配置文件、切换配置与节点、规则/全局/直连实时切换、连接与断开、托盘菜单（显示/连接/退出）。'
+            '- 退出说明：点主窗口右上角 X 仅隐藏到系统托盘；完全退出请使用托盘右键菜单“退出”，退出前会自动断开并恢复 Windows 系统代理。'
+            '- 验证状态：已在 GitHub Windows x64 runner 的 WoW64 下通过真内核系统代理冒烟与崩溃恢复测试，尚未在真实 32 位 Windows 系统/虚拟机中验证。'
+          )
+          $readme = ($readmeLines -join "`n") + "`n"
           [IO.File]::WriteAllText((Join-Path $bundle 'README-x86-preview.txt'), $readme.Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($false))
 
           $hashFile = Join-Path $bundle 'SHA256SUMS-x86-preview.txt'
