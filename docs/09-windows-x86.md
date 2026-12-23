@@ -58,6 +58,7 @@
 - 只具有 `contents: read` 权限，不被 `release.yml` 引用，不上传任何 GitHub Release 附件，不触发标签或版本号变更。
 - 在 GitHub 托管 `windows-latest`（x64）runner 上执行：i686 全目标编译检查、clippy `-D warnings`、32 位单测（含 `chengliu-app` 库单测）、官方 386 内核同步校验、`m0_real_singbox` 和 `system_proxy_smoke` 真内核 WoW64 测试、Release 32 位二进制构建与 PE Machine 校验、预览目录组装与助手摘要嵌入核验、最终暂存 EXE 的 GUI 自检。
 - 产物仅作为临时构建产物上传：`chengliu-x86-wow64-preview-unsigned`（14 天保留，内含未签名的 `chengliu-win32.exe`、32 位 `chengliu-helper.exe`、x86 VC 运行库、`bundled/` 官方 386 内核包与许可证、使用说明和 `SHA256SUMS-x86-preview.txt`）。它不是正式发布安装包，也没有 MSI 升级标识或安装器。
+- 云端实测结果：该工作流已在 GitHub `windows-latest` runner 上完整跑通（构建记录：[Windows x86 verification](https://github.com/1823616178/sing-for-windows/actions/workflows/windows-x86.yml)）。Release 预览压缩包下载到本地复核通过：包含上述 7 个文件，`chengliu-win32.exe` 与 `chengliu-helper.exe` 均为 PE `0x014c`（I386），包内 `SHA256SUMS-x86-preview.txt` 的 6 项哈希与实际文件全部一致，最终暂存 EXE 的 8 秒 GUI 自检退出码为 0 且 `core_target_arch` 为 `windows/386`。
 
 ## 剩余决策步骤（未执行部分）
 
