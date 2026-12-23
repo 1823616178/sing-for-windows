@@ -53,8 +53,8 @@ jobs:
             -p chengliu-core-dist \
             -p chengliu-app \
             -p chengliu-linux-runtime \
-            -p chengliu-tui \
             --lib
+          cargo test --locked -p chengliu-tui --bin chengliu-tui
           cargo test --locked -p chengliu-app \
             --test m1_acceptance \
             --test session_regression \

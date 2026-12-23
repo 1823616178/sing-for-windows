@@ -135,6 +135,7 @@ if [ "${SKIP_TESTS}" -eq 0 ]; then
 
   echo "==> Running unit tests across Linux workspace crates..."
   cargo test --locked "${LINUX_PKGS[@]}" --lib
+  cargo test --locked -p chengliu-tui --bin chengliu-tui
 fi
 
 echo "==> Building release binary (chengliu-tui)..."

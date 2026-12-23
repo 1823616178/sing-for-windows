@@ -666,9 +666,15 @@ mod tests {
             let buf = terminal.backend().buffer();
             let top_rows: String = (0..3)
                 .map(|y| {
-                    (0..w)
-                        .map(|x| buf[(x, y)].symbol())
-                        .collect::<String>()
+                    let mut row = String::new();
+                    let mut x = 0u16;
+                    while x < w {
+                        let sym = buf[(x, y)].symbol();
+                        row.push_str(sym);
+                        let step = unicode_width::UnicodeWidthStr::width(sym).max(1) as u16;
+                        x = x.saturating_add(step);
+                    }
+                    row
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
