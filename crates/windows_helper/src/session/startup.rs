@@ -438,6 +438,8 @@ impl HelperController {
         // 1. Verify trusted core binary inside protected directory.
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
+        } else if cfg!(target_arch = "x86") {
+            "386"
         } else {
             "amd64"
         };

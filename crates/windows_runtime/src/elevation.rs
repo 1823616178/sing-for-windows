@@ -309,11 +309,12 @@ fn spawn_uac_elevated(exe: &Path, params: &str) -> Result<u32, AppError> {
             .retryable(true));
         }
 
-        if sei.hProcess.is_invalid() {
+        let process = std::ptr::addr_of!(sei.hProcess).read_unaligned();
+        if process.is_invalid() {
             return Err(integrity_error());
         }
-        let pid = GetProcessId(sei.hProcess);
-        let _ = CloseHandle(sei.hProcess);
+        let pid = GetProcessId(process);
+        let _ = CloseHandle(process);
         if pid == 0 {
             return Err(integrity_error());
         }

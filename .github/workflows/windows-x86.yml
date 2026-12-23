@@ -1,0 +1,177 @@
+name: Windows x86 verification
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore:
+      - 'docs/**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-x86-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wow64:
+    name: i686 build & WoW64 smoke test
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: i686-pc-windows-msvc
+
+      - name: Cross-check i686 backend, helper and Win32 client (all targets)
+        shell: pwsh
+        run: |
+          cargo check --locked --target i686-pc-windows-msvc `
+            -p chengliu-core-dist -p chengliu-windows-helper -p chengliu-windows-runtime `
+            -p chengliu-app -p chengliu-win32-client --all-targets
+          if ($LASTEXITCODE -ne 0) { throw 'i686 cargo check failed' }
+
+      - name: Clippy on i686 with warnings denied
+        shell: pwsh
+        run: |
+          cargo clippy --locked --target i686-pc-windows-msvc `
+            -p chengliu-core-dist -p chengliu-windows-helper -p chengliu-windows-runtime `
+            -p chengliu-app -p chengliu-win32-client --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { throw 'i686 clippy failed' }
+
+      - name: Run 32-bit unit tests under WoW64
+        shell: pwsh
+        run: |
+          cargo test --locked --target i686-pc-windows-msvc -p chengliu-core-dist --lib
+          if ($LASTEXITCODE -ne 0) { throw 'i686 core_dist unit tests failed' }
+          cargo test --locked --target i686-pc-windows-msvc -p chengliu-win32-client --bin chengliu-win32
+          if ($LASTEXITCODE -ne 0) { throw 'i686 win32-client unit tests failed' }
+          cargo test --locked --target i686-pc-windows-msvc -p chengliu-app --lib
+          if ($LASTEXITCODE -ne 0) { throw 'i686 app unit tests failed' }
+
+      - name: Build 32-bit helper and Win32 client
+        shell: pwsh
+        run: |
+          cargo build --locked --target i686-pc-windows-msvc -p chengliu-windows-helper -p chengliu-win32-client
+          if ($LASTEXITCODE -ne 0) { throw 'i686 debug build failed' }
+
+      - name: Verify and cache official windows/386 core archive
+        shell: pwsh
+        run: |
+          ./packaging/Sync-SingBoxCore.ps1 -SkipUpdateCheck -CoreArch 386 -PassThru | Format-List
+
+      - name: Helper-level real kernel IPC test with 386 sing-box on WoW64
+        shell: pwsh
+        run: |
+          cargo test --locked --target i686-pc-windows-msvc -p chengliu-windows-runtime --test m0_real_singbox -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'i686 m0_real_singbox failed' }
+
+      - name: AppService-level system proxy, 3 routing modes and crash recovery smoke on WoW64
+        shell: pwsh
+        run: |
+          cargo test --locked --target i686-pc-windows-msvc -p chengliu-app --test system_proxy_smoke -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'i686 system_proxy_smoke failed' }
+
+      - name: Build release 32-bit binaries and assemble unsigned preview bundle
+        shell: pwsh
+        run: |
+          cargo build --locked --release --target i686-pc-windows-msvc -p chengliu-win32-client -p chengliu-windows-helper
+          if ($LASTEXITCODE -ne 0) { throw 'i686 release build failed' }
+
+          $bundleRoot = Join-Path $PWD 'target\x86-preview-pkg'
+          $bundle = Join-Path $bundleRoot 'Chengliu-win32-preview'
+          if (Test-Path $bundleRoot) { Remove-Item -LiteralPath $bundleRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+
+          $relDir = Join-Path $PWD 'target\i686-pc-windows-msvc\release'
+          Copy-Item (Join-Path $relDir 'chengliu-win32.exe') $bundle
+          Copy-Item (Join-Path $relDir 'chengliu-helper.exe') $bundle
+          foreach ($exeName in 'chengliu-win32.exe', 'chengliu-helper.exe') {
+            $bytes = [IO.File]::ReadAllBytes((Join-Path $bundle $exeName))
+            $peOffset = [BitConverter]::ToInt32($bytes, 0x3c)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+            if ($machine -ne 0x014c) { throw "$exeName is not I386 (machine=0x$($machine.ToString('x4')))" }
+          }
+
+          ./packaging/Copy-VcRuntime.ps1 -Destination $bundle -Arch x86 -RustOnly
+          ./packaging/Sync-SingBoxCore.ps1 -SkipUpdateCheck -CoreArch 386 -StageDirectory $bundle
+          ./packaging/Set-HelperDigest.ps1 -BundleDirectory $bundle -RunnerFileName 'chengliu-win32.exe'
+          ./packaging/Set-HelperDigest.ps1 -BundleDirectory $bundle -RunnerFileName 'chengliu-win32.exe' -VerifyOnly
+
+          $readme = @"
+澄流 Windows 32 位（x86）第一阶段预览版（未签名，非正式发行资产）
+
+- 适用架构：32 位 Windows x86（或 64 位 Windows 的 WoW64 兼容层）。程序为 Win32 原生界面，不依赖 Flutter。
+- 当前范围：仅支持系统代理模式（本地 HTTP/混合代理端口），TUN 未在 32 位环境验证并在客户端内禁用。
+- 自带内核：内置官方 sing-box windows/386 压缩包（首次启动自动校验 SHA-256、版本与架构并安装；也可点“安装/更新内核”重新安装）。
+- 功能：导入订阅 URL、导入/拖入 sing-box JSON 配置文件、切换配置与节点、规则/全局/直连实时切换、连接与断开、托盘菜单（显示/连接/退出）。
+- 退出说明：点主窗口右上角 X 仅隐藏到系统托盘；完全退出请使用托盘右键菜单“退出”，退出前会自动断开并恢复 Windows 系统代理。
+- 验证状态：已在 GitHub Windows x64 runner 的 WoW64 下通过真内核系统代理冒烟与崩溃恢复测试，尚未在真实 32 位 Windows 系统/虚拟机中验证。
+"@
+          [IO.File]::WriteAllText((Join-Path $bundle 'README-x86-preview.txt'), $readme.Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+
+          $hashFile = Join-Path $bundle 'SHA256SUMS-x86-preview.txt'
+          $lines = Get-ChildItem -LiteralPath $bundle -File -Recurse |
+            Where-Object { $_.FullName -ne $hashFile } |
+            Sort-Object FullName |
+            ForEach-Object {
+              $rel = $_.FullName.Substring($bundle.Length + 1).Replace('\', '/')
+              $sha = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$sha  $rel"
+            }
+          [IO.File]::WriteAllText($hashFile, ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+
+      - name: Smoke-test staged preview executable
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $PWD 'target\x86-preview-pkg\Chengliu-win32-preview'
+          $smokeData = Join-Path $PWD 'target\x86-preview-pkg\smoke-data'
+          $isoPd = Join-Path $PWD 'target\x86-preview-pkg\isolated-programdata'
+          New-Item -ItemType Directory -Path $smokeData, $isoPd -Force | Out-Null
+          $psi = [System.Diagnostics.ProcessStartInfo]::new()
+          $psi.FileName = Join-Path $bundle 'chengliu-win32.exe'
+          $psi.Arguments = "--data-dir `"$smokeData`" --smoke-exit-after-ms 8000"
+          $psi.UseShellExecute = $false
+          $psi.WorkingDirectory = $bundle
+          $psi.Environment['ProgramData'] = $isoPd
+          $p = [System.Diagnostics.Process]::Start($psi)
+          if (-not $p.WaitForExit(30000)) {
+            $p.Kill()
+            throw 'Staged preview GUI smoke test timed out'
+          }
+          if ($p.ExitCode -ne 0) { throw "Staged preview GUI smoke exited with code $($p.ExitCode)" }
+          $resPath = Join-Path $smokeData 'smoke-result.json'
+          if (-not (Test-Path $resPath)) { throw 'smoke-result.json was not written' }
+          $res = Get-Content $resPath -Raw | ConvertFrom-Json
+          if (-not $res.ok -or $res.core_target_arch -ne 'windows/386') {
+            throw "Unexpected smoke result: $($res | ConvertTo-Json -Compress)"
+          }
+          Write-Host "Staged 32-bit GUI smoke passed: $($res | ConvertTo-Json -Compress)"
+
+      - name: Archive unsigned preview workflow artifact
+        id: archive
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $PWD 'target\x86-preview-pkg\Chengliu-win32-preview'
+          $metadata = cargo metadata --format-version 1 --locked --no-deps | ConvertFrom-Json
+          $version = $metadata.packages[0].version
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $zip = Join-Path $PWD "dist\Chengliu-$version-x86-preview-unsigned.zip"
+          Compress-Archive -Path (Join-Path $bundle '*') -DestinationPath $zip -Force
+          Write-Output "Created preview zip: $zip"
+          "preview_zip=dist/Chengliu-$version-x86-preview-unsigned.zip" >> $env:GITHUB_OUTPUT
+
+      - name: Upload unsigned preview workflow artifact (not a GitHub Release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: chengliu-x86-wow64-preview-unsigned
+          if-no-files-found: error
+          retention-days: 14
+          path: ${{ steps.archive.outputs.preview_zip }}

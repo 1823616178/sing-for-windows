@@ -157,20 +157,24 @@ fn compare_prerelease(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn current_arch_markers() -> &'static [&'static str] {
-    if cfg!(target_arch = "aarch64") {
-        &["arm64", "aarch64"]
-    } else {
-        &["x64", "amd64", "x86_64"]
+fn arch_key_for(target_arch: &str) -> &'static str {
+    match target_arch {
+        "aarch64" | "arm64" => "arm64",
+        "x86" | "i686" => "x86",
+        _ => "x64",
     }
 }
 
-fn other_arch_markers() -> &'static [&'static str] {
-    if cfg!(target_arch = "aarch64") {
-        &["x64", "amd64", "x86_64", "x86"]
-    } else {
-        &["arm64", "aarch64", "x86"]
-    }
+fn filename_arch_tokens(name: &str) -> Vec<String> {
+    name.to_ascii_lowercase()
+        .replace("x86_64", "x64")
+        .replace("amd64", "x64")
+        .replace("aarch64", "arm64")
+        .replace("i686", "x86")
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn is_valid_sha256_hex(raw: &str) -> bool {
@@ -221,35 +225,41 @@ fn resolve_asset_download_url(repo_base: &str, asset: &ReleaseAssetPayload) -> O
 }
 
 fn select_msi_asset(assets: &[ReleaseAssetPayload]) -> Option<&ReleaseAssetPayload> {
-    let msis: Vec<&ReleaseAssetPayload> = assets
+    select_msi_asset_for_arch(assets, std::env::consts::ARCH)
+}
+
+fn select_msi_asset_for_arch<'a>(
+    assets: &'a [ReleaseAssetPayload],
+    target_arch: &str,
+) -> Option<&'a ReleaseAssetPayload> {
+    let msis: Vec<(&ReleaseAssetPayload, Vec<String>)> = assets
         .iter()
         .filter(|a| a.name.to_ascii_lowercase().ends_with(".msi"))
+        .map(|a| (a, filename_arch_tokens(&a.name)))
         .collect();
     if msis.is_empty() {
         return None;
     }
-    let preferred = current_arch_markers();
-    let excluded = other_arch_markers();
-    // 1. Exact architecture match (preferring Chengliu-* prefix).
-    if let Some(best) = msis
+    let key = arch_key_for(target_arch);
+    // 1. Exact architecture token match (preferring Chengliu-* prefix).
+    if let Some((best, _)) = msis
         .iter()
-        .copied()
-        .filter(|a| {
-            let lower = a.name.to_ascii_lowercase();
-            preferred.iter().any(|m| lower.contains(m))
-        })
-        .min_by_key(|a| {
+        .filter(|(_, tokens)| tokens.iter().any(|t| t == key))
+        .min_by_key(|(a, _)| {
             let lower = a.name.to_ascii_lowercase();
             (usize::from(!lower.starts_with("chengliu")), lower.len())
         })
     {
-        return Some(best);
+        return Some(*best);
     }
-    // 2. Neutral .msi without a conflicting architecture suffix.
-    msis.into_iter().find(|a| {
-        let lower = a.name.to_ascii_lowercase();
-        !excluded.iter().any(|m| lower.contains(m))
-    })
+    // 2. Neutral .msi without any conflicting architecture token.
+    msis.into_iter()
+        .find(|(_, tokens)| {
+            !tokens
+                .iter()
+                .any(|t| matches!(t.as_str(), "x64" | "arm64" | "x86"))
+        })
+        .map(|(a, _)| a)
 }
 
 fn find_checksums_asset(assets: &[ReleaseAssetPayload]) -> Option<&ReleaseAssetPayload> {
@@ -1229,6 +1239,8 @@ mod tests {
         let selected = select_msi_asset(&assets).unwrap();
         if cfg!(target_arch = "aarch64") {
             assert_eq!(selected.name, "Chengliu-0.3.0-arm64.msi");
+        } else if cfg!(target_arch = "x86") {
+            assert!(selected.name.ends_with(".msi") && !selected.name.contains("x64"));
         } else {
             assert_eq!(selected.name, "Chengliu-0.3.0-x64.msi");
             assert_eq!(
@@ -1242,6 +1254,49 @@ mod tests {
         assert_eq!(
             parse_sha256_for_asset(&sums, "Chengliu-0.3.0-x64.msi").as_deref(),
             Some(sha.as_str())
+        );
+    }
+
+    #[test]
+    fn msi_asset_selection_distinguishes_x86_x64_and_arm64() {
+        let make = |name: &str| ReleaseAssetPayload {
+            name: name.into(),
+            path: None,
+            size: 1000,
+            digest: None,
+            browser_download_url: Some(format!("https://github.com/a/b/{name}")),
+        };
+        let assets = vec![
+            make("Chengliu-1.0.0-arm64.msi"),
+            make("Chengliu-1.0.0-x64.msi"),
+            make("Chengliu-1.0.0-x86.msi"),
+        ];
+        assert_eq!(
+            select_msi_asset_for_arch(&assets, "x86").map(|a| a.name.as_str()),
+            Some("Chengliu-1.0.0-x86.msi")
+        );
+        assert_eq!(
+            select_msi_asset_for_arch(&assets, "x86_64").map(|a| a.name.as_str()),
+            Some("Chengliu-1.0.0-x64.msi")
+        );
+        assert_eq!(
+            select_msi_asset_for_arch(&assets, "aarch64").map(|a| a.name.as_str()),
+            Some("Chengliu-1.0.0-arm64.msi")
+        );
+
+        let x64_only = vec![make("Chengliu-1.0.0-x64.msi")];
+        assert!(select_msi_asset_for_arch(&x64_only, "x86").is_none());
+        let x86_64_only = vec![make("Chengliu-1.0.0-x86_64.msi")];
+        assert!(select_msi_asset_for_arch(&x86_64_only, "x86").is_none());
+        assert_eq!(
+            select_msi_asset_for_arch(&x86_64_only, "x86_64").map(|a| a.name.as_str()),
+            Some("Chengliu-1.0.0-x86_64.msi")
+        );
+
+        let neutral = vec![make("Chengliu-1.0.0.msi"), make("Chengliu-1.0.0-x64.msi")];
+        assert_eq!(
+            select_msi_asset_for_arch(&neutral, "x86").map(|a| a.name.as_str()),
+            Some("Chengliu-1.0.0.msi")
         );
     }
 

@@ -65,6 +65,8 @@ pub fn current_manifest() -> &'static TrustedCoreRelease {
     {
         if cfg!(target_arch = "aarch64") {
             &CURRENT_WINDOWS_ARM64
+        } else if cfg!(target_arch = "x86") {
+            &CURRENT_WINDOWS_386
         } else {
             &CURRENT_WINDOWS_AMD64
         }
@@ -77,27 +79,37 @@ pub fn core_binary_name() -> &'static str {
 
 pub fn manifest_for(version: &str, arch: &str) -> Result<&'static TrustedCoreRelease, AppError> {
     #[cfg(target_os = "linux")]
-    let (amd64, arm64) = (&CURRENT_LINUX_AMD64, &CURRENT_LINUX_ARM64);
+    let found = match arch {
+        "amd64" => Some(&CURRENT_LINUX_AMD64),
+        "arm64" => Some(&CURRENT_LINUX_ARM64),
+        _ => None,
+    };
     #[cfg(not(target_os = "linux"))]
-    let (amd64, arm64) = (&CURRENT_WINDOWS_AMD64, &CURRENT_WINDOWS_ARM64);
+    let found = match arch {
+        "amd64" => Some(&CURRENT_WINDOWS_AMD64),
+        "arm64" => Some(&CURRENT_WINDOWS_ARM64),
+        "386" => Some(&CURRENT_WINDOWS_386),
+        _ => None,
+    };
 
-    match arch {
-        "amd64" if version == amd64.version => Ok(amd64),
-        "arm64" if version == arm64.version => Ok(arm64),
-        "amd64" | "arm64" => Err(AppError::new(
+    let Some(m) = found else {
+        return Err(AppError::new(
+            ErrorCode::CoreArchMismatch,
+            ErrorStage::Core,
+            format!("不支持的内核架构：{arch}"),
+        ));
+    };
+    if version != m.version {
+        return Err(AppError::new(
             ErrorCode::CoreVersionMismatch,
             ErrorStage::Core,
             format!(
                 "版本 {version} 不在受信清单中，当前版本仅允许 v{}",
-                current_manifest().version
+                m.version
             ),
-        )),
-        a => Err(AppError::new(
-            ErrorCode::CoreArchMismatch,
-            ErrorStage::Core,
-            format!("不支持的内核架构：{a}"),
-        )),
+        ));
     }
+    Ok(m)
 }
 
 #[cfg(windows)]
@@ -379,13 +391,8 @@ where
         }
     }
 
-    let mut file = File::create(&part_path).map_err(|_| {
-        AppError::new(
-            ErrorCode::Storage,
-            ErrorStage::Core,
-            "无法创建临时下载文件",
-        )
-    })?;
+    let mut file = File::create(&part_path)
+        .map_err(|_| AppError::new(ErrorCode::Storage, ErrorStage::Core, "无法创建临时下载文件"))?;
     let mut hasher = Sha256::new();
     let mut downloaded = 0u64;
     let mut stream = resp.bytes_stream();
@@ -766,13 +773,8 @@ pub fn extract_whitelisted_entries(
         manifest.version, manifest.os, manifest.arch
     );
 
-    fs::create_dir_all(base_dir).map_err(|_| {
-        AppError::new(
-            ErrorCode::Storage,
-            ErrorStage::Core,
-            "无法创建内核安装目录",
-        )
-    })?;
+    fs::create_dir_all(base_dir)
+        .map_err(|_| AppError::new(ErrorCode::Storage, ErrorStage::Core, "无法创建内核安装目录"))?;
 
     let staging_dir = base_dir.join(format!(
         ".staging-{}-{}-{}-{}",
@@ -821,7 +823,10 @@ pub fn extract_whitelisted_entries(
             return Err(AppError::new(
                 ErrorCode::CoreIntegrityFailed,
                 ErrorStage::Core,
-                format!("解压出的 {} 摘要与受信清单不一致，已删除", manifest.binary_name),
+                format!(
+                    "解压出的 {} 摘要与受信清单不一致，已删除",
+                    manifest.binary_name
+                ),
             ));
         }
     }
@@ -886,7 +891,10 @@ pub fn verify_installed_binary(
             return Err(AppError::new(
                 ErrorCode::CoreIntegrityFailed,
                 ErrorStage::Core,
-                format!("本地 {} 摘要与清单不一致，可能已被修改", manifest.binary_name),
+                format!(
+                    "本地 {} 摘要与清单不一致，可能已被修改",
+                    manifest.binary_name
+                ),
             ));
         }
     }
@@ -964,7 +972,10 @@ fn parse_and_verify_version_output(
         return Err(AppError::new(
             ErrorCode::CoreVersionMismatch,
             ErrorStage::Core,
-            format!("内核版本不匹配：期望 {}，实际 {}", manifest.version, version),
+            format!(
+                "内核版本不匹配：期望 {}，实际 {}",
+                manifest.version, version
+            ),
         ));
     }
 
@@ -1121,11 +1132,7 @@ mod tests {
         let lic_entry = format!("{prefix}/LICENSE");
         make_zip(
             &extra_zip,
-            &[
-                (&exe_entry, b"a"),
-                (&evil_entry, b"b"),
-                (&lic_entry, b"c"),
-            ],
+            &[(&exe_entry, b"a"), (&evil_entry, b"b"), (&lic_entry, b"c")],
         )
         .unwrap();
         let (sha, _) = sha256_file(&extra_zip).unwrap();
@@ -1141,11 +1148,7 @@ mod tests {
 
         // 1. Symlink rejected
         let sym_tar = dir.path().join("sym.tar.gz");
-        make_tar_gz(
-            &sym_tar,
-            &[(&format!("{prefix}/sing-box"), b"", true)],
-        )
-        .unwrap();
+        make_tar_gz(&sym_tar, &[(&format!("{prefix}/sing-box"), b"", true)]).unwrap();
         let (sha, _) = sha256_file(&sym_tar).unwrap();
         let err = extract_whitelisted_entries(manifest, &sym_tar, dir.path(), &sha).unwrap_err();
         assert_eq!(err.code, ErrorCode::CoreIntegrityFailed);
@@ -1168,6 +1171,45 @@ mod tests {
         // 3. Wrong archive hash rejected
         let err = verify_and_extract_zip(manifest, &extra_tar, dir.path()).unwrap_err();
         assert_eq!(err.code, ErrorCode::CoreIntegrityFailed);
+    }
+
+    #[test]
+    fn windows_386_manifest_and_version_parsing() {
+        let m = &CURRENT_WINDOWS_386;
+        assert_eq!(m.os, "windows");
+        assert_eq!(m.arch, "386");
+        assert_eq!(
+            m.zip_name,
+            format!("sing-box-{}-windows-386.zip", m.version)
+        );
+        assert_eq!(manifest_for(m.version, "386").unwrap().arch, "386");
+        assert_eq!(manifest_for(m.version, "amd64").unwrap().arch, "amd64");
+        assert_eq!(
+            manifest_for(m.version, "i386").unwrap_err().code,
+            ErrorCode::CoreArchMismatch
+        );
+        assert_eq!(
+            manifest_for("0.0.1", "386").unwrap_err().code,
+            ErrorCode::CoreVersionMismatch
+        );
+
+        let sample = format!(
+            "sing-box version {}\n\nEnvironment: go1.26.12 windows/386\nTags: with_gvisor,with_quic,with_clash_api\n",
+            m.version
+        );
+        let info = parse_and_verify_version_output(m, &sample, "sha".into()).unwrap();
+        assert_eq!(info.arch, "386");
+
+        let wrong = sample.replace("windows/386", "windows/amd64");
+        assert_eq!(
+            parse_and_verify_version_output(m, &wrong, "sha".into())
+                .unwrap_err()
+                .code,
+            ErrorCode::CoreArchMismatch
+        );
+
+        #[cfg(all(target_os = "windows", target_arch = "x86"))]
+        assert_eq!(current_manifest().arch, "386");
     }
 
     #[test]

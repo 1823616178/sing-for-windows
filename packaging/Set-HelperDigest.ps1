@@ -1,11 +1,12 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$BundleDirectory,
+    [string]$RunnerFileName = 'chengliu.exe',
     [switch]$VerifyOnly
 )
 
 $ErrorActionPreference = 'Stop'
-$runner = (Get-Item -LiteralPath (Join-Path $BundleDirectory 'chengliu.exe')).FullName
+$runner = (Get-Item -LiteralPath (Join-Path $BundleDirectory $RunnerFileName)).FullName
 $helper = Join-Path $BundleDirectory 'chengliu-helper.exe'
 $digest = [Convert]::FromHexString((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash)
 

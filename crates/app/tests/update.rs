@@ -128,10 +128,10 @@ async fn detects_new_github_release_downloads_and_verifies_msi() {
     let msi_bytes = synthetic_msi_bytes();
     let msi_sha = hex::encode(Sha256::digest(&msi_bytes));
     let msi_len = msi_bytes.len();
-    let arch_suffix = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
+    let arch_suffix = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86" => "x86",
+        _ => "x64",
     };
     let asset_name = format!("Chengliu-0.3.0-{arch_suffix}.msi");
     let asset_path = format!(
@@ -253,10 +253,10 @@ async fn missing_release_sha256_blocks_cached_and_fresh_downloads() {
 async fn rejects_tampered_sha256_and_non_msi_payload() {
     let bad_payload = b"<html>login page</html>".to_vec();
     let fake_sha = "f".repeat(64);
-    let arch_suffix = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
+    let arch_suffix = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86" => "x86",
+        _ => "x64",
     };
     let asset_name = format!("Chengliu-0.4.0-{arch_suffix}.msi");
     let asset_path = format!(

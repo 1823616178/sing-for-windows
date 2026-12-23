@@ -40,6 +40,14 @@
     "zip_sha256": "a5f7c429fd35d258310f47ecd5a2ba94e1758dd41ae7ef2608072389010c3312",
     "exe_sha256": null
   },
+  "windows_386": {
+    "arch": "386",
+    "zip_name": "sing-box-1.14.11-windows-386.zip",
+    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-windows-386.zip",
+    "zip_size_bytes": 25082196,
+    "zip_sha256": "03a2353b29911a04cc2bfcc2c929cd8fa8e9ff0c8e66dbed2cdc09fae98d83d1",
+    "exe_sha256": "6064816b11055a38cb65042e19ad7e64c64272eff01bc9d4b415f810f3e538a2"
+  },
   "linux_amd64": {
     "arch": "amd64",
     "zip_name": "sing-box-1.14.11-linux-amd64.tar.gz",

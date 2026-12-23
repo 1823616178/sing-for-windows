@@ -6,6 +6,7 @@ param(
     [switch]$CheckOnly,
     [string]$CacheDir = '',
     [string]$StageDirectory = '',
+    [ValidateSet('amd64', '386')][string]$CoreArch = 'amd64',
     [switch]$PassThru
 )
 
@@ -304,10 +305,12 @@ if (-not $SkipUpdateCheck) {
         $tagRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/SagerNet/sing-box/releases/tags/$latestTag" -Headers $headers -TimeoutSec 20
         $amd64Name = "sing-box-$latestVer-windows-amd64.zip"
         $arm64Name = "sing-box-$latestVer-windows-arm64.zip"
+        $win386Name = "sing-box-$latestVer-windows-386.zip"
         $linuxAmd64Name = "sing-box-$latestVer-linux-amd64.tar.gz"
         $linuxArm64Name = "sing-box-$latestVer-linux-arm64.tar.gz"
         $amd64Asset = @($tagRelease.assets | Where-Object { $_.name -ceq $amd64Name })
         $arm64Asset = @($tagRelease.assets | Where-Object { $_.name -ceq $arm64Name })
+        $win386Asset = @($tagRelease.assets | Where-Object { $_.name -ceq $win386Name })
         $linuxAmd64Asset = @($tagRelease.assets | Where-Object { $_.name -ceq $linuxAmd64Name })
         $linuxArm64Asset = @($tagRelease.assets | Where-Object { $_.name -ceq $linuxArm64Name })
         if ($amd64Asset.Count -ne 1) {
@@ -342,6 +345,14 @@ if (-not $SkipUpdateCheck) {
         if (-not $linuxArm64Sha) {
             throw "GitHub release metadata for $linuxArm64Name is missing a valid SHA-256 digest."
         }
+        if ($win386Asset.Count -ne 1) {
+            throw "Expected exactly one asset named '$win386Name' in sing-box $latestTag"
+        }
+        $win386 = $win386Asset[0]
+        $win386Sha = Get-AssetSha256 $win386
+        if (-not $win386Sha) {
+            throw "GitHub release metadata for $win386Name is missing a valid SHA-256 digest."
+        }
 
         if ($UpdateManifest) {
             $newZipPath = Ensure-VerifiedCoreZip `
@@ -357,6 +368,23 @@ if (-not $SkipUpdateCheck) {
                 -ExpectedVersion $latestVer `
                 -ExpectedArch 'amd64' `
                 -ExpectedZipSha256 $amd64Sha `
+                -ExpectedExeSha256 '' `
+                -AllowedFiles @($manifest.allowed_files) `
+                -RequiredFiles @($manifest.required_files) `
+                -RequiredTags @($manifest.required_build_tags) `
+                -SampleConfigPath $sampleConfig
+
+            $win386ZipPath = Ensure-VerifiedCoreZip `
+                -ZipName $win386Name `
+                -DownloadUrl ([string]$win386.browser_download_url) `
+                -ExpectedSize ([long]$win386.size) `
+                -ExpectedSha256 $win386Sha `
+                -CacheDirectory $CacheDir
+            $verified386Info = Test-CoreZipArchive `
+                -ZipPath $win386ZipPath `
+                -ExpectedVersion $latestVer `
+                -ExpectedArch '386' `
+                -ExpectedZipSha256 $win386Sha `
                 -ExpectedExeSha256 '' `
                 -AllowedFiles @($manifest.allowed_files) `
                 -RequiredFiles @($manifest.required_files) `
@@ -387,6 +415,14 @@ if (-not $SkipUpdateCheck) {
                     zip_size_bytes = [long]$arm64.size
                     zip_sha256     = $arm64Sha
                     exe_sha256     = $null
+                }
+                windows_386          = [ordered]@{
+                    arch           = '386'
+                    zip_name       = $win386Name
+                    download_url   = [string]$win386.browser_download_url
+                    zip_size_bytes = [long]$win386.size
+                    zip_sha256     = $win386Sha
+                    exe_sha256     = $verified386Info.ExeSha256
                 }
                 linux_amd64          = [ordered]@{
                     arch           = 'amd64'
@@ -430,21 +466,24 @@ if (-not $SkipUpdateCheck) {
     }
 }
 
-$amd64Entry = $manifest.amd64
+$selectedEntry = if ($CoreArch -eq '386') { $manifest.windows_386 } else { $manifest.amd64 }
+if ($null -eq $selectedEntry) {
+    throw "core-manifest.json is missing the windows_386 entry"
+}
 $zipPath = Ensure-VerifiedCoreZip `
-    -ZipName ([string]$amd64Entry.zip_name) `
-    -DownloadUrl ([string]$amd64Entry.download_url) `
-    -ExpectedSize ([long]$amd64Entry.zip_size_bytes) `
-    -ExpectedSha256 ([string]$amd64Entry.zip_sha256) `
+    -ZipName ([string]$selectedEntry.zip_name) `
+    -DownloadUrl ([string]$selectedEntry.download_url) `
+    -ExpectedSize ([long]$selectedEntry.zip_size_bytes) `
+    -ExpectedSha256 ([string]$selectedEntry.zip_sha256) `
     -CacheDirectory $CacheDir
 
-if ($null -eq $verifiedInfo) {
+if ($null -eq $verifiedInfo -or $CoreArch -ne 'amd64') {
     $verifiedInfo = Test-CoreZipArchive `
         -ZipPath $zipPath `
         -ExpectedVersion ([string]$manifest.version) `
-        -ExpectedArch 'amd64' `
-        -ExpectedZipSha256 ([string]$amd64Entry.zip_sha256) `
-        -ExpectedExeSha256 ([string]$amd64Entry.exe_sha256) `
+        -ExpectedArch $CoreArch `
+        -ExpectedZipSha256 ([string]$selectedEntry.zip_sha256) `
+        -ExpectedExeSha256 ([string]$selectedEntry.exe_sha256) `
         -AllowedFiles @($manifest.allowed_files) `
         -RequiredFiles @($manifest.required_files) `
         -RequiredTags @($manifest.required_build_tags) `
@@ -454,10 +493,10 @@ if ($null -eq $verifiedInfo) {
 if (-not [string]::IsNullOrWhiteSpace($StageDirectory)) {
     $bundledDir = Join-Path $StageDirectory 'bundled'
     New-Item -ItemType Directory -Path $bundledDir -Force | Out-Null
-    $stagedZip = Join-Path $bundledDir ([string]$amd64Entry.zip_name)
+    $stagedZip = Join-Path $bundledDir ([string]$selectedEntry.zip_name)
     Copy-Item -LiteralPath $zipPath -Destination $stagedZip -Force
     $stagedSha = Get-Sha256Lower $stagedZip
-    if ($stagedSha -cne ([string]$amd64Entry.zip_sha256)) {
+    if ($stagedSha -cne ([string]$selectedEntry.zip_sha256)) {
         throw "Staged core ZIP digest mismatch after copy: $stagedZip"
     }
 
@@ -467,9 +506,9 @@ Third-Party Notice: sing-box
 
 This distribution bundles the unmodified official release archive of sing-box:
 - Project: SagerNet/sing-box
-- Version: v$($manifest.version) (windows/amd64)
-- Archive: $($amd64Entry.zip_name)
-- Archive SHA-256: $($amd64Entry.zip_sha256)
+- Version: v$($manifest.version) (windows/$CoreArch)
+- Archive: $($selectedEntry.zip_name)
+- Archive SHA-256: $($selectedEntry.zip_sha256)
 - Binary SHA-256 (sing-box.exe): $($verifiedInfo.ExeSha256)
 - License: $($manifest.license)
 - Corresponding Source Code: $($manifest.source_repo)/tree/v$($manifest.version)
@@ -490,9 +529,9 @@ $($verifiedInfo.LicenseText.Trim())
 if ($PassThru) {
     [pscustomobject]@{
         Version    = [string]$manifest.version
-        ZipName    = [string]$amd64Entry.zip_name
+        ZipName    = [string]$selectedEntry.zip_name
         ZipPath    = $zipPath
-        ZipSha256  = [string]$amd64Entry.zip_sha256
+        ZipSha256  = [string]$selectedEntry.zip_sha256
         ExeSha256  = $verifiedInfo.ExeSha256
         Updated    = $updated
     }

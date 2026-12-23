@@ -13,6 +13,7 @@ struct ManifestFile {
     required_build_tags: Vec<String>,
     amd64: ArchRelease,
     arm64: ArchRelease,
+    windows_386: ArchRelease,
     linux_amd64: ArchRelease,
     linux_arm64: ArchRelease,
 }
@@ -142,6 +143,13 @@ fn main() {
     validate_arch(&parsed.version, "windows", "zip", "arm64", &parsed.arm64);
     validate_arch(
         &parsed.version,
+        "windows",
+        "zip",
+        "386",
+        &parsed.windows_386,
+    );
+    validate_arch(
+        &parsed.version,
         "linux",
         "tar.gz",
         "amd64",
@@ -177,6 +185,17 @@ fn main() {
         &parsed.required_files,
         &parsed.required_build_tags,
         &parsed.arm64,
+    ));
+    out.push('\n');
+    out.push_str(&emit_release(
+        "CURRENT_WINDOWS_386",
+        &parsed.version,
+        "windows",
+        "sing-box.exe",
+        &parsed.allowed_files,
+        &parsed.required_files,
+        &parsed.required_build_tags,
+        &parsed.windows_386,
     ));
     out.push('\n');
     out.push_str(&emit_release(

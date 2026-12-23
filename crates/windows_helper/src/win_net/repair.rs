@@ -340,7 +340,8 @@ fn remove_verified_device(
     driver_guid: Option<&str>,
     remove: impl FnOnce() -> windows::core::Result<SETUP_DI_DEVICE_INSTALL_FLAGS>,
 ) -> Result<(), AppError> {
-    if device.ClassGuid != GUID_DEVCLASS_NET
+    let class_guid = unsafe { std::ptr::addr_of!(device.ClassGuid).read_unaligned() };
+    if class_guid != GUID_DEVCLASS_NET
         || device.DevInst != expected_node
         || !driver_guid.is_some_and(|id| id.eq_ignore_ascii_case(expected_guid))
     {
@@ -374,7 +375,9 @@ fn request_device_removal(
     };
     unsafe {
         SetupDiGetDeviceInstallParamsW(set, Some(device), &mut params)?;
-        params.Flags |= DI_QUIETINSTALL;
+        let mut install_flags = std::ptr::addr_of!(params.Flags).read_unaligned();
+        install_flags |= DI_QUIETINSTALL;
+        std::ptr::addr_of_mut!(params.Flags).write_unaligned(install_flags);
         SetupDiSetDeviceInstallParamsW(set, Some(device), &params)?;
         SetupDiSetClassInstallParamsW(
             set,

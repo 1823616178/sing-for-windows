@@ -27,3 +27,6 @@ chengliu-windows-runtime = { path = "../windows_runtime" }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows.workspace = true
