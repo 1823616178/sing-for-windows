@@ -367,6 +367,9 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                             : () => ctrl.setMobileDrawer(
                                 !uiState.mobileDrawerOpen,
                               ),
+                        onOpenLogs: (compact && !welcomeMode)
+                            ? () => ctrl.setPage(NavPage.logs)
+                            : null,
                         onCloseWindow: widget.onWindowCloseRequested,
                       ),
 
@@ -625,6 +628,13 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                         _CompactBottomNav(
                           currentPage: uiState.page,
                           hasAppUpdate: snap.appUpdate.hasUpdate,
+                          phase: snap.phase,
+                          powerLabel: _primaryPowerLabel(snap.phase),
+                          powerDisabled:
+                              snap.phase == ConnectionPhase.disconnecting,
+                          starting: starting,
+                          onPower: () =>
+                              _handlePrimaryPowerAction(uiState, ctrl),
                           onSelectPage: ctrl.setPage,
                         ),
                     ],

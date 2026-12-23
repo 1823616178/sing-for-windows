@@ -101,8 +101,8 @@ class _PageHeader extends StatelessWidget {
           ),
         ),
         if (page == NavPage.overview && !narrow) pets,
-        const SizedBox(width: 12),
-        if (page == NavPage.overview)
+        if (page == NavPage.overview && !compact) ...[
+          const SizedBox(width: 12),
           OrbitButton(
             key: ValueKey(snap.phase.isBusyStarting),
             label: powerLabel,
@@ -111,16 +111,18 @@ class _PageHeader extends StatelessWidget {
             icon: LucideIcons.power,
             style: OrbitButtonStyle.primary,
             onPressed: powerDisabled ? null : onPower,
-          )
-        else if (page == NavPage.profiles &&
+          ),
+        ] else if (page == NavPage.profiles &&
             snap.profiles.isNotEmpty &&
-            showLogin)
+            showLogin) ...[
+          const SizedBox(width: 12),
           OrbitButton(
             label: '登录账号',
             icon: LucideIcons.userRound,
             style: OrbitButtonStyle.primary,
             onPressed: onLogin,
           ),
+        ],
       ],
     );
     if (page != NavPage.overview || !narrow) return header;

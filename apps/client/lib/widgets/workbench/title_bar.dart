@@ -14,6 +14,7 @@ class _TitleBar extends StatelessWidget {
     this.onOpenAnnouncements,
     this.onPortalLogout,
     required this.onOpenDrawer,
+    this.onOpenLogs,
     this.onCloseWindow,
   });
 
@@ -29,6 +30,7 @@ class _TitleBar extends StatelessWidget {
   final OrbitCallback? onOpenAnnouncements;
   final OrbitCallback? onPortalLogout;
   final OrbitCallback? onOpenDrawer;
+  final OrbitCallback? onOpenLogs;
   final OrbitCallback? onCloseWindow;
 
   String _pageLabel(NavPage p) => switch (p) {
@@ -97,6 +99,26 @@ class _TitleBar extends StatelessWidget {
             ],
           ),
         ),
+        if (compact && onOpenLogs != null) ...[
+          OrbitIconButton(
+            tooltip: '运行日志',
+            onPressed: onOpenLogs,
+            padding: EdgeInsets.zero,
+            icon: Icon(
+              LucideIcons.terminal,
+              size: 16.5,
+              color: page == NavPage.logs
+                  ? t.accentPrimaryHover
+                  : t.textSecondary,
+            ),
+            constraints: const BoxConstraints(
+              minWidth: 32,
+              minHeight: 32,
+            ),
+          ),
+          if (!showPortalAccount && !enableWindowChrome)
+            const SizedBox(width: 6),
+        ],
         if (showPortalAccount) ...[
           if (announcementCount > 0 &&
               (!compact || unreadAnnouncementCount > 0) &&

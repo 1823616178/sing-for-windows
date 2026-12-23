@@ -268,4 +268,64 @@ void main() {
       expect(find.text('区分软件代理（分应用）'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'Compact bottom bar places power button dead-center and toggles VPN from any page while keeping Logs accessible in title bar',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const mobileCaps = PlatformCapabilities(
+        supportsTun: true,
+        supportsLocalProxy: false,
+        supportsLiveSelect: true,
+        supportsTraffic: true,
+        canInstallCore: false,
+        supportsTray: false,
+        tunServiceInstalled: true,
+      );
+      final backend = FakeClientBackend(
+        initial: FakeClientBackend.createSampleConnectedSnapshot(
+          capabilities: mobileCaps,
+        ),
+      );
+      await tester.pumpWidget(_buildMobileApp(backend));
+      await tester.pumpAndSettle();
+
+      // Header must not duplicate the Connect/Disconnect button on compact screens.
+      expect(find.text('断开连接'), findsNothing);
+
+      // Center power button is positioned horizontally centered between 节点 and 配置.
+      final powerFinder = find.byKey(const Key('compact-bottom-power-btn'));
+      expect(powerFinder, findsOneWidget);
+      final nodesCenter = tester.getCenter(find.text('节点'));
+      final powerCenter = tester.getCenter(powerFinder);
+      final profilesCenter = tester.getCenter(find.text('配置'));
+      expect(powerCenter.dx, greaterThan(nodesCenter.dx));
+      expect(powerCenter.dx, lessThan(profilesCenter.dx));
+      expect((powerCenter.dx - 195.0).abs(), lessThan(4.0));
+      expect(powerCenter.dy, greaterThan(760.0));
+
+      // Switch to Nodes page and toggle disconnect/connect right from the bottom center button.
+      await tester.tap(find.text('节点'));
+      await tester.pumpAndSettle();
+      expect(find.text('断开'), findsOneWidget);
+      await tester.tap(powerFinder);
+      await tester.pumpAndSettle();
+      expect((await backend.getSnapshot()).phase, ConnectionPhase.disconnected);
+      expect(find.text('连接'), findsOneWidget);
+
+      await tester.tap(powerFinder);
+      await tester.pumpAndSettle();
+      expect((await backend.getSnapshot()).phase, ConnectionPhase.connected);
+      expect(find.text('断开'), findsOneWidget);
+
+      // Logs page remains 1-tap reachable via the compact title bar action.
+      await tester.tap(find.byTooltip('运行日志'));
+      await tester.pumpAndSettle();
+      expect(find.text('运行日志'), findsAtLeastNWidgets(1));
+    },
+  );
 }
