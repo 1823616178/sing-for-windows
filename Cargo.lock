@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-app"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "async-trait",
  "chengliu-contract",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-bridge"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "chengliu-app",
  "chengliu-contract",
@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-clash-api"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "chengliu-contract",
  "chengliu-domain",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-contract"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "serde",
  "serde_json",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-core-dist"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "chengliu-contract",
  "chengliu-domain",
@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-domain"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "chengliu-contract",
  "hex",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-linux-runtime"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "async-trait",
  "chengliu-app",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-storage"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "chengliu-contract",
  "hex",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-tui"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "chengliu-app",
  "chengliu-contract",
@@ -456,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-win32-client"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "chengliu-app",
  "chengliu-contract",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-windows-helper"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "chengliu-clash-api",
  "chengliu-contract",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "chengliu-windows-runtime"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "chengliu-contract",
  "chengliu-core-dist",
