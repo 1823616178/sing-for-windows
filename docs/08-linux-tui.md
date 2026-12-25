@@ -53,6 +53,7 @@ flowchart TB
    - **SSH 与 Docker/WSL2 防失联**：启动 TUN 前自动扫描宿主机在链子网（物理 LAN/SSH 管理网段、Docker 网桥、WSL2 NAT 网段）注入 `route_exclude_address`，并避开已被占用的 TUN 网段。
    - **不依赖 `nft`/`iptables`**：Linux TUN 合成配置保持 `auto_route: true` + `stack: gvisor`（或显式配置），不强制启用 `auto_redirect`，确保 WSL2 默认内核开箱可用。
    - **正确的 Linux TUN 状态判定**：Linux TUN 设备的 `/sys/class/net/<iface>/operstate` 常显示为 `unknown`；就绪校验以接口 `IFF_UP` 标志、已分配 IP 与路由表/策略规则为准，不以 `operstate == "up"` 误判超时。
+   - **策略路由丢失自愈**：连接期间每 5 秒通过 `ip route get` 核查公网流量是否仍进入本次会话的 TUN，能够识别 `systemd-networkd` 重启后核心和网卡仍存活、但 `ip rule` 或 `table 2022` 被清除的假在线。连续异常先保存规则与路由日志以及 `last_error` 状态，再自动重建连接；退避为 5、15、30 秒，5 分钟内最多 3 次。该 Linux 数据面自愈默认生效，不依赖桌面端默认关闭的“内核异常退出后自动重连”偏好。可达性每 15 秒及节点切换后通过当前节点请求固定的 HTTPS 204 探测地址，据实更新 `reachability`；节点探测失败只更新可达性，不触发 TUN 重建。
    - **零误杀宿主机代理**：默认接口名使用独立名称 `chengliu-tun`（12 字节，满足 Linux `IFNAMSIZ` 15 字节上限），进程管理仅操作本次会话记录的 PID/进程组，绝不按进程名 `sing-box` 终止宿主机既有服务。
    - **IPv4-only 自动收敛**：检测宿主机无全局 IPv6 默认路由时，自动将 `enable_tun_ipv6` 设为 `false` 并收敛 DNS 策略为 `ipv4_only`，复用与 Windows 一致的防黑洞逻辑。
 4. **生命周期与终端恢复**：

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 const AUTO_RECONNECT_UNHEALTHY_TICKS: u8 = 3;
 const AUTO_RECONNECT_WINDOW: Duration = Duration::from_secs(300);
 const AUTO_RECONNECT_STABLE_RESET_SECS: u64 = 60;
+const REACHABILITY_PROBE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Compute the backoff delay before an automatic TUN/network self-heal reconnect.
 /// Returns `None` once 3 attempts have already been made inside the 5-minute window.
@@ -119,6 +120,7 @@ impl AppService {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut network_unhealthy_ticks: u8 = 0;
         let mut reconnect_exhausted_logged = false;
+        let mut last_reachability_probe: Option<(String, Instant)> = None;
 
         loop {
             interval.tick().await;
@@ -190,6 +192,7 @@ impl AppService {
                     let session_healthy = status.control_api_healthy && status.network_healthy;
                     let mut phase_changed = false;
                     let mut tick_event = None;
+                    let mut probe_node = None;
                     {
                         let mut inner = self.inner.lock().unwrap();
                         let still_active =
@@ -232,7 +235,9 @@ impl AppService {
                                 phase_changed = true;
                             }
                             inner.control_api_healthy = true;
-                            if inner.reachability != ReachabilityState::Available {
+                            if !cfg!(target_os = "linux")
+                                && inner.reachability != ReachabilityState::Available
+                            {
                                 inner.reachability = ReachabilityState::Available;
                                 phase_changed = true;
                             }
@@ -241,6 +246,19 @@ impl AppService {
                             }
                             network_unhealthy_ticks = 0;
                             reconnect_exhausted_logged = false;
+                            let should_probe = inner.active_node.as_ref().is_some_and(|node| {
+                                !node.is_empty()
+                                    && last_reachability_probe.as_ref().is_none_or(
+                                        |(probed_node, probed_at)| {
+                                            probed_node != node
+                                                || probed_at.elapsed()
+                                                    >= REACHABILITY_PROBE_INTERVAL
+                                        },
+                                    )
+                            });
+                            if cfg!(target_os = "linux") && should_probe {
+                                probe_node = inner.active_node.clone();
+                            }
                             let observed = status.traffic_observed_at_ms.unwrap_or(now);
                             let sample = status
                                 .download_bps
@@ -282,11 +300,12 @@ impl AppService {
                                 inner.upload_bps = None;
                             }
                         } else {
+                            last_reachability_probe = None;
                             if inner.coordinator.state().phase == ConnectionPhase::Connected {
                                 inner.coordinator.mark_control_api_lost(&session_id);
                                 phase_changed = true;
                             }
-                            inner.control_api_healthy = false;
+                            inner.control_api_healthy = status.control_api_healthy;
                             if inner.reachability != ReachabilityState::Unreachable {
                                 inner.reachability = ReachabilityState::Unreachable;
                                 phase_changed = true;
@@ -322,6 +341,43 @@ impl AppService {
                         let _ = self.events.send(ev);
                     }
 
+                    if let Some(node) = probe_node {
+                        last_reachability_probe = Some((node.clone(), Instant::now()));
+                        let probed = self
+                            .runtime
+                            .probe_nodes(&session_id, vec![node.clone()])
+                            .await;
+                        let observed = match probed {
+                            Ok(delays) if delays.first().is_some_and(|delay| delay.is_some()) => {
+                                ReachabilityState::Available
+                            }
+                            Ok(_) => ReachabilityState::Unreachable,
+                            Err(_) => ReachabilityState::Unchecked,
+                        };
+                        let changed = {
+                            let mut inner = self.inner.lock().unwrap();
+                            let still_current =
+                                inner.coordinator.state().active_session_id.as_deref()
+                                    == Some(session_id.as_str())
+                                    && matches!(
+                                        inner.coordinator.state().phase,
+                                        ConnectionPhase::Connected
+                                            | ConnectionPhase::ControlApiLost
+                                    )
+                                    && inner.control_epoch == epoch_before
+                                    && inner.active_node.as_deref() == Some(node.as_str());
+                            if still_current && inner.reachability != observed {
+                                inner.reachability = observed;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if changed {
+                            self.emit_snapshot();
+                        }
+                    }
+
                     if !status.network_healthy
                         && network_unhealthy_ticks >= AUTO_RECONNECT_UNHEALTHY_TICKS
                     {
@@ -329,7 +385,10 @@ impl AppService {
                             let mut inner = self.inner.lock().unwrap();
                             let still_owner = inner.coordinator.state().active_session_id.as_deref()
                                 == Some(session_id.as_str());
-                            if still_owner && inner.preferences.auto_reconnect {
+                            let route_self_heal_enabled = inner.preferences.auto_reconnect
+                                || (cfg!(target_os = "linux")
+                                    && inner.active_proxy_mode == Some(ProxyMode::Tun));
+                            if still_owner && route_self_heal_enabled {
                                 let since_last = inner.last_auto_reconnect_at.map(|t| t.elapsed());
                                 let target = inner.index.active_profile_id.clone().and_then(|pid| {
                                     inner

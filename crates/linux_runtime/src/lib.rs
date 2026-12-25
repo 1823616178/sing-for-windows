@@ -896,8 +896,8 @@ mod runtime_impl {
                 cached_tun_unhealthy_streak,
                 cached_route_diag_logged,
                 traffic,
-                mut recent_logs,
-                recent_log_lines,
+                recent_logs,
+                mut recent_log_lines,
                 dropped_log_lines,
                 recent_error_kinds,
             ) = {
@@ -1004,7 +1004,7 @@ mod runtime_impl {
                             })
                             .await
                             .unwrap_or_default();
-                            recent_logs.extend(diag_lines);
+                            recent_log_lines.extend(diag_lines);
                             diag_logged = true;
                         }
                         (effective_healthy, streak, diag_logged)

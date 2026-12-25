@@ -327,7 +327,11 @@ impl AppService {
                     inner.active_app_routing = Some(app_routing);
                     inner.system_proxy_active = started.system_proxy_active;
                     inner.control_api_healthy = true;
-                    inner.reachability = ReachabilityState::Available;
+                    inner.reachability = if cfg!(target_os = "linux") {
+                        ReachabilityState::Unchecked
+                    } else {
+                        ReachabilityState::Available
+                    };
                     inner.connected_since_ms = Some(now);
                     inner.elapsed_secs = 0;
                     inner.traffic_history.clear();

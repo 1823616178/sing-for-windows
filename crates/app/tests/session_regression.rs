@@ -346,3 +346,120 @@ async fn yielded_busy_poll_does_not_mark_control_api_lost() {
     assert!(snap.control_api_healthy);
     svc.disconnect(snap.session_id).await.unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_tun_route_loss_self_heals_without_legacy_auto_reconnect_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = prepare_probe(&dir).await;
+    let mut prefs = svc.get_snapshot().preferences;
+    prefs.proxy_mode = chengliu_contract::ProxyMode::Tun;
+    prefs.auto_reconnect = false;
+    svc.update_preferences(prefs).unwrap();
+    svc.connect(id, 1).await.unwrap();
+    connected(&svc).await;
+    let old_sid = svc.get_snapshot().session_id.unwrap();
+
+    *rt.force_network_unhealthy.lock().unwrap() = true;
+    timeout(Duration::from_secs(6), async {
+        while !svc
+            .get_snapshot()
+            .logs
+            .iter()
+            .any(|entry| entry.message.contains("将在 5 秒后自动重建连接"))
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let degraded = svc.get_snapshot();
+    assert_eq!(degraded.phase, ConnectionPhase::ControlApiLost);
+    assert!(degraded.control_api_healthy);
+    assert_eq!(
+        degraded.reachability,
+        chengliu_contract::ReachabilityState::Unreachable
+    );
+    assert!(degraded
+        .last_error
+        .is_some_and(|error| error.user_message.contains("策略路由失效")));
+
+    *rt.force_network_unhealthy.lock().unwrap() = false;
+    let recovered = timeout(Duration::from_secs(10), async {
+        loop {
+            let snapshot = svc.get_snapshot();
+            if snapshot.phase == ConnectionPhase::Connected
+                && snapshot.session_id.as_deref() != Some(old_sid.as_str())
+            {
+                break snapshot;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let new_sid = recovered.session_id.clone().unwrap();
+    assert_ne!(new_sid, old_sid);
+    assert!(recovered.control_api_healthy);
+    assert!(!recovered.preferences.auto_reconnect);
+    assert_eq!(
+        rt.running_session.lock().unwrap().as_deref(),
+        Some(new_sid.as_str())
+    );
+    assert!(recovered
+        .logs
+        .iter()
+        .any(|entry| { entry.message.contains("TUN 策略路由持续异常") }));
+    svc.disconnect(Some(new_sid)).await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_reachability_uses_active_node_probe_without_rebuilding_tun() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, rt, id) = prepare_probe(&dir).await;
+    rt.probe_results
+        .lock()
+        .unwrap()
+        .insert("MARKER_NODE_731".into(), 37);
+    let mut prefs = svc.get_snapshot().preferences;
+    prefs.proxy_mode = chengliu_contract::ProxyMode::Tun;
+    prefs.auto_reconnect = false;
+    svc.update_preferences(prefs).unwrap();
+    svc.connect(id, 1).await.unwrap();
+    connected(&svc).await;
+
+    timeout(Duration::from_secs(3), async {
+        while svc.get_snapshot().reachability != chengliu_contract::ReachabilityState::Available {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let sid = svc.get_snapshot().session_id.unwrap();
+    svc.select_node(Some(sid.clone()), "节点 选择".into(), "香港 02".into())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(3), async {
+        while svc.get_snapshot().reachability != chengliu_contract::ReachabilityState::Unreachable {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let snapshot = svc.get_snapshot();
+    assert_eq!(snapshot.phase, ConnectionPhase::Connected);
+    assert!(snapshot.control_api_healthy);
+    assert_eq!(snapshot.session_id.as_deref(), Some(sid.as_str()));
+    assert_eq!(
+        rt.running_session.lock().unwrap().as_deref(),
+        Some(sid.as_str())
+    );
+    assert!(!snapshot
+        .logs
+        .iter()
+        .any(|entry| entry.message.contains("自动重建连接")));
+    svc.disconnect(Some(sid)).await.unwrap();
+}
