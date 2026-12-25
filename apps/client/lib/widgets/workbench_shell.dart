@@ -19,6 +19,7 @@ import '../state/node_probe_controller.dart';
 import '../state/portal_controller.dart';
 import '../theme/orbit_theme.dart';
 import 'cap_cat.dart';
+import 'sword_cat.dart';
 import 'connection_cat_button.dart';
 import 'border_racer.dart';
 import 'announcement_widgets.dart';
@@ -479,6 +480,16 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                       builder: (ctx, mainBox) {
                                         final narrow = mainBox.maxWidth < 640;
                                         final pad = narrow ? 14.0 : 24.0;
+                                        final overview = uiState.page == NavPage.overview;
+                                        final narrowHeader = mainBox.maxWidth < 600;
+                                        final petHeight = narrowHeader
+                                            ? 72.0
+                                            : compact || MediaQuery.sizeOf(ctx).height < 800
+                                            ? 58.0
+                                            : 84.0;
+                                        final margin = overview
+                                            ? math.max(0.0, (mainBox.maxWidth - 1408) / 2)
+                                            : 0.0;
                                         final content = _buildPage(
                                           uiState,
                                           ctrl,
@@ -492,7 +503,12 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                               page: uiState.page,
                                               snap: snap,
                                               compact: compact,
-                                              narrow: mainBox.maxWidth < 520,
+                                              narrow: narrowHeader,
+                                              petHeight: petHeight,
+                                              petInset: math.max(
+                                                0.0,
+                                                SwordCat.expandedWidth * petHeight / SwordCat.height + 8 - pad - margin,
+                                              ),
                                               statusColor: _statusColor(
                                                 t,
                                                 snap.phase,
@@ -546,8 +562,8 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                         return Align(
                                           alignment: Alignment.topCenter,
                                           child: ConstrainedBox(
-                                            constraints: const BoxConstraints(
-                                              maxWidth: 1408,
+                                            constraints: BoxConstraints(
+                                              maxWidth: overview ? mainBox.maxWidth : 1408,
                                             ),
                                             child: AnimatedSwitcher(
                                               duration: OrbitMotion.durationOf(
@@ -609,16 +625,26 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                                         uiState.page,
                                                       ),
                                                       primary: false,
-                                                      padding: EdgeInsets.all(
-                                                        pad,
-                                                      ),
-                                                      child: Column(
-                                                        crossAxisAlignment:
-                                                            CrossAxisAlignment
-                                                                .stretch,
+                                                      padding: EdgeInsets.symmetric(vertical: pad),
+                                                      child: Stack(
                                                         children: [
-                                                          header,
-                                                          content,
+                                                          Padding(
+                                                            padding: EdgeInsets.symmetric(horizontal: pad + margin),
+                                                            child: Column(
+                                                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                                                              children: [header, content],
+                                                            ),
+                                                          ),
+                                                          if (overview)
+                                                            Positioned(
+                                                              left: 0,
+                                                              top: 0,
+                                                              child: SwordCat(
+                                                                displayHeight: petHeight,
+                                                                connected: snap.phase == ConnectionPhase.connected,
+                                                                starting: starting || _proxyBoost != null,
+                                                              ),
+                                                            ),
                                                         ],
                                                       ),
                                                     ),

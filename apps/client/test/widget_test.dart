@@ -81,6 +81,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(tester.widget<CapCat>(find.byType(CapCat)).starting, isTrue);
     expect(tester.widget<SwordCat>(find.byType(SwordCat)).starting, isTrue);
+    expect(tester.getSize(find.byType(SwordCat)).width, 48);
     expect(
       tester.widget<BorderRacer>(find.byType(BorderRacer)).starting,
       isTrue,
@@ -190,9 +191,17 @@ void main() {
       expect(find.byTooltip('概览'), findsNothing);
       expect(find.text('概览'), findsNothing);
       await tester.tap(find.byType(CapCat));
+      final cat = find.byType(SwordCat);
+      expect(tester.getSize(cat).width, 48);
       await tester.tap(find.bySemanticsLabel('摸摸剑客猫'));
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 210));
+      expect(tester.getSize(cat).width, inExclusiveRange(48, 128));
       await tester.pumpAndSettle();
+      expect(tester.getSize(cat).width, 128);
+      await tester.tap(cat);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(cat).width, 48);
       expect(tester.takeException(), isNull);
     }
   });

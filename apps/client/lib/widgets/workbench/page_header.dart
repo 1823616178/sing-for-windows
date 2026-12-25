@@ -6,6 +6,8 @@ class _PageHeader extends StatelessWidget {
     required this.snap,
     required this.compact,
     required this.narrow,
+    required this.petInset,
+    required this.petHeight,
     required this.statusColor,
     required this.powerLabel,
     required this.powerDisabled,
@@ -20,6 +22,8 @@ class _PageHeader extends StatelessWidget {
   final AppSnapshot snap;
   final bool compact;
   final bool narrow;
+  final double petInset;
+  final double petHeight;
   final Color statusColor;
   final String powerLabel;
   final bool powerDisabled;
@@ -57,18 +61,16 @@ class _PageHeader extends StatelessWidget {
       NavPage.settings => '代理方式、界面风格、代理核心、更新与数据管理',
     };
 
-    final pets = PetLineup(
-      size: narrow
-          ? 72
-          : compact || MediaQuery.sizeOf(context).height < 800
-          ? 58
-          : 84,
+    final pets = CapCat(
+      size: petHeight,
       connected: snap.phase == ConnectionPhase.connected,
       starting: starting || playGesture,
     );
     final header = Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
+        if (page == NavPage.overview && !narrow)
+          SizedBox(width: petInset, height: petHeight),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -128,6 +130,17 @@ class _PageHeader extends StatelessWidget {
       ],
     );
     if (page != NavPage.overview || !narrow) return header;
-    return Column(children: [header, pets]);
+    return Column(
+      children: [
+        Padding(
+          padding: EdgeInsets.only(left: petInset),
+          child: SizedBox(
+            height: petHeight,
+            child: Center(child: pets),
+          ),
+        ),
+        header,
+      ],
+    );
   }
 }
