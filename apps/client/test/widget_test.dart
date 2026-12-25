@@ -81,6 +81,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(tester.widget<CapCat>(find.byType(CapCat)).starting, isTrue);
     expect(tester.widget<SwordCat>(find.byType(SwordCat)).starting, isTrue);
+    expect(tester.getSize(find.byType(SwordCat)).width, 48);
     expect(
       tester.widget<BorderRacer>(find.byType(BorderRacer)).starting,
       isTrue,
@@ -174,6 +175,33 @@ void main() {
     expect(find.text('配置管理'), findsOneWidget);
   });
 
+  testWidgets('Only a tap reveals the sword cat, even with reduced motion', (
+    tester,
+  ) async {
+    Future<void> showCat(bool connected) => tester.pumpWidget(
+      MaterialApp(
+        theme: buildOrbitTheme(highContrast: false),
+        home: MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: Center(
+            child: SwordCat(connected: connected, starting: !connected),
+          ),
+        ),
+      ),
+    );
+    final cat = find.byType(SwordCat);
+    await showCat(false);
+    await showCat(true);
+    await tester.pump(const Duration(seconds: 4));
+    expect(tester.getSize(cat).width, 48);
+    await tester.tap(cat);
+    await tester.pump();
+    expect(tester.getSize(cat).width, 128);
+    await tester.tap(cat);
+    await tester.pump();
+    expect(tester.getSize(cat).width, 48);
+  });
+
   testWidgets('Welcome cat responds to taps in both layouts', (tester) async {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -190,9 +218,17 @@ void main() {
       expect(find.byTooltip('概览'), findsNothing);
       expect(find.text('概览'), findsNothing);
       await tester.tap(find.byType(CapCat));
+      final cat = find.byType(SwordCat);
+      expect(tester.getSize(cat).width, 48);
       await tester.tap(find.bySemanticsLabel('摸摸剑客猫'));
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 210));
+      expect(tester.getSize(cat).width, inExclusiveRange(48, 128));
       await tester.pumpAndSettle();
+      expect(tester.getSize(cat).width, 128);
+      await tester.tap(cat);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(cat).width, 48);
       expect(tester.takeException(), isNull);
     }
   });
