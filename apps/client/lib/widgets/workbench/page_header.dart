@@ -7,6 +7,7 @@ class _PageHeader extends StatelessWidget {
     required this.compact,
     required this.narrow,
     required this.petInset,
+    required this.petHeight,
     required this.statusColor,
     required this.powerLabel,
     required this.powerDisabled,
@@ -22,6 +23,7 @@ class _PageHeader extends StatelessWidget {
   final bool compact;
   final bool narrow;
   final double petInset;
+  final double petHeight;
   final Color statusColor;
   final String powerLabel;
   final bool powerDisabled;
@@ -60,11 +62,7 @@ class _PageHeader extends StatelessWidget {
     };
 
     final pets = CapCat(
-      size: narrow
-          ? 72
-          : compact || MediaQuery.sizeOf(context).height < 800
-          ? 58
-          : 84,
+      size: petHeight,
       connected: snap.phase == ConnectionPhase.connected,
       starting: starting || playGesture,
     );
@@ -72,7 +70,7 @@ class _PageHeader extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         if (page == NavPage.overview && !narrow)
-          SizedBox(width: petInset, height: SwordCat.height),
+          SizedBox(width: petInset, height: petHeight),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -137,7 +135,7 @@ class _PageHeader extends StatelessWidget {
         Padding(
           padding: EdgeInsets.only(left: petInset),
           child: SizedBox(
-            height: SwordCat.height,
+            height: petHeight,
             child: Center(child: pets),
           ),
         ),

@@ -1,6 +1,8 @@
 import 'dart:ui' as ui;
 
 import 'package:chengliu/widgets/cap_cat.dart';
+import 'package:chengliu/widgets/sword_cat.dart';
+import 'package:chengliu/theme/orbit_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,6 +51,47 @@ void _expectCatch(List<int> pixels, int x) {
 }
 
 void main() {
+  testWidgets('Only a tap reveals the sword cat, even with reduced motion', (
+    tester,
+  ) async {
+    Future<void> showCat(bool connected) => tester.pumpWidget(
+      MaterialApp(
+        theme: buildOrbitTheme(highContrast: false),
+        home: MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: Center(
+            child: RepaintBoundary(
+              key: _scene,
+              child: SwordCat(connected: connected, starting: !connected),
+            ),
+          ),
+        ),
+      ),
+    );
+    final cat = find.byType(SwordCat);
+    await showCat(false);
+    await showCat(true);
+    await tester.pump(const Duration(seconds: 4));
+    expect(tester.getSize(cat).width, 48);
+    final peek = await _pixels(tester);
+    // The forehead and the two gripping paws should be visible at the edge.
+    for (final (x, y) in [(20, 45), (7, 12), (7, 78)]) {
+      expect(peek[4 * (y * 48 + x) + 3], 255);
+    }
+    await tester.tap(cat);
+    await tester.pump();
+    expect(tester.getSize(cat).width, 128);
+    final open = await _pixels(tester);
+    // The upright face and bell are now beyond the original peek area.
+    for (final y in [45, 81]) {
+      expect(open[4 * (y * 128 + 60) + 3], 255);
+    }
+    await tester.tap(cat);
+    await tester.pump();
+    expect(tester.getSize(cat).width, 48);
+    expect(await _pixels(tester), orderedEquals(peek));
+  });
+
   testWidgets('Each animal can start a rally and the trio returns to rest', (
     tester,
   ) async {

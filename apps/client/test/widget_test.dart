@@ -175,33 +175,6 @@ void main() {
     expect(find.text('配置管理'), findsOneWidget);
   });
 
-  testWidgets('Only a tap reveals the sword cat, even with reduced motion', (
-    tester,
-  ) async {
-    Future<void> showCat(bool connected) => tester.pumpWidget(
-      MaterialApp(
-        theme: buildOrbitTheme(highContrast: false),
-        home: MediaQuery(
-          data: const MediaQueryData(disableAnimations: true),
-          child: Center(
-            child: SwordCat(connected: connected, starting: !connected),
-          ),
-        ),
-      ),
-    );
-    final cat = find.byType(SwordCat);
-    await showCat(false);
-    await showCat(true);
-    await tester.pump(const Duration(seconds: 4));
-    expect(tester.getSize(cat).width, 48);
-    await tester.tap(cat);
-    await tester.pump();
-    expect(tester.getSize(cat).width, 128);
-    await tester.tap(cat);
-    await tester.pump();
-    expect(tester.getSize(cat).width, 48);
-  });
-
   testWidgets('Welcome cat responds to taps in both layouts', (tester) async {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);

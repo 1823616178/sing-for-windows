@@ -481,6 +481,12 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                         final narrow = mainBox.maxWidth < 640;
                                         final pad = narrow ? 14.0 : 24.0;
                                         final overview = uiState.page == NavPage.overview;
+                                        final narrowHeader = mainBox.maxWidth < 600;
+                                        final petHeight = narrowHeader
+                                            ? 72.0
+                                            : compact || MediaQuery.sizeOf(ctx).height < 800
+                                            ? 58.0
+                                            : 84.0;
                                         final margin = overview
                                             ? math.max(0.0, (mainBox.maxWidth - 1408) / 2)
                                             : 0.0;
@@ -497,10 +503,11 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                               page: uiState.page,
                                               snap: snap,
                                               compact: compact,
-                                              narrow: mainBox.maxWidth < 600,
+                                              narrow: narrowHeader,
+                                              petHeight: petHeight,
                                               petInset: math.max(
                                                 0.0,
-                                                SwordCat.expandedWidth + 8 - pad - margin,
+                                                SwordCat.expandedWidth * petHeight / SwordCat.height + 8 - pad - margin,
                                               ),
                                               statusColor: _statusColor(
                                                 t,
@@ -633,6 +640,7 @@ class _WorkbenchShellState extends ConsumerState<WorkbenchShell> {
                                                               left: 0,
                                                               top: 0,
                                                               child: SwordCat(
+                                                                displayHeight: petHeight,
                                                                 connected: snap.phase == ConnectionPhase.connected,
                                                                 starting: starting || _proxyBoost != null,
                                                               ),

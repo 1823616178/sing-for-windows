@@ -12,8 +12,14 @@ class SwordCat extends StatefulWidget {
 
   static double _width(double reveal) => 48 + (expandedWidth - 48) * reveal;
 
-  const SwordCat({super.key, required this.connected, required this.starting});
+  const SwordCat({
+    super.key,
+    required this.connected,
+    required this.starting,
+    this.displayHeight = height,
+  });
 
+  final double displayHeight;
   final bool connected;
   final bool starting;
 
@@ -144,7 +150,15 @@ class _SwordCatState extends State<SwordCat>
                 duration: _enabled ? OrbitMotion.fast : Duration.zero,
                 curve: Curves.easeOut,
                 builder: (context, look, _) => CustomPaint(
-                  size: Size(SwordCat._width(reveal), SwordCat.height),
+                  size: Size(
+                    math.max(
+                      48,
+                      SwordCat._width(reveal) *
+                          widget.displayHeight /
+                          SwordCat.height,
+                    ),
+                    widget.displayHeight,
+                  ),
                   painter: _SwordCatPainter(
                     reveal: reveal,
                     hop: _hop,
