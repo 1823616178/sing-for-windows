@@ -57,10 +57,12 @@ class _PageHeader extends StatelessWidget {
       NavPage.settings => '代理方式、界面风格、代理核心、更新与数据管理',
     };
 
-    final pets = CapCat(
-      size: narrow || compact || MediaQuery.sizeOf(context).height < 800
-          ? 68
-          : 104,
+    final pets = PetLineup(
+      size: narrow
+          ? 72
+          : compact || MediaQuery.sizeOf(context).height < 800
+          ? 58
+          : 84,
       connected: snap.phase == ConnectionPhase.connected,
       starting: starting || playGesture,
     );

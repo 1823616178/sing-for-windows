@@ -115,15 +115,22 @@ fn render_header(frame: &mut Frame, app: &TuiApp, area: Rect) {
         .split(area);
 
     let titles: Vec<Line> = Tab::ALL.iter().map(|t| Line::from(t.title())).collect();
+    let mut brand = Line::from(Span::styled(
+        format!(" 澄流 TUI v{} ", app.snapshot.app_version),
+        Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
+    ));
+    let face = Span::styled(app.cat_face(), Style::default().fg(AMBER));
+    let sword = Span::styled(" o=|==> ", Style::default().fg(EMERALD));
+    if brand.width() + face.width() + sword.width() + 2 <= usize::from(cols[0].width) {
+        brand.push_span(face);
+        brand.push_span(sword);
+    }
     let tabs = Tabs::new(titles)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(MUTED))
-                .title(Span::styled(
-                    format!(" 澄流 TUI v{} ", app.snapshot.app_version),
-                    Style::default().fg(GOLD).add_modifier(Modifier::BOLD),
-                )),
+                .title(brand),
         )
         .select(app.tab.index())
         .style(Style::default().fg(MUTED))
@@ -775,6 +782,22 @@ mod tests {
     }
 
     #[test]
+    fn sword_cat_blinks_for_one_tick_and_tracks_the_connection() {
+        let (mut app, _dir) = make_test_app();
+        app.snapshot.phase = ConnectionPhase::Connected;
+        assert_eq!(app.cat_face(), "=^.^=");
+        for _ in 0..14 {
+            assert!(!app.tick());
+        }
+        assert!(app.tick());
+        assert_eq!(app.cat_face(), "=-.-=");
+        assert!(app.tick());
+        assert_eq!(app.cat_face(), "=^.^=");
+        app.snapshot.phase = ConnectionPhase::Failed;
+        assert_eq!(app.cat_face(), "=x.x=");
+    }
+
+    #[test]
     fn renders_all_tabs_and_help_modal_at_80x24_and_120x40() {
         let (mut app, _dir) = make_test_app();
         for (w, h) in [(80, 24), (120, 40)] {
@@ -789,6 +812,7 @@ mod tests {
                         .collect()
                 };
                 let footer = row(h - 1);
+                assert!(row(0).contains(app.cat_face()));
                 assert!(
                     footer.contains("[q]") && footer.contains("[Q]"),
                     "{tab:?} {footer}"

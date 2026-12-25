@@ -346,7 +346,7 @@ class _BrandColumn extends StatelessWidget {
         ),
         Align(
           alignment: Alignment.center,
-          child: CapCat(size: 164, starting: provisioning),
+          child: PetLineup(size: 124, starting: provisioning),
         ),
         Container(
           width: 40,
@@ -445,7 +445,7 @@ class _CompactBrandHeader extends StatelessWidget {
             ),
           ],
         ),
-        Center(child: CapCat(size: 78, starting: provisioning)),
+        Center(child: PetLineup(size: 78, starting: provisioning)),
         if (snap.capabilities.canInstallCore && !snap.core.verified) ...[
           const SizedBox(height: 12),
           _CoreStatusPill(snap: snap, controller: controller),

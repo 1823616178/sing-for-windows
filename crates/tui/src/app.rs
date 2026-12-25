@@ -211,6 +211,7 @@ pub struct TuiApp {
     pub snapshot: AppSnapshot,
     pub env_report: LinuxEnvironmentReport,
     pub tab: Tab,
+    cat_tick: u8,
     pub node_selected: usize,
     pub node_search: String,
     pub node_searching: bool,
@@ -266,6 +267,7 @@ impl TuiApp {
             snapshot,
             env_report,
             tab: Tab::Overview,
+            cat_tick: 0,
             node_selected: 0,
             node_search: String::new(),
             node_searching: false,
@@ -311,8 +313,23 @@ impl TuiApp {
         self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(5)));
     }
 
+    pub fn cat_face(&self) -> &'static str {
+        if self.cat_tick == 15 {
+            return "=-.-=";
+        }
+        match self.snapshot.phase {
+            ConnectionPhase::Connected => "=^.^=",
+            ConnectionPhase::Failed | ConnectionPhase::ControlApiLost => "=x.x=",
+            ConnectionPhase::Preparing | ConnectionPhase::Starting => "=o.o=",
+            _ => "='.'=",
+        }
+    }
+
     pub fn tick(&mut self) -> bool {
-        let mut changed = false;
+        // Blink for one 250 ms tick every four seconds. Only redraw on a change.
+        let previous_face = self.cat_face();
+        self.cat_tick = (self.cat_tick + 1) % 16;
+        let mut changed = previous_face != self.cat_face();
         if self
             .toast
             .as_ref()
