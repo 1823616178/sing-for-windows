@@ -5,6 +5,7 @@ import 'package:tray_manager/tray_manager.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:chengliu/main.dart';
 import 'package:chengliu/widgets/cap_cat.dart';
+import 'package:chengliu/widgets/sword_cat.dart';
 import 'package:chengliu/widgets/border_racer.dart';
 import 'package:chengliu/models/client_models.dart';
 import 'package:chengliu/models/portal.dart';
@@ -79,6 +80,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(tester.widget<CapCat>(find.byType(CapCat)).starting, isTrue);
+    expect(tester.widget<SwordCat>(find.byType(SwordCat)).starting, isTrue);
     expect(
       tester.widget<BorderRacer>(find.byType(BorderRacer)).starting,
       isTrue,
@@ -188,6 +190,7 @@ void main() {
       expect(find.byTooltip('概览'), findsNothing);
       expect(find.text('概览'), findsNothing);
       await tester.tap(find.byType(CapCat));
+      await tester.tap(find.bySemanticsLabel('摸摸剑客猫'));
       await tester.pump(const Duration(milliseconds: 210));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
