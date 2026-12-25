@@ -166,49 +166,6 @@ mod unix_impl {
         Ok(())
     }
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::os::unix::{fs::symlink, net::UnixListener as StdListener};
-
-        #[tokio::test]
-        async fn preserves_existing_files_directories_and_live_sockets() {
-            let dir = tempfile::tempdir().unwrap();
-            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
-            let file = dir.path().join("saved");
-            fs::write(&file, b"keep").unwrap();
-            ensure_private_parent(&file).unwrap();
-            assert_eq!(fs::metadata(dir.path()).unwrap().mode() & 0o777, 0o755);
-            assert!(remove_stale_socket(&file).await.is_err());
-            let alias = dir.path().join("alias");
-            symlink(&file, &alias).unwrap();
-            assert!(remove_stale_socket(&alias).await.is_err());
-            assert_eq!(fs::read(&file).unwrap(), b"keep");
-            let path = dir.path().join("control.sock");
-            let live = StdListener::bind(&path).unwrap();
-            assert!(remove_stale_socket(&path).await.is_err());
-            let owned = fs::metadata(&path).unwrap();
-            drop(live);
-            // Concurrent environment probes can briefly inherit the listener until exec.
-            // Verify the fixture has actually stopped accepting before testing cleanup.
-            tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    match UnixStream::connect(&path).await {
-                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => break,
-                        Err(e) => panic!("unexpected socket state: {e}"),
-                        Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
-                    }
-                }
-            })
-            .await
-            .expect("listener is still active");
-            remove_stale_socket(&path).await.unwrap();
-            fs::write(&path, b"replacement").unwrap();
-            remove_owned_socket(&path, &owned).unwrap();
-            assert_eq!(fs::read(path).unwrap(), b"replacement");
-        }
-    }
-
     #[derive(Clone)]
     pub struct DaemonClient {
         socket_path: PathBuf,
@@ -982,6 +939,49 @@ mod unix_impl {
                 ErrorStage::Internal,
                 format!("未知的控制接口方法：{other}"),
             )),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::os::unix::{fs::symlink, net::UnixListener as StdListener};
+
+        #[tokio::test]
+        async fn preserves_existing_files_directories_and_live_sockets() {
+            let dir = tempfile::tempdir().unwrap();
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+            let file = dir.path().join("saved");
+            fs::write(&file, b"keep").unwrap();
+            ensure_private_parent(&file).unwrap();
+            assert_eq!(fs::metadata(dir.path()).unwrap().mode() & 0o777, 0o755);
+            assert!(remove_stale_socket(&file).await.is_err());
+            let alias = dir.path().join("alias");
+            symlink(&file, &alias).unwrap();
+            assert!(remove_stale_socket(&alias).await.is_err());
+            assert_eq!(fs::read(&file).unwrap(), b"keep");
+            let path = dir.path().join("control.sock");
+            let live = StdListener::bind(&path).unwrap();
+            assert!(remove_stale_socket(&path).await.is_err());
+            let owned = fs::metadata(&path).unwrap();
+            drop(live);
+            // Concurrent environment probes can briefly inherit the listener until exec.
+            // Verify the fixture has actually stopped accepting before testing cleanup.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    match UnixStream::connect(&path).await {
+                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => break,
+                        Err(e) => panic!("unexpected socket state: {e}"),
+                        Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+                    }
+                }
+            })
+            .await
+            .expect("listener is still active");
+            remove_stale_socket(&path).await.unwrap();
+            fs::write(&path, b"replacement").unwrap();
+            remove_owned_socket(&path, &owned).unwrap();
+            assert_eq!(fs::read(path).unwrap(), b"replacement");
         }
     }
 }
