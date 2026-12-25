@@ -208,7 +208,7 @@ class _PortalLoginFormState extends State<PortalLoginForm>
           ),
           if (!widget.compactHeader) ...[
             const SizedBox(height: 6),
-            const Center(child: CapCat(size: 84, starting: true)),
+            const Center(child: PetLineup(size: 84, starting: true)),
           ],
           const SizedBox(height: 12),
           const ProvisioningMarquee(),

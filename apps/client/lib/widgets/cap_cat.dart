@@ -5,6 +5,45 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../theme/orbit_theme.dart';
+import 'sword_cat.dart';
+
+/// Scale the two scenes together so each pet keeps its own gesture area.
+class PetLineup extends StatelessWidget {
+  const PetLineup({
+    super.key,
+    required this.size,
+    this.connected = false,
+    this.starting = false,
+  });
+
+  final double size;
+  final bool connected;
+  final bool starting;
+
+  @override
+  Widget build(BuildContext context) {
+    const swordWidth = 1.4;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final unit = math.min(
+          size,
+          constraints.maxWidth / (_sceneWidth + swordWidth),
+        );
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CapCat(size: unit, connected: connected, starting: starting),
+            SizedBox(
+              width: unit * swordWidth,
+              height: unit,
+              child: SwordCat(connected: connected, starting: starting),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
 
 /// The cap cat and friends share a clock, but only tick during a gesture.
 class CapCat extends StatefulWidget {
