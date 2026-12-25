@@ -1,5 +1,49 @@
 use super::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const AUTO_RECONNECT_UNHEALTHY_TICKS: u8 = 3;
+const AUTO_RECONNECT_WINDOW: Duration = Duration::from_secs(300);
+const AUTO_RECONNECT_STABLE_RESET_SECS: u64 = 60;
+
+/// Compute the backoff delay before an automatic TUN/network self-heal reconnect.
+/// Returns `None` once 3 attempts have already been made inside the 5-minute window.
+fn auto_reconnect_delay(attempts: u32, since_last: Option<Duration>) -> Option<(u32, Duration)> {
+    let effective_attempts = if since_last.is_some_and(|d| d >= AUTO_RECONNECT_WINDOW) {
+        0
+    } else {
+        attempts
+    };
+    let delay = match effective_attempts {
+        0 => Duration::from_secs(5),
+        1 => Duration::from_secs(15),
+        2 => Duration::from_secs(30),
+        _ => return None,
+    };
+    Some((effective_attempts + 1, delay))
+}
+
+fn reconnect_after_route_loss(
+    svc: Arc<AppService>,
+    session_id: String,
+    profile_id: String,
+    revision: u64,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        if let Err(err) = svc.disconnect(Some(session_id)).await {
+            svc.push_log(
+                LogLevel::Error,
+                Diagnostic::AutoReconnectDisconnectFailure(err.code),
+            );
+            return;
+        }
+        if let Err(err) = svc.connect(profile_id, revision).await {
+            svc.push_log(
+                LogLevel::Error,
+                Diagnostic::AutoReconnectFailure(err.code),
+            );
+        }
+    })
+}
 
 // Merge a delayed poll once, without replaying its peaks as current speeds.
 fn append_traffic(history: &mut VecDeque<TrafficPoint>, point: TrafficPoint, now: i64) -> bool {
@@ -73,6 +117,8 @@ impl AppService {
     pub(super) async fn poll_active_session(self: Arc<Self>, session_id: String) {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut network_unhealthy_ticks: u8 = 0;
+        let mut reconnect_exhausted_logged = false;
 
         loop {
             interval.tick().await;
@@ -186,6 +232,15 @@ impl AppService {
                                 phase_changed = true;
                             }
                             inner.control_api_healthy = true;
+                            if inner.reachability != ReachabilityState::Available {
+                                inner.reachability = ReachabilityState::Available;
+                                phase_changed = true;
+                            }
+                            if status.elapsed_secs >= AUTO_RECONNECT_STABLE_RESET_SECS {
+                                inner.auto_reconnect_attempts = 0;
+                            }
+                            network_unhealthy_ticks = 0;
+                            reconnect_exhausted_logged = false;
                             let observed = status.traffic_observed_at_ms.unwrap_or(now);
                             let sample = status
                                 .download_bps
@@ -232,8 +287,22 @@ impl AppService {
                                 phase_changed = true;
                             }
                             inner.control_api_healthy = false;
+                            if inner.reachability != ReachabilityState::Unreachable {
+                                inner.reachability = ReachabilityState::Unreachable;
+                                phase_changed = true;
+                            }
                             inner.download_bps = None;
                             inner.upload_bps = None;
+                            if !status.network_healthy {
+                                network_unhealthy_ticks = network_unhealthy_ticks.saturating_add(1);
+                                inner.last_error = Some(AppError::new(
+                                    ErrorCode::ControlApiLost,
+                                    ErrorStage::ControlApi,
+                                    "检测到全局网卡（TUN）或策略路由失效，代理流量可能已绕过 TUN",
+                                ));
+                            } else {
+                                network_unhealthy_ticks = 0;
+                            }
                         }
                     }
                     if phase_changed {
@@ -251,6 +320,82 @@ impl AppService {
                         self.emit_snapshot();
                     } else if let Some(ev) = tick_event {
                         let _ = self.events.send(ev);
+                    }
+
+                    if !status.network_healthy
+                        && network_unhealthy_ticks >= AUTO_RECONNECT_UNHEALTHY_TICKS
+                    {
+                        let reconnect_plan = {
+                            let mut inner = self.inner.lock().unwrap();
+                            let still_owner = inner.coordinator.state().active_session_id.as_deref()
+                                == Some(session_id.as_str());
+                            if still_owner && inner.preferences.auto_reconnect {
+                                let since_last = inner.last_auto_reconnect_at.map(|t| t.elapsed());
+                                let target = inner.index.active_profile_id.clone().and_then(|pid| {
+                                    inner
+                                        .index
+                                        .profiles
+                                        .iter()
+                                        .find(|p| p.id == pid)
+                                        .map(|p| (pid, p.current_revision))
+                                });
+                                match (
+                                    target,
+                                    auto_reconnect_delay(inner.auto_reconnect_attempts, since_last),
+                                ) {
+                                    (Some((pid, rev)), Some((next_attempt, delay))) => {
+                                        inner.auto_reconnect_attempts = next_attempt;
+                                        inner.last_auto_reconnect_at = Some(Instant::now());
+                                        Some(Ok((pid, rev, next_attempt, delay)))
+                                    }
+                                    (Some(_), None) => Some(Err(())),
+                                    (None, _) => None,
+                                }
+                            } else {
+                                None
+                            }
+                        };
+
+                        match reconnect_plan {
+                            Some(Ok((pid, rev, attempt, delay))) => {
+                                self.push_log(
+                                    LogLevel::Warn,
+                                    Diagnostic::AutoReconnect(delay.as_secs(), attempt),
+                                );
+                                self.emit_snapshot();
+                                tokio::time::sleep(delay).await;
+
+                                let still_owner = self
+                                    .inner
+                                    .lock()
+                                    .unwrap()
+                                    .coordinator
+                                    .state()
+                                    .active_session_id
+                                    .as_deref()
+                                    == Some(session_id.as_str());
+                                if !still_owner {
+                                    break;
+                                }
+                                reconnect_after_route_loss(
+                                    Arc::clone(&self),
+                                    session_id.clone(),
+                                    pid,
+                                    rev,
+                                )
+                                .await;
+                                break;
+                            }
+                            Some(Err(())) if !reconnect_exhausted_logged => {
+                                reconnect_exhausted_logged = true;
+                                self.push_log(
+                                    LogLevel::Error,
+                                    "5 分钟内自动重建连接次数已达上限，请检查系统网络或 systemd-networkd 配置后手动重连",
+                                );
+                                self.emit_snapshot();
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 Err(error) if error.code == ErrorCode::Busy => {
@@ -297,6 +442,7 @@ impl AppService {
                             inner.coordinator.state().phase == ConnectionPhase::Connected;
                         inner.coordinator.mark_control_api_lost(&session_id);
                         inner.control_api_healthy = false;
+                        inner.reachability = ReachabilityState::Unreachable;
                         inner.download_bps = None;
                         inner.upload_bps = None;
                         was_connected
@@ -338,5 +484,26 @@ mod traffic_tests {
         assert_eq!(history[0].timestamp_ms, 35500);
         assert!(append_traffic(&mut history, sample(2000), 2000));
         assert_eq!(history.len(), 1);
+    }
+
+    #[test]
+    fn auto_reconnect_backoff_caps_attempts_within_window_and_resets_after_cooldown() {
+        assert_eq!(auto_reconnect_delay(0, None), Some((1, Duration::from_secs(5))));
+        assert_eq!(
+            auto_reconnect_delay(1, Some(Duration::from_secs(10))),
+            Some((2, Duration::from_secs(15)))
+        );
+        assert_eq!(
+            auto_reconnect_delay(2, Some(Duration::from_secs(20))),
+            Some((3, Duration::from_secs(30)))
+        );
+        assert_eq!(
+            auto_reconnect_delay(3, Some(Duration::from_secs(60))),
+            None
+        );
+        assert_eq!(
+            auto_reconnect_delay(3, Some(AUTO_RECONNECT_WINDOW)),
+            Some((1, Duration::from_secs(5)))
+        );
     }
 }

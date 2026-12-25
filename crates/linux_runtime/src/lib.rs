@@ -8,9 +8,9 @@ pub use recovery::InstanceLock;
 #[cfg(target_os = "linux")]
 mod runtime_impl {
     use crate::net_probe::{
-        check_tcp_loopback_port_available, is_tun_interface_up,
+        capture_linux_route_diagnostics, check_tcp_loopback_port_available, is_tun_interface_up,
         pick_non_conflicting_tun_name, tun_interface_exists, tun_interface_has_ip,
-        tun_route_is_active, LinuxEnvironmentReport,
+        tun_network_is_healthy, tun_route_is_active, LinuxEnvironmentReport,
     };
     use crate::process::ManagedLinuxKernel;
     use crate::recovery::{
@@ -51,6 +51,7 @@ mod runtime_impl {
     const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
     const TUN_TEARDOWN_WAIT: Duration = Duration::from_secs(5);
     const LOG_DRAIN_WAIT: Duration = Duration::from_millis(300);
+    const TUN_UNHEALTHY_THRESHOLD: u8 = 2;
 
     struct ActiveLinuxSession {
         session_id: String,
@@ -60,6 +61,8 @@ mod runtime_impl {
         selector_checked: Instant,
         tun_checked: Instant,
         tun_network_healthy: bool,
+        tun_unhealthy_streak: u8,
+        route_diag_logged: bool,
         proxy_mode: ProxyMode,
         routing_mode: Option<LocalProxyRoutingMode>,
         tun_interface: Option<String>,
@@ -616,6 +619,8 @@ mod runtime_impl {
                 selector_checked: now_inst,
                 tun_checked: now_inst,
                 tun_network_healthy: true,
+                tun_unhealthy_streak: 0,
+                route_diag_logged: false,
                 proxy_mode: args.proxy_mode,
                 routing_mode: active_routing,
                 tun_interface: tun_iface,
@@ -888,8 +893,10 @@ mod runtime_impl {
                 tun_iface,
                 refresh_tun,
                 cached_tun_healthy,
+                cached_tun_unhealthy_streak,
+                cached_route_diag_logged,
                 traffic,
-                recent_logs,
+                mut recent_logs,
                 recent_log_lines,
                 dropped_log_lines,
                 recent_error_kinds,
@@ -923,6 +930,8 @@ mod runtime_impl {
                     sess.tun_interface.clone(),
                     refresh_tun,
                     sess.tun_network_healthy,
+                    sess.tun_unhealthy_streak,
+                    sess.route_diag_logged,
                     Arc::clone(&sess.traffic),
                     recent_logs,
                     recent_log_lines,
@@ -973,19 +982,42 @@ mod runtime_impl {
                 (true, cached_selector, cached_routing)
             };
 
-            let network_healthy = if refresh_tun {
+            let (network_healthy, next_unhealthy_streak, next_route_diag_logged) = if refresh_tun {
                 if let Some(ref iface) = tun_iface {
                     let iface_name = iface.clone();
-                    tokio::task::spawn_blocking(move || {
-                        tun_interface_exists(&iface_name) && is_tun_interface_up(&iface_name)
+                    let probe_ok = tokio::task::spawn_blocking(move || {
+                        tun_network_is_healthy(&iface_name)
                     })
                     .await
-                    .unwrap_or(false)
+                    .unwrap_or(false);
+                    if probe_ok {
+                        (true, 0u8, false)
+                    } else {
+                        let streak = cached_tun_unhealthy_streak.saturating_add(1);
+                        let effective_healthy =
+                            poll && cached_tun_healthy && streak < TUN_UNHEALTHY_THRESHOLD;
+                        let mut diag_logged = cached_route_diag_logged;
+                        if !effective_healthy && !diag_logged {
+                            let diag_iface = iface.clone();
+                            let diag_lines = tokio::task::spawn_blocking(move || {
+                                capture_linux_route_diagnostics(&diag_iface)
+                            })
+                            .await
+                            .unwrap_or_default();
+                            recent_logs.extend(diag_lines);
+                            diag_logged = true;
+                        }
+                        (effective_healthy, streak, diag_logged)
+                    }
                 } else {
-                    true
+                    (true, 0u8, false)
                 }
             } else {
-                cached_tun_healthy
+                (
+                    cached_tun_healthy,
+                    cached_tun_unhealthy_streak,
+                    cached_route_diag_logged,
+                )
             };
 
             {
@@ -1004,6 +1036,8 @@ mod runtime_impl {
                     if refresh_tun {
                         sess.tun_checked = Instant::now();
                         sess.tun_network_healthy = network_healthy;
+                        sess.tun_unhealthy_streak = next_unhealthy_streak;
+                        sess.route_diag_logged = next_route_diag_logged;
                     }
                 }
             }

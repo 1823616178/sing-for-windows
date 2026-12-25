@@ -22,6 +22,9 @@ pub(super) enum Diagnostic {
     KernelExited(Option<u32>, Vec<KernelErrorKind>),
     UpdateAvailable,
     UpdateCheckFailed(ErrorCode),
+    AutoReconnect(u64, u32),
+    AutoReconnectDisconnectFailure(ErrorCode),
+    AutoReconnectFailure(ErrorCode),
 }
 impl From<&'static str> for Diagnostic {
     fn from(message: &'static str) -> Self {
@@ -122,6 +125,15 @@ impl Diagnostic {
             Self::UpdateAvailable => "发现澄流新版本，可在设置页查看并更新".into(),
             Self::UpdateCheckFailed(code) => {
                 format!("检查更新失败：{}", describe_error_code(code))
+            }
+            Self::AutoReconnect(secs, attempt) => format!(
+                "TUN 策略路由持续异常，将在 {secs} 秒后自动重建连接（第 {attempt} 次尝试）"
+            ),
+            Self::AutoReconnectDisconnectFailure(code) => {
+                format!("自动重建前断开旧会话失败：{}", describe_error_code(code))
+            }
+            Self::AutoReconnectFailure(code) => {
+                format!("自动重建连接失败：{}", describe_error_code(code))
             }
         }
     }

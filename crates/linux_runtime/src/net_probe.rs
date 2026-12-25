@@ -345,6 +345,126 @@ pub fn tun_route_is_active(_iface: &str) -> bool {
     false
 }
 
+pub fn parse_ip_route_get_uses_iface(ip_route_get_json: &str, iface: &str) -> bool {
+    #[derive(Deserialize)]
+    struct RouteGetEntry {
+        #[serde(default)]
+        dev: Option<String>,
+    }
+    let Ok(entries) = serde_json::from_str::<Vec<RouteGetEntry>>(ip_route_get_json) else {
+        return false;
+    };
+    entries
+        .into_iter()
+        .any(|e| e.dev.as_deref() == Some(iface))
+}
+
+/// Verify via kernel FIB + policy-rule lookup (`ip -4 -j route get`) that public IPv4 traffic
+/// is still routed through `iface`. Probing multiple well-known public IPs avoids false negatives
+/// if a user explicitly excluded one of them in `route_exclude_address`.
+#[cfg(target_os = "linux")]
+pub fn tun_policy_route_is_effective(iface: &str) -> bool {
+    const PROBE_IPS: &[&str] = &["1.1.1.1", "8.8.8.8", "9.9.9.9"];
+    for ip in PROBE_IPS {
+        let Ok(out) = Command::new("ip")
+            .args(["-4", "-j", "route", "get", ip])
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success()
+            && parse_ip_route_get_uses_iface(&String::from_utf8_lossy(&out.stdout), iface)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn tun_policy_route_is_effective(_iface: &str) -> bool {
+    false
+}
+
+/// Full Linux TUN data-plane health check: interface exists, is `IFF_UP`, has an active non-kernel
+/// route in the routing tables, and kernel policy-rule lookup (`ip route get`) routes public
+/// traffic into the TUN interface (catching `systemd-networkd` wiping `ip rule` / `table 2022`).
+#[cfg(target_os = "linux")]
+pub fn tun_network_is_healthy(iface: &str) -> bool {
+    tun_interface_exists(iface)
+        && is_tun_interface_up(iface)
+        && tun_route_is_active(iface)
+        && tun_policy_route_is_effective(iface)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn tun_network_is_healthy(_iface: &str) -> bool {
+    false
+}
+
+/// Capture a bounded pre-recovery diagnostic snapshot of Linux policy rules and routes so
+/// evidence is preserved in logs before reconnect rebuilds the TUN interface.
+#[cfg(target_os = "linux")]
+pub fn capture_linux_route_diagnostics(iface: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "[tun-diag] iface={iface} exists={} up={} route_active={} policy_effective={}",
+        tun_interface_exists(iface),
+        is_tun_interface_up(iface),
+        tun_route_is_active(iface),
+        tun_policy_route_is_effective(iface),
+    ));
+
+    if let Ok(out) = Command::new("ip")
+        .args(["-4", "route", "get", "1.1.1.1"])
+        .output()
+    {
+        let summary = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .unwrap_or("<empty>")
+            .trim()
+            .to_string();
+        lines.push(format!("[tun-diag] ip -4 route get 1.1.1.1 => {summary}"));
+    }
+
+    if let Ok(out) = Command::new("ip").args(["-4", "rule", "show"]).output() {
+        if out.status.success() {
+            let rules: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .take(12)
+                .map(|l| format!("[tun-diag] rule: {l}"))
+                .collect();
+            lines.extend(rules);
+        }
+    }
+
+    if let Ok(out) = Command::new("ip")
+        .args(["-4", "route", "show", "table", "all"])
+        .output()
+    {
+        if out.status.success() {
+            let routes: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.contains(iface) || l.starts_with("default"))
+                .take(10)
+                .map(|l| format!("[tun-diag] route: {l}"))
+                .collect();
+            lines.extend(routes);
+        }
+    }
+
+    lines
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn capture_linux_route_diagnostics(_iface: &str) -> Vec<String> {
+    Vec::new()
+}
+
 #[cfg(target_os = "linux")]
 fn command_exists(candidates: &[&str]) -> bool {
     for c in candidates {
@@ -581,6 +701,25 @@ mod tests {
           {"dst":"1.0.0.0/8","dev":"chengliu-tun","protocol":"boot"}
         ]"#;
         assert!(parse_tun_route_is_active(split_routes, "chengliu-tun"));
+    }
+
+    #[test]
+    fn detects_when_policy_route_bypasses_tun_after_networkd_restart() {
+        let routed_via_tun = r#"[
+          {"dst":"1.1.1.1","dev":"chengliu-tun","prefsrc":"172.19.0.1","flags":[]}
+        ]"#;
+        assert!(parse_ip_route_get_uses_iface(routed_via_tun, "chengliu-tun"));
+        assert!(!parse_ip_route_get_uses_iface(routed_via_tun, "singbox-tun"));
+
+        let bypassed_to_physical = r#"[
+          {"dst":"1.1.1.1","gateway":"192.168.1.1","dev":"enp8s0","prefsrc":"192.168.1.10","flags":[]}
+        ]"#;
+        assert!(!parse_ip_route_get_uses_iface(
+            bypassed_to_physical,
+            "chengliu-tun"
+        ));
+        assert!(!parse_ip_route_get_uses_iface("[]", "chengliu-tun"));
+        assert!(!parse_ip_route_get_uses_iface("not-json", "chengliu-tun"));
     }
 
     #[test]

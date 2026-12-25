@@ -153,7 +153,7 @@ pub(super) fn build_snapshot(inner: &AppInner) -> AppSnapshot {
         operation_id: state.active_operation_id.clone(),
         session_id: state.active_session_id.clone(),
         phase: state.phase,
-        reachability: ReachabilityState::Unchecked,
+        reachability: inner.reachability,
         core: inner.core.clone(),
         active_profile_id: inner.index.active_profile_id.clone(),
         portal_profile_id: inner.portal_profile_id.clone(),

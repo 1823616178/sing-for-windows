@@ -125,6 +125,9 @@ struct AppInner {
     active_app_routing: Option<chengliu_contract::AppRouting>,
     system_proxy_active: bool,
     control_api_healthy: bool,
+    reachability: ReachabilityState,
+    auto_reconnect_attempts: u32,
+    last_auto_reconnect_at: Option<std::time::Instant>,
     connected_since_ms: Option<i64>,
     elapsed_secs: u64,
     download_bps: Option<u64>,
@@ -198,6 +201,7 @@ impl AppInner {
         self.active_app_routing = None;
         self.system_proxy_active = false;
         self.control_api_healthy = false;
+        self.reachability = ReachabilityState::Unchecked;
         self.connected_since_ms = None;
         self.elapsed_secs = 0;
         self.download_bps = None;
@@ -330,6 +334,9 @@ impl AppService {
             active_app_routing: None,
             system_proxy_active: false,
             control_api_healthy: false,
+            reachability: ReachabilityState::Unchecked,
+            auto_reconnect_attempts: 0,
+            last_auto_reconnect_at: None,
             connected_since_ms: None,
             elapsed_secs: 0,
             download_bps: None,

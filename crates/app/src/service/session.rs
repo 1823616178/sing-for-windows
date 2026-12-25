@@ -518,6 +518,7 @@ impl AppService {
             if status.alive && status.control_api_healthy && status.network_healthy {
                 inner.coordinator.mark_control_api_recovered(&sid);
                 inner.control_api_healthy = true;
+                inner.reachability = ReachabilityState::Available;
                 if let Some(node) = status.active_node {
                     inner.active_node = Some(node);
                 }
@@ -528,6 +529,7 @@ impl AppService {
             } else if status.alive {
                 inner.coordinator.mark_control_api_lost(&sid);
                 inner.control_api_healthy = false;
+                inner.reachability = ReachabilityState::Unreachable;
             }
         }
         self.emit_snapshot();
