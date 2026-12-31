@@ -1,5 +1,5 @@
 {
-  "version": "1.14.11",
+  "version": "1.14.12",
   "source_repo": "https://github.com/SagerNet/sing-box",
   "license": "GPL-3.0-or-later",
   "allowed_files": [
@@ -26,42 +26,42 @@
   ],
   "amd64": {
     "arch": "amd64",
-    "zip_name": "sing-box-1.14.11-windows-amd64.zip",
-    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-windows-amd64.zip",
-    "zip_size_bytes": 31399608,
-    "zip_sha256": "8cccfc8e6c8f1fe5c52095f62140b86c0b507a94b94010db4281b7dec7c27405",
-    "exe_sha256": "221a7ecb4e3caa723f77976ed4e085d625f54d776d1425492aeef4a90cb814d6"
+    "zip_name": "sing-box-1.14.12-windows-amd64.zip",
+    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.12/sing-box-1.14.12-windows-amd64.zip",
+    "zip_size_bytes": 31405525,
+    "zip_sha256": "9ac21f14aa2b5e7c9f93109959403fcdbce16932af774e134c34f0ee0da89a47",
+    "exe_sha256": "a6537f3611a5b3859569d4669cc25668d6989d90b2345782e8b94754a7fd168c"
   },
   "arm64": {
     "arch": "arm64",
-    "zip_name": "sing-box-1.14.11-windows-arm64.zip",
-    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-windows-arm64.zip",
-    "zip_size_bytes": 28065665,
-    "zip_sha256": "a5f7c429fd35d258310f47ecd5a2ba94e1758dd41ae7ef2608072389010c3312",
+    "zip_name": "sing-box-1.14.12-windows-arm64.zip",
+    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.12/sing-box-1.14.12-windows-arm64.zip",
+    "zip_size_bytes": 28072420,
+    "zip_sha256": "06d435793cb06700ce52d8bcc09afbe8107265fc7e7ff733d612bc20720273ee",
     "exe_sha256": null
   },
   "windows_386": {
     "arch": "386",
-    "zip_name": "sing-box-1.14.11-windows-386.zip",
-    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-windows-386.zip",
-    "zip_size_bytes": 25082196,
-    "zip_sha256": "03a2353b29911a04cc2bfcc2c929cd8fa8e9ff0c8e66dbed2cdc09fae98d83d1",
-    "exe_sha256": "6064816b11055a38cb65042e19ad7e64c64272eff01bc9d4b415f810f3e538a2"
+    "zip_name": "sing-box-1.14.12-windows-386.zip",
+    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.12/sing-box-1.14.12-windows-386.zip",
+    "zip_size_bytes": 25086676,
+    "zip_sha256": "8688c26dd84dab907dd397624ddbced52d87cc4a2f6ff756e1b8d00b3a7e3802",
+    "exe_sha256": "ec03b3dbdbb2a5118cb3cb4260be923c93b024ac025c96a4034af4af727034d4"
   },
   "linux_amd64": {
     "arch": "amd64",
-    "zip_name": "sing-box-1.14.11-linux-amd64.tar.gz",
-    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-linux-amd64.tar.gz",
-    "zip_size_bytes": 30321628,
-    "zip_sha256": "4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec",
+    "zip_name": "sing-box-1.14.12-linux-amd64.tar.gz",
+    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.12/sing-box-1.14.12-linux-amd64.tar.gz",
+    "zip_size_bytes": 30321950,
+    "zip_sha256": "46c37c49897680f296d2af2b142ddc02fce6f9db139ffbf51b61389f6c22be2a",
     "exe_sha256": null
   },
   "linux_arm64": {
     "arch": "arm64",
-    "zip_name": "sing-box-1.14.11-linux-arm64.tar.gz",
-    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-linux-arm64.tar.gz",
-    "zip_size_bytes": 27859542,
-    "zip_sha256": "ec4d676f4f92b6f75065eb9b8e5ea9a3f4181d0624ba1517b5bebd4409bf4182",
+    "zip_name": "sing-box-1.14.12-linux-arm64.tar.gz",
+    "download_url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.12/sing-box-1.14.12-linux-arm64.tar.gz",
+    "zip_size_bytes": 27862088,
+    "zip_sha256": "7dcf7445d816d8a0069255625a70836bb1ff5750c7422d8a13ce74c0a3a19ff6",
     "exe_sha256": null
   }
 }

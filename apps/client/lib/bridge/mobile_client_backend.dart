@@ -121,7 +121,7 @@ class MobileClientBackend extends RustClientBackend {
       phase: ConnectionPhase.disconnected,
       reachability: ReachabilityState.unchecked,
       core: CoreInfo(
-        targetVersion: '1.14.10',
+        targetVersion: '1.14.12',
         targetArch: platformLabel,
         installed: false,
         verified: false,
@@ -839,7 +839,7 @@ class MobileClientBackend extends RustClientBackend {
 
     final core = CoreInfo(
       targetVersion: status.runtimeVersion.isEmpty
-          ? '1.14.10'
+          ? '1.14.12'
           : status.runtimeVersion,
       targetArch: platformLabel,
       installed: status.runtimeAvailable,

@@ -3,6 +3,7 @@
 use chengliu_app::{AppConfig, AppService};
 use chengliu_contract::{ConnectionPhase, ErrorCode, LocalProxyRoutingMode, UserPreferences};
 use chengliu_windows_runtime::ProfileStore;
+use std::path::PathBuf;
 use std::sync::Arc;
 const VALID_MINIMAL: &str = include_str!("../../../tests/fixtures/valid_minimal.json");
 use chengliu_app::{KernelRuntime, WindowsKernelRuntime};
@@ -10,6 +11,19 @@ use chengliu_windows_runtime::HelperLaunchMode;
 use tokio::time::{sleep, Duration};
 #[path = "../../../tests/helper_binary.rs"]
 mod helper_binary;
+
+fn cached_official_zip() -> PathBuf {
+    let zip_name = chengliu_core_dist::current_manifest().zip_name;
+    let repo_cache = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/core-cache")
+        .join(zip_name);
+    if repo_cache.is_file() {
+        return repo_cache;
+    }
+    std::env::temp_dir()
+        .join("chengliu-m0-official-cache")
+        .join(zip_name)
+}
 
 #[tokio::test]
 #[ignore = "requires the cached M0 ZIP and the debug helper"]
@@ -34,9 +48,7 @@ async fn live_recheck_keeps_real_kernel_controllable() {
         },
     )
     .unwrap();
-    let zip = std::env::temp_dir()
-        .join("chengliu-m0-official-cache")
-        .join(chengliu_core_dist::current_manifest().zip_name);
+    let zip = cached_official_zip();
     s.prepare_core_offline(zip.to_string_lossy().into_owned())
         .await
         .unwrap();
@@ -173,9 +185,7 @@ async fn real_tun_start_probe_and_cleanup() {
         store.clone(),
     ));
     let s = AppService::new(store, rt.clone(), AppConfig::default()).unwrap();
-    let zip = std::env::temp_dir()
-        .join("chengliu-m0-official-cache")
-        .join(chengliu_core_dist::current_manifest().zip_name);
+    let zip = cached_official_zip();
     s.prepare_core_offline(zip.to_string_lossy().into_owned())
         .await
         .unwrap();

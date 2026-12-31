@@ -400,7 +400,7 @@ class CoreInfo {
   final List<String> buildTags;
 
   factory CoreInfo.fromJson(Map<String, dynamic> j) => CoreInfo(
-    targetVersion: (j['target_version'] as String?) ?? '1.14.10',
+    targetVersion: (j['target_version'] as String?) ?? '1.14.12',
     targetArch: (j['target_arch'] as String?) ?? 'windows/amd64',
     installed: (j['installed'] as bool?) ?? false,
     verified: (j['verified'] as bool?) ?? false,
@@ -1315,17 +1315,17 @@ class AppSnapshot {
     phase: ConnectionPhase.missingCore,
     reachability: ReachabilityState.unchecked,
     core: CoreInfo(
-      targetVersion: '1.14.10',
+      targetVersion: '1.14.12',
       targetArch: 'windows/amd64',
       installed: false,
       verified: false,
       bundled: false,
       exeSha256: '',
       zipSha256:
-          'd7511909646e200c4e37ca518755d9c111d890eb41db7314e88c92c5f8005a77',
+          '9ac21f14aa2b5e7c9f93109959403fcdbce16932af774e134c34f0ee0da89a47',
       sourceUrl:
-          'https://github.com/SagerNet/sing-box/releases/download/v1.14.10/sing-box-1.14.10-windows-amd64.zip',
-      downloadSizeBytes: 31424990,
+          'https://github.com/SagerNet/sing-box/releases/download/v1.14.12/sing-box-1.14.12-windows-amd64.zip',
+      downloadSizeBytes: 31405525,
       buildTags: [],
     ),
     profiles: [],
